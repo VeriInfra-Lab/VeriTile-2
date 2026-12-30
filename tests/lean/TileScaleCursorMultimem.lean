@@ -57,11 +57,12 @@ Coverage:
         `bf16` `acc` (`[2]`) to `m33[0:2, 0]` and `m44[0:2, 0]` (`.cta` and `.thread`), and
         reverse 2D-to-1D (`f12` to `mcast_buf[4:6]`, `f22` to `mcast_buf[4:8]`) are all refused
         with exact `MultimemCut.rankMismatchRefusal` and `headEmission = none`;
-      - Positive same-rank scalar-indexed controls (`pos_st_same_rank_scalar_indexed`): `bf16`
-        `f12` (`[1, 2]`) to `m44[1, 0:2]` (`.cta` trace and `.thread`) and `m33[2, 0:2]`, and
-        `fp32` `f21` (`[2, 1]`) to `m33[0:2, 0]` (`.cta` trace), alongside same-rank packed 16-bit
-        boundary refusals (`bf16` `f21` to `m33[0:2, 0]` odd last extent, `bf16` `f12` to
-        `m33[1, 0:2]` odd start offset);
+      - Positive same-rank scalar-indexed controls (`pos_st_same_rank_scalar_indexed`,
+        `pos_st_extent1_scalar_indexed_src`): `bf16` `f12` (`[1, 2]`) and extent-1 scalar-indexed
+        source `f12[0, 0:2]` to `m44[1, 0:2]` (`.cta` and `.thread` traces) and `m33[2, 0:2]`,
+        `fp32` `f21` (`[2, 1]`) to `m33[0:2, 0]` (`.cta` trace), alongside same-rank boundary
+        refusals (`bf16` `f22[0, 0:2]` to `m44[1, 0:2]` non-whole source, `bf16` `f21` to
+        `m33[0:2, 0]` odd last extent, `bf16` `f12` to `m33[1, 0:2]` odd start offset);
   12. Non-global destination, foreign-rank destination, dtype/shape/arity mismatch, empty fragment,
       and zero/missing world size. -/
 
@@ -885,6 +886,49 @@ theorem pos_st_same_rank_scalar_indexed (u0 u1 : ℝ) :
       .error "multimem_st packed 16-bit source requires an even last extent" := by
   refine ⟨by rfl', by rfl', by rfl', by rfl', by rfl', by rfl'⟩
 
+/-- Positive extent-1 scalar-indexed source control (`src/op/multimem.cc:228-237,429-434`):
+- `bf16` `f12[0, 0:2]` (`f12` shape `[1, 2]`, scalar-indexed on its extent-1 axis so the
+  rank-preserving selected region equals the whole zero-based buffer) to `m44[1, 0:2]` is admitted
+  for both `.cta` and `.thread` (`B = 2`, thread 0), emitting exact loads from `f12[0..1]` and W1
+  plain broadcast stores to `m44[4..5]` across ranks `0, 1`;
+- By contrast, scalar-indexing a non-extent-1 source axis (`bf16` `f22[0, 0:2]` to `m44[1, 0:2]`)
+  remains refused fail-closed as a partial source buffer. -/
+theorem pos_st_extent1_scalar_indexed_src (u0 u1 : ℝ) :
+    let fBf := testFrame 2 0 0 .bf16 0 Bool.true (some 2)
+    let stExtent1Src : Statement := .invoke `T.multimem_st [
+      .pos (.index `f12 [.atIndex (.integer 0),
+                         .slice (some (.integer 0)) (some (.integer 2))]),
+      .pos (.index `m44 [.atIndex (.integer 1),
+                         .slice (some (.integer 0)) (some (.integer 2))])
+    ]
+    let stPartialSrc : Statement := .invoke `T.multimem_st [
+      .pos (.index `f22 [.atIndex (.integer 0),
+                         .slice (some (.integer 0)) (some (.integer 2))]),
+      .pos (.index `m44 [.atIndex (.integer 1),
+                         .slice (some (.integer 0)) (some (.integer 2))])
+    ]
+    trace (ctaWorker 0 0) [[bfCell u0], [], [], [bfCell u1], [], []]
+        (Cursor.start fBf [stExtent1Src, z1]) =
+      ([(.access .load ⟨.fragment (cta 0 0), ⟨"f12"⟩, 0⟩ .plain, .noValue),
+        (.access .store ⟨.global 0, ⟨"m44"⟩, 4⟩ .plain, .store (.of .bf16 (some u0))),
+        (.access .store ⟨.global 1, ⟨"m44"⟩, 4⟩ .plain, .store (.of .bf16 (some u0))),
+        (.access .load ⟨.fragment (cta 0 0), ⟨"f12"⟩, 1⟩ .plain, .noValue),
+        (.access .store ⟨.global 0, ⟨"m44"⟩, 5⟩ .plain, .store (.of .bf16 (some u1))),
+        (.access .store ⟨.global 1, ⟨"m44"⟩, 5⟩ .plain, .store (.of .bf16 (some u1)))],
+       some ([z1], Bool.false)) ∧
+    trace (threadWorker 0 0 0) [[bfCell u0], [], [], [bfCell u1], [], []]
+        (Cursor.start fBf [stExtent1Src, z1]) =
+      ([(.access .load ⟨.fragment (cta 0 0), ⟨"f12"⟩, 0⟩ .plain, .noValue),
+        (.access .store ⟨.global 0, ⟨"m44"⟩, 4⟩ .plain, .store (.of .bf16 (some u0))),
+        (.access .store ⟨.global 1, ⟨"m44"⟩, 4⟩ .plain, .store (.of .bf16 (some u0))),
+        (.access .load ⟨.fragment (cta 0 0), ⟨"f12"⟩, 1⟩ .plain, .noValue),
+        (.access .store ⟨.global 0, ⟨"m44"⟩, 5⟩ .plain, .store (.of .bf16 (some u1))),
+        (.access .store ⟨.global 1, ⟨"m44"⟩, 5⟩ .plain, .store (.of .bf16 (some u1)))],
+       some ([z1], Bool.false)) ∧
+    cutResult fBf stPartialSrc (.cta (cta 0 0)) =
+      .error "multimem_st source must cover the whole fragment buffer starting at offset 0" := by
+  refine ⟨by rfl', by rfl', by rfl'⟩
+
 /-! ## 5. `#axiomsClean` and `#print_trust_assumptions` Audits -/
 
 #axiomsClean VeriTile.Tests.TileScaleCursorMultimem.st_w2_bf16
@@ -912,6 +956,7 @@ theorem pos_st_same_rank_scalar_indexed (u0 u1 : ℝ) :
 #axiomsClean VeriTile.Tests.TileScaleCursorMultimem.pos_st_packed16_dst_boundaries
 #axiomsClean VeriTile.Tests.TileScaleCursorMultimem.neg_st_rank_mismatch_refused
 #axiomsClean VeriTile.Tests.TileScaleCursorMultimem.pos_st_same_rank_scalar_indexed
+#axiomsClean VeriTile.Tests.TileScaleCursorMultimem.pos_st_extent1_scalar_indexed_src
 
 /--
 info: Trust assumptions used by VeriTile.Tests.TileScaleCursorMultimem.st_w3_bf16:
@@ -1004,9 +1049,33 @@ info: Trust assumptions used by VeriTile.Tests.TileScaleCursorMultimem.neg_st_ra
 #guard_msgs in #print_trust_assumptions VeriTile.Tests.TileScaleCursorMultimem.neg_st_rank_mismatch_refused
 
 /--
+info: Trust assumptions used by VeriTile.TileLang.Scale.Cursor.evalMultimemRegion_rank:
+  none
+-/
+#guard_msgs in #print_trust_assumptions VeriTile.TileLang.Scale.Cursor.evalMultimemRegion_rank
+
+/--
+info: Trust assumptions used by VeriTile.TileLang.Scale.Cursor.multimemStPlan_declared_ranks_eq:
+  none
+-/
+#guard_msgs in #print_trust_assumptions VeriTile.TileLang.Scale.Cursor.multimemStPlan_declared_ranks_eq
+
+/--
+info: Trust assumptions used by VeriTile.TileLang.Scale.Cursor.multimemStPlan_declared_rank_mismatch_refused:
+  none
+-/
+#guard_msgs in #print_trust_assumptions VeriTile.TileLang.Scale.Cursor.multimemStPlan_declared_rank_mismatch_refused
+
+/--
 info: Trust assumptions used by VeriTile.Tests.TileScaleCursorMultimem.pos_st_same_rank_scalar_indexed:
   none
 -/
 #guard_msgs in #print_trust_assumptions VeriTile.Tests.TileScaleCursorMultimem.pos_st_same_rank_scalar_indexed
+
+/--
+info: Trust assumptions used by VeriTile.Tests.TileScaleCursorMultimem.pos_st_extent1_scalar_indexed_src:
+  none
+-/
+#guard_msgs in #print_trust_assumptions VeriTile.Tests.TileScaleCursorMultimem.pos_st_extent1_scalar_indexed_src
 
 end VeriTile.Tests.TileScaleCursorMultimem

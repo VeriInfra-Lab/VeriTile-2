@@ -20,7 +20,9 @@ every existing `VeriTile/` module and every frozen definition untouched.
   physical-buffer constraints (`ValidatePacked16BitPhysicalBuffers`), & packed 16-bit single-owner
   thread partition** (`MultimemCut.selectAxesPreservingRank_length`,
   `MultimemCut.selectRegionPreservingRank_rank`, `Cursor.evalMultimemSrc_rank`,
-  `Cursor.multimemStPlan_rank_eq`, `Cursor.multimemStPlan_rank_mismatch_refused`,
+  `Cursor.evalMultimemRegion_rank`, `Cursor.multimemStPlan_rank_eq`,
+  `Cursor.multimemStPlan_declared_ranks_eq`, `Cursor.multimemStPlan_rank_mismatch_refused`,
+  `Cursor.multimemStPlan_declared_rank_mismatch_refused`,
   `Cursor.multimemStPlan_rank_mismatch_error`, `MultimemCut.checkPacked16Dst_ok_iff`,
   `MultimemCut.checkPacked16Dst_odd_offset`, `MultimemCut.checkPacked16Dst_noncontig_last`,
   `MultimemCut.checkPacked16Dst_odd_leading`, `Cursor.multimemStPlan_spec`,
@@ -295,6 +297,78 @@ theorem evalMultimemSrc_rank {q : Cursor} {e : Value} {base sel : Expr.Region}
       | _ => simp [hlu] at h
   | _ => cases h
 
+private theorem evalMultimemSrc_lookup {q : Cursor} {e : Value} {base sel : Expr.Region}
+    (h : q.evalMultimemSrc e = .ok (base, sel)) :
+    ∃ n, (e = .ident n ∨ ∃ cs, e = .index n cs) ∧ q.names.lookup n = some (.region base) := by
+  cases e with
+  | ident n =>
+    unfold evalMultimemSrc at h
+    cases hlu : q.names.lookup n with
+    | none => simp [hlu] at h
+    | some v =>
+      cases v with
+      | region view =>
+        simp [hlu] at h
+        obtain ⟨rfl, rfl⟩ := h
+        exact ⟨n, .inl rfl, hlu⟩
+      | _ => simp [hlu] at h
+  | index n cs =>
+    unfold evalMultimemSrc at h
+    dsimp only [Bind.bind, Except.bind, Pure.pure, Except.pure, throw, throwThe,
+      MonadExceptOf.throw] at h
+    split at h; swap; · cases h
+    cases hlu : q.names.lookup n with
+    | none => simp [hlu] at h
+    | some v =>
+      cases v with
+      | region view =>
+        simp only [hlu] at h
+        obtain ⟨subs, -, h⟩ := Expr.bind_ok h
+        obtain ⟨sel', -, h⟩ := Expr.bind_ok h
+        cases h
+        exact ⟨n, .inr ⟨cs, rfl⟩, hlu⟩
+      | _ => simp [hlu] at h
+  | _ => cases h
+
+/-- `evalMultimemRegion` preserves the declared buffer's rank on every admitted operand
+(`src/op/multimem.cc:431-432`): for both bare buffer identifiers (`buf`) and indexed/sliced
+operands (`buf[...]`), the selected region's axis count equals the declared view's axis count
+bound in `q.names`. -/
+theorem evalMultimemRegion_rank {q : Cursor} {e : Value} {r : Expr.Region}
+    (h : q.evalMultimemRegion e = .ok r) :
+    ∃ n view,
+      (e = .ident n ∨ ∃ cs, e = .index n cs) ∧
+      q.names.lookup n = some (.region view) ∧
+      r.axes.length = view.axes.length := by
+  cases e with
+  | ident n =>
+    unfold evalMultimemRegion at h
+    cases hlu : q.names.lookup n with
+    | none => simp [hlu] at h
+    | some v =>
+      cases v with
+      | region view =>
+        simp [hlu] at h
+        subst h
+        exact ⟨n, view, .inl rfl, hlu, rfl⟩
+      | _ => simp [hlu] at h
+  | index n cs =>
+    unfold evalMultimemRegion at h
+    dsimp only [Bind.bind, Except.bind, Pure.pure, Except.pure, throw, throwThe,
+      MonadExceptOf.throw] at h
+    split at h; swap; · cases h
+    cases hlu : q.names.lookup n with
+    | none => simp [hlu] at h
+    | some v =>
+      cases v with
+      | region view =>
+        simp only [hlu] at h
+        obtain ⟨subs, -, hsel⟩ := Expr.bind_ok h
+        exact ⟨n, view, .inr ⟨cs, rfl⟩, hlu,
+          (MultimemCut.selectRegionPreservingRank_rank hsel).1⟩
+      | _ => simp [hlu] at h
+  | _ => cases h
+
 private theorem multimemStPlan_body_spec {q : Cursor} {a : Agent} {args : List Argument}
     {P : MultimemCut.StPlan}
     (h : ((do
@@ -415,6 +489,32 @@ theorem multimemStPlan_rank_eq {q : Cursor} {a : Agent} {args : List Argument}
   | group _ _ => cases h
   | rank _ => cases h
 
+/-- **Declared-buffer rank equality (`src/op/multimem.cc:429-434`).** Every admitted
+`T.multimem_st` plan ties both the source and destination operands directly to their declared
+buffer views in `q.names`, with equal declared ranks (`srcBase.axes.length = dstBase.axes.length`)
+and rank-preserving evaluations on both sides. -/
+theorem multimemStPlan_declared_ranks_eq {q : Cursor} {a : Agent} {args : List Argument}
+    {P : MultimemCut.StPlan} (h : q.multimemStPlan a args = .ok P) :
+    ∃ srcExpr dstExpr srcName dstName srcBase dstBase src dst,
+      MultimemCut.arg? args `src 0 = some srcExpr ∧
+      MultimemCut.arg? args `dst 1 = some dstExpr ∧
+      (srcExpr = .ident srcName ∨ ∃ cs, srcExpr = .index srcName cs) ∧
+      (dstExpr = .ident dstName ∨ ∃ cs, dstExpr = .index dstName cs) ∧
+      q.names.lookup srcName = some (.region srcBase) ∧
+      q.names.lookup dstName = some (.region dstBase) ∧
+      q.evalMultimemSrc srcExpr = .ok (srcBase, src) ∧
+      q.evalMultimemRegion dstExpr = .ok dst ∧
+      src.axes.length = srcBase.axes.length ∧
+      dst.axes.length = dstBase.axes.length ∧
+      srcBase.axes.length = dstBase.axes.length := by
+  obtain ⟨srcExpr, dstExpr, srcBase, src, dst, hsrcArg, hdstArg, hsrcEval, hdstEval,
+    hsrcBaseEq, hrankEq⟩ := multimemStPlan_rank_eq h
+  obtain ⟨srcName, hsrcForm, hsrcLu⟩ := evalMultimemSrc_lookup hsrcEval
+  obtain ⟨dstName, dstBase, hdstForm, hdstLu, hdstBaseEq⟩ := evalMultimemRegion_rank hdstEval
+  exact ⟨srcExpr, dstExpr, srcName, dstName, srcBase, dstBase, src, dst,
+    hsrcArg, hdstArg, hsrcForm, hdstForm, hsrcLu, hdstLu, hsrcEval, hdstEval,
+    hsrcBaseEq.symm, hdstBaseEq, hsrcBaseEq.trans (hrankEq.trans hdstBaseEq)⟩
+
 /-- **Universal refusal of rank-mismatched regions (`src/op/multimem.cc:429-434`).** No
 `T.multimem_st` plan can be admitted for any agent or dtype when the evaluated source and
 destination regions have different rank (including when scalar indexing on a higher-rank
@@ -435,6 +535,40 @@ theorem multimemStPlan_rank_mismatch_refused {q : Cursor} {a : Agent}
   rw [hsrcEval] at hsrcEval'; cases hsrcEval'
   rw [hdstEval] at hdstEval'; cases hdstEval'
   exact hne hrankEq
+
+/-- **Universal refusal of declared-buffer rank mismatch (`src/op/multimem.cc:429-434`).** No
+`T.multimem_st` plan can be admitted for any agent, dtype, or subscripting (including scalar
+indices on a higher-rank destination buffer) whenever the declared source and destination buffers
+in `q.names` have different ranks (`srcBase.axes.length ≠ dstBase.axes.length`). -/
+theorem multimemStPlan_declared_rank_mismatch_refused {q : Cursor} {a : Agent}
+    {args : List Argument} {srcExpr dstExpr : Value} {srcName dstName : Name}
+    {srcBase dstBase : Expr.Region}
+    (hsrcArg : MultimemCut.arg? args `src 0 = some srcExpr)
+    (hdstArg : MultimemCut.arg? args `dst 1 = some dstExpr)
+    (hsrcForm : srcExpr = .ident srcName ∨ ∃ cs, srcExpr = .index srcName cs)
+    (hdstForm : dstExpr = .ident dstName ∨ ∃ cs, dstExpr = .index dstName cs)
+    (hsrcLu : q.names.lookup srcName = some (.region srcBase))
+    (hdstLu : q.names.lookup dstName = some (.region dstBase))
+    (hne : srcBase.axes.length ≠ dstBase.axes.length) :
+    ∀ P, q.multimemStPlan a args ≠ .ok P := by
+  intro P hok
+  obtain ⟨srcExpr', dstExpr', srcName', dstName', srcBase', dstBase', -, -,
+    hsrcArg', hdstArg', hsrcForm', hdstForm', hsrcLu', hdstLu', -, -, -, -, hdeclEq⟩ :=
+    multimemStPlan_declared_ranks_eq hok
+  rw [hsrcArg] at hsrcArg'; cases hsrcArg'
+  rw [hdstArg] at hdstArg'; cases hdstArg'
+  have hsrcNameEq : srcName' = srcName := by
+    rcases hsrcForm with rfl | ⟨cs, rfl⟩ <;> rcases hsrcForm' with h' | ⟨cs', h'⟩ <;> cases h'
+    · rfl
+    · rfl
+  have hdstNameEq : dstName' = dstName := by
+    rcases hdstForm with rfl | ⟨cs, rfl⟩ <;> rcases hdstForm' with h' | ⟨cs', h'⟩ <;> cases h'
+    · rfl
+    · rfl
+  subst hsrcNameEq; subst hdstNameEq
+  rw [hsrcLu] at hsrcLu'; cases hsrcLu'
+  rw [hdstLu] at hdstLu'; cases hdstLu'
+  exact hne hdeclEq
 
 /-- **Exact refusal string on rank-mismatched regions (`src/op/multimem.cc:429-434`).** Whenever
 the preceding agent, signature, world-size, operand-evaluation, scope, and whole-buffer checks
@@ -1748,9 +1882,12 @@ end Unroll
 #axiomsClean VeriTile.TileLang.Scale.Cursor.resolveCutWithMultimem_ldReduce_refused
 #axiomsClean VeriTile.TileLang.Scale.Cursor.resolveMultimemSt_nonCtaOrThread
 #axiomsClean VeriTile.TileLang.Scale.Cursor.evalMultimemSrc_rank
+#axiomsClean VeriTile.TileLang.Scale.Cursor.evalMultimemRegion_rank
 #axiomsClean VeriTile.TileLang.Scale.Cursor.multimemStPlan_spec
 #axiomsClean VeriTile.TileLang.Scale.Cursor.multimemStPlan_rank_eq
+#axiomsClean VeriTile.TileLang.Scale.Cursor.multimemStPlan_declared_ranks_eq
 #axiomsClean VeriTile.TileLang.Scale.Cursor.multimemStPlan_rank_mismatch_refused
+#axiomsClean VeriTile.TileLang.Scale.Cursor.multimemStPlan_declared_rank_mismatch_refused
 #axiomsClean VeriTile.TileLang.Scale.Cursor.multimemStPlan_rank_mismatch_error
 #axiomsClean VeriTile.TileLang.Scale.Cursor.multimemStPlan_packed16_dst_spec
 #axiomsClean VeriTile.TileLang.Scale.Cursor.multimemStPlan_packed16_odd_offset_refused
