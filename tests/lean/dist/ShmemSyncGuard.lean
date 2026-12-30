@@ -106,10 +106,12 @@ import VeriTile.TileLang.Scale.GetBlockCut
 import VeriTile.TileLang.Scale.GetBlockCutMeta
 import VeriTile.TileLang.Scale.BlockTransferProgram
 import VeriTile.TileLang.Scale.BlockTransferProgramMeta
+import VeriTile.TileLang.Scale.FenceSysCut
 import VeriTile.TileLang.Scale.MultimemCut
 import VeriTile.TileLang.Scale.MultimemCutMeta
 import VeriTile.TileLang.Scale.ResolverProgram
 import VeriTile.TileLang.Scale.BoundRanks
+import VeriTile.TileLang.Scale.Uint32GuardCut
 
 /-! M6 (#1091), owner's decision of 2026-12-06, item (c): the NVSHMEM `sync` family is not
 lowered to the PE-barrier event that M6 recognizes.
