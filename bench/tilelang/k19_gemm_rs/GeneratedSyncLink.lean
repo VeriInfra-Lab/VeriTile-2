@@ -193,7 +193,7 @@ def k19DoneCursor (r : Rank) (ctaIdx t numSegs seg numPidN tiledMSize : Nat) : C
   Cursor.start ⟨.single default, k19Names r ctaIdx t numSegs seg numPidN tiledMSize, k19Fixed, none⟩
     [] k19Signals
 
-/-- UNSIGNED (#2596). Point selection on a dense 1D region of extent `extent`. -/
+/-- Point selection on a dense 1D region of extent `extent`. -/
 theorem select_dense1 (base : Addr) (extent : Nat) (dt : TileDType) (i64 : Bool)
     (idx : Nat) (hidx : idx < extent) :
     Expr.Region.select ⟨base, Expr.denseAxes [extent], dt, i64⟩ [.point (idx : Int)] =
@@ -202,7 +202,7 @@ theorem select_dense1 (base : Addr) (extent : Nat) (dt : TileDType) (i64 : Bool)
   have h1 : (idx : Int) < (extent : Int) := Int.ofNat_lt.mpr hidx
   simp [Expr.Region.select, Expr.denseAxes, h0, h1, bind, Except.bind, pure, Except.pure]
 
-/-- UNSIGNED (#2596). Evaluation of signed 32-bit multiplication on integer expressions. -/
+/-- Evaluation of signed 32-bit multiplication on integer expressions. -/
 theorem eval_mul_int {f : Expr.Frame} {x y : Value} {a b : Int}
     (hx : Expr.eval f x = .ok (.integer a))
     (hy : Expr.eval f y = .ok (.integer b)) :
@@ -214,7 +214,7 @@ theorem eval_mul_int {f : Expr.Frame} {x y : Value} {a b : Int}
     with_unfolding_all rfl
   all_goals intro h; cases h
 
-/-- UNSIGNED (#2596). Evaluation of signed 32-bit decrement `x - 1` on an integer expression. -/
+/-- Evaluation of signed 32-bit decrement `x - 1` on an integer expression. -/
 theorem eval_sub_one_int {f : Expr.Frame} {x : Value} {a : Int}
     (hx : Expr.eval f x = .ok (.integer a)) :
     Expr.eval f (.binary .sub x (.integer 1)) =
@@ -225,7 +225,7 @@ theorem eval_sub_one_int {f : Expr.Frame} {x : Value} {a : Int}
     with_unfolding_all rfl
   all_goals intro h; cases h
 
-/-- UNSIGNED (#2596). Frame-generic evaluation of `num_pid_n * tiled_m_size - 1` in range. -/
+/-- Frame-generic evaluation of `num_pid_n * tiled_m_size - 1` in range. -/
 theorem eval_mul_sub_one_ok {f : Expr.Frame} {numPidN tiledMSize : Nat}
     (hn : f.names.lookup `num_pid_n = some (.integer numPidN))
     (ht : f.names.lookup `tiled_m_size = some (.integer tiledMSize))
@@ -250,7 +250,7 @@ theorem eval_mul_sub_one_ok {f : Expr.Frame} {numPidN tiledMSize : Nat}
   have hhi : (numPidN : Int) * tiledMSize - 1 < 2 ^ 31 := by omega
   rw [if_pos (by simp only [hlo, hhi, decide_true, Bool.and_self])]
 
-/-- UNSIGNED (#2596). Frame-generic overflow refusal of `num_pid_n * tiled_m_size - 1`. -/
+/-- Frame-generic overflow refusal of `num_pid_n * tiled_m_size - 1`. -/
 theorem eval_mul_sub_one_overflow {f : Expr.Frame} {numPidN tiledMSize : Nat}
     (hn : f.names.lookup `num_pid_n = some (.integer numPidN))
     (ht : f.names.lookup `tiled_m_size = some (.integer tiledMSize))
@@ -273,7 +273,7 @@ theorem eval_mul_sub_one_overflow {f : Expr.Frame} {numPidN tiledMSize : Nat}
   · rw [hmul]; rfl
   all_goals intro h; cases h
 
-/-- UNSIGNED (#2596). Frame-generic thread-private `val[0]` writeback for any cursor with pending
+/-- Frame-generic thread-private `val[0]` writeback for any cursor with pending
 `val[0] := old`. -/
 theorem k19_writeback_symbolic_frame
     (r : Rank) (ctaIdx g t old : Nat) (p1 : Cursor)
@@ -284,7 +284,7 @@ theorem k19_writeback_symbolic_frame
   simp only [LocalWord.writeback, k19Worker, k19ValAddr, ↓reduceIte]
   with_unfolding_all rfl
 
-/-- UNSIGNED (#2596). Frame-generic `val[0]` cell resolution for any frame binding `val` at
+/-- Frame-generic `val[0]` cell resolution for any frame binding `val` at
 `k19ValAddr r ctaIdx t`. -/
 theorem k19_resolveValCell_frame
     (r : Rank) (ctaIdx t : Nat) (f : Expr.Frame)
@@ -309,7 +309,7 @@ theorem k19_resolveValCell_frame
   rw [select_dense1 (k19ValAddr r ctaIdx t) 1 .nat Bool.false 0 (by omega)]
   simp [k19ValAddr, pure, Except.pure]
 
-/-- UNSIGNED (#2596). Reading a `uint32` cell in `[0, 2^31)` as signed `int32`. -/
+/-- Reading a `uint32` cell in `[0, 2^31)` as signed `int32`. -/
 theorem readUint32AsInt32_ok {n : Nat} (hlt : n < 2 ^ 31) :
     Uint32GuardCut.readUint32AsInt32 (.of .nat n) = .ok (n : Int) := by
   have hread : (MemCell.of .nat n).readAs .nat = some n := rfl
@@ -319,7 +319,7 @@ theorem readUint32AsInt32_ok {n : Nat} (hlt : n < 2 ^ 31) :
   rw [if_pos hlt]
   rfl
 
-/-- UNSIGNED (#2596). Upper-half `uint32` cell refusal (`n ≥ 2^31`) on signed `int32` cast. -/
+/-- Upper-half `uint32` cell refusal (`n ≥ 2^31`) on signed `int32` cast. -/
 theorem readUint32AsInt32_err {n : Nat} (hge : 2 ^ 31 ≤ n) :
     Uint32GuardCut.readUint32AsInt32 (.of .nat n) =
       .error "uint32 value outside signed int32 range" := by
@@ -330,7 +330,7 @@ theorem readUint32AsInt32_err {n : Nat} (hge : 2 ^ 31 ≤ n) :
   rw [if_neg (Nat.not_lt.mpr hge)]
   rfl
 
-/-- UNSIGNED (#2596). Frame-generic symbolic resolution of verbatim `k19AtomStmt` on any
+/-- Frame-generic symbolic resolution of verbatim `k19AtomStmt` on any
 continuation cursor `q` with `q.signals = k19Signals` binding `counter_signal_buf`, `segment`,
 and `val`. -/
 theorem k19_resolveAtom_frame (r : Rank) (ctaIdx g t numSegs seg : Nat) (q : Cursor)
@@ -444,7 +444,7 @@ theorem k19_resolveAtom_frame (r : Rank) (ctaIdx g t numSegs seg : Nat) (q : Cur
   rw [if_pos hold]
   rfl
 
-/-- UNSIGNED (#2596). Frame-generic symbolic resolution of verbatim `k19StStmt` on any continuation
+/-- Frame-generic symbolic resolution of verbatim `k19StStmt` on any continuation
 cursor `qDone` binding `scatter_signal_buf` and `segment` with TileScale `71e7145` source. -/
 theorem k19_resolveSt_frame (r : Rank) (ctaIdx g t numSegs seg : Nat) (qDone : Cursor)
     (hqSig : qDone.signals.contains `scatter_signal_buf = Bool.true)
@@ -605,7 +605,7 @@ theorem k19_sync_step1_symbolic (r : Rank) (ctaIdx g t numSegs seg numPidN tiled
       with_unfolding_all rfl
     rw [hres, hcut]; rfl
 
-/-- UNSIGNED (#2596). Frame-generic walk unfolding for any post-`atom_add` cursor `p1` with
+/-- Frame-generic walk unfolding for any post-`atom_add` cursor `p1` with
 `p1.todo = [k19GuardBranch]` and `p1.signals = k19Signals`. -/
 theorem k19_walk_postAtom_eq_frame
     (w : Worker) (p1 : Cursor) (hp1Todo : p1.todo = [k19GuardBranch])
@@ -669,7 +669,7 @@ theorem k19_walk_postAtom_eq_frame
     rw [if_pos hsiteSt]
     rfl
 
-/-- UNSIGNED (#2596). Frame-generic thread-private `val[0]` writeback for `old < 2^32`. -/
+/-- Frame-generic thread-private `val[0]` writeback for `old < 2^32`. -/
 theorem k19_writeback_of_lt_frame
     (r : Rank) (ctaIdx g t old : Nat) (p1 : Cursor)
     (hpend : p1.pending = some ⟨k19ValAddr r ctaIdx t, BitVec.ofNat 32 old⟩)
@@ -683,21 +683,21 @@ theorem k19_writeback_of_lt_frame
   rw [hMod] at h0
   exact h0
 
-/-- UNSIGNED (#2596). Signed RHS evaluation on an integer expression. -/
+/-- Signed RHS evaluation on an integer expression. -/
 theorem evalSignedRhs_of_int {f : Expr.Frame} {rhs : Value} {k : Int}
     (h : Expr.eval f rhs = .ok (.integer k)) :
     Uint32GuardCut.evalSignedRhs f rhs = .ok k := by
   unfold Uint32GuardCut.evalSignedRhs
   rw [h]; rfl
 
-/-- UNSIGNED (#2596). Signed RHS error propagation. -/
+/-- Signed RHS error propagation. -/
 theorem evalSignedRhs_of_error {f : Expr.Frame} {rhs : Value} {e : String}
     (h : Expr.eval f rhs = .error e) :
     Uint32GuardCut.evalSignedRhs f rhs = .error e := by
   unfold Uint32GuardCut.evalSignedRhs
   rw [h]; rfl
 
-/-- UNSIGNED (#2596). Frame-generic local `uint32 → int32` guard reduction after cell resolution. -/
+/-- Frame-generic local `uint32 → int32` guard reduction after cell resolution. -/
 theorem evalLocalUint32CastCond_of_resolve
     {ctx : Worker} {f : Expr.Frame} {g : Uint32GuardCut.Uint32CastGuard} {reg : Expr.Region}
     {grp t : Nat}
@@ -716,7 +716,7 @@ theorem evalLocalUint32CastCond_of_resolve
   rw [if_pos hsp]
   rfl
 
-/-- UNSIGNED (#2596). Frame-generic local `uint32 → int32` guard evaluation when `old < 2^31` and
+/-- Frame-generic local `uint32 → int32` guard evaluation when `old < 2^31` and
 `g.rhs` evaluates to `.integer k`. -/
 theorem evalLocalUint32CastCond_ok
     {ctx : Worker} {f : Expr.Frame} {g : Uint32GuardCut.Uint32CastGuard} {reg : Expr.Region}
@@ -732,7 +732,7 @@ theorem evalLocalUint32CastCond_ok
   dsimp only [bind, Except.bind]
   rw [evalSignedRhs_of_int hrhs]
 
-/-- UNSIGNED (#2596). Frame-generic local `uint32 → int32` guard error propagation on RHS failure. -/
+/-- Frame-generic local `uint32 → int32` guard error propagation on RHS failure. -/
 theorem evalLocalUint32CastCond_rhs_err
     {ctx : Worker} {f : Expr.Frame} {g : Uint32GuardCut.Uint32CastGuard} {reg : Expr.Region}
     {grp t old : Nat} {e : String}
@@ -755,7 +755,7 @@ private theorem k19Names_lookup_tiledMSize (r : Rank) (ctaIdx t numSegs seg numP
     (k19Names r ctaIdx t numSegs seg numPidN tiledMSize).lookup `tiled_m_size =
       some (.integer tiledMSize) := rfl
 
-/-- UNSIGNED (#2596). Frame-generic evaluation of the verbatim K19 last-arriver guard
+/-- Frame-generic evaluation of the verbatim K19 last-arriver guard
 `T.Cast(T.int32, val[0]) == num_pid_n * tiled_m_size - 1` on any frame binding `val`, `num_pid_n`,
 and `tiled_m_size`. -/
 theorem k19_evalLocalCond_ok_frame
@@ -1076,7 +1076,7 @@ noncomputable def runTwoStepAt (prog : AgentProgram (Except String Cursor))
         some (e1, τ1.cell cellAddr, some (m.event, m.data), doneAfter)
       | .emitGroup _ (_ :: _) _ => none
 
-/-- UNSIGNED (#2596). Specialization of `runTwoStepAt` to the default single-rank state. -/
+/-- Specialization of `runTwoStepAt` to the default single-rank state. -/
 private noncomputable def runTwoStep (prog : AgentProgram (Except String Cursor))
     (pc0 : Except String Cursor) (cellAddr : Addr) (oldVal : Nat) :
     Option (Event × MemCell × Option (Event × AccessValue) × Bool) :=
