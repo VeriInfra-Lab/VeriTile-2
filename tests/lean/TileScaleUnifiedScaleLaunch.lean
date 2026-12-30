@@ -2,7 +2,7 @@ import VeriTile.TileLang.Ops.GemmSupportConservative
 import VeriTile.TileLang.Scale.UnifiedScaleLaunch
 import VeriTile.Dist.Meta.PrintTrustAssumptions
 
-/-! UNSIGNED (#2596). Concrete mixed-cut positive witnesses, metatheorem instantiations,
+/-! TileScale (#2596): Concrete mixed-cut positive witnesses, metatheorem instantiations,
 per-cut fail-closed non-fallback negative controls, unmerged-cut refusal checks, and axiom/trust
 audits for `VeriTile.TileLang.Scale.UnifiedScaleLaunch`:
 
@@ -173,7 +173,7 @@ private def p2pThreads : Agent → Option ScaleArgs
 
 private def unitPlan : Ops.FillPlan := fun _ => (0, 1, 1)
 
-/-- The same P2P-style `T.get_block` + `T.fence_sys()` sequence executed end-to-end through
+/-- The same P2P-style `T.get_block` + `T.fence_sys()` sequence executed through
 `UnifiedScaleLaunch.threadLaunchAtWithScale`. -/
 theorem pos_mixed_getBlock_fenceSys_launch (env : Dist.Launch Unit) :
     let L := UnifiedScaleLaunch.threadLaunchAtWithScale unitPlan env state4 p2pThreads
@@ -352,7 +352,7 @@ private def castGetFenceBody : List Statement :=
      [getBlockStmt `a `b 0 0 1, fenceSysStmt]
      []]
 
-/-- End-to-end `CastRewrite` (`T.cast(old_cnt, "int32") == 3`) composed with `T.get_block` and
+/-- Composed `CastRewrite` (`T.cast(old_cnt, "int32") == 3`) composed with `T.get_block` and
 `T.fence_sys()` through `UnifiedScaleLaunch.rewrittenLaunchAtWithScale`. -/
 theorem pos_rewrittenLaunch_cast_getBlock_fenceSys (env : Dist.Launch Unit) :
     let L := UnifiedScaleLaunch.rewrittenLaunchAtWithScale unitPlan env state4 p2pThreads

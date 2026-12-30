@@ -7,7 +7,7 @@ import VeriTile.TileLang.Scale.Uint32GuardCut
 import VeriTile.TileLang.Scale.PeerCopyCut
 import VeriTile.TileLang.Scale.LaunchRewrite
 
-/-! UNSIGNED (#2596). Unified extensible TileScale launch and cut-table layer (`ScaleCutTable`)
+/-! TileScale (#2596): Unified extensible TileScale launch and cut-table layer (`ScaleCutTable`)
 composing the 8 cuts already landed on `fork/main`:
 
 1. `PutBlockCut` (`#3087`): `T.put_block`
@@ -28,7 +28,7 @@ composing the 8 cuts already landed on `fork/main`:
 `ResolverProgram.lean`, `NestedLaunchAt.lean`, `LaunchRewrite.lean`, every cut module, and every
 frozen definition completely untouched.
 
-**Weakening & Scope Notes (UNSIGNED #2596):**
+**Weakening & Scope Notes (#2596):**
 - `T.fence_sys()` and `T.fence_gpu()` lower to `.fence .plain` (W6, no standalone `SyncEdge` on
   either side), which is strictly weaker than the pin's `acq_rel` system/device fence.
 - Unmerged cuts (`#3128` `MultimemCut`, `#3139` `Uint32StoreCut`, `#3143` `LocalNormalCopy`) are
@@ -41,7 +41,7 @@ open Lean VeriTile.Dist VeriTile.TileLang VeriTile.TileLang.Exec
 
 /-! ## Part A: Generic Extensible `ScaleCutTable` Layer -/
 
-/-- UNSIGNED (#2596). Extensible site-and-resolver configuration for composing TileScale
+/-- Extensible site-and-resolver configuration for composing TileScale
 communication cuts over frozen `Cursor`, `Nested`, and `Unroll` without duplicating the execution
 stack. Future landed cuts extend `site` and `resolve` in a single table record. -/
 structure ScaleCutTable where
@@ -60,7 +60,7 @@ structure ScaleCutTable where
   and therefore uses `Unroll.exitAtWithBlockTransfer` instead of `Unroll.exitAt`. -/
   widenProgressExit : Statement → Bool := fun _ => Bool.false
 
-/-- UNSIGNED (#2596). Soundness contract for a `ScaleCutTable`: every cut where `table.resolve`
+/-- Soundness contract for a `ScaleCutTable`: every cut where `table.resolve`
 diverges from frozen `Cursor.resolveCut` emits a valid `Dist.CASGroup` by the acting agent `a`
 and preserves `Expr.Scoped a` on every continuation cursor. -/
 structure ScaleCutTable.Sound (table : ScaleCutTable) : Prop where
@@ -136,7 +136,7 @@ private def mapNextUSL {P Q : Type} (g : P → Q) : Next P → Next Q
 /-! ### Generic AST agreement helpers -/
 
 mutual
-/-- UNSIGNED (#2596). `P` holds on every statement anywhere inside `s`. -/
+/-- `P` holds on every statement anywhere inside `s`. -/
 def allStmtsS (P : Statement → Prop) : Statement → Prop
   | s@(.branch _ yes no) => P s ∧ allStmtsL P yes ∧ allStmtsL P no
   | s@(.loop _ _ _ body) => P s ∧ allStmtsL P body
@@ -145,7 +145,7 @@ def allStmtsS (P : Statement → Prop) : Statement → Prop
   | s@(.kernel _ _ body) => P s ∧ allStmtsL P body
   | s => P s
 
-/-- UNSIGNED (#2596). `P` holds on every statement anywhere inside `ss`. -/
+/-- `P` holds on every statement anywhere inside `ss`. -/
 def allStmtsL (P : Statement → Prop) : List Statement → Prop
   | [] => True
   | s :: ss => allStmtsS P s ∧ allStmtsL P ss
@@ -234,11 +234,11 @@ end
 
 namespace Cursor
 
-/-- UNSIGNED (#2596). Local prefix before the first `table.site` communication site. -/
+/-- Local prefix before the first `table.site` communication site. -/
 def codeWithTable (table : ScaleCutTable) (p : Cursor) : List Statement :=
   p.todo.takeWhile fun s => !table.site p.signals s
 
-/-- UNSIGNED (#2596). Remainder starting at the first `table.site` communication site. -/
+/-- Remainder starting at the first `table.site` communication site. -/
 def restWithTable (table : ScaleCutTable) (p : Cursor) : List Statement :=
   p.todo.dropWhile fun s => !table.site p.signals s
 
@@ -248,26 +248,26 @@ theorem restWithTable_head {table : ScaleCutTable} {p : Cursor} {s : Statement}
   have := dropWhile_head_usl (P := fun s => !table.site p.signals s) h
   simpa using this
 
-/-- UNSIGNED (#2596). A local prefix cannot hide a `table.site` site inside local control flow. -/
+/-- A local prefix cannot hide a `table.site` site inside local control flow. -/
 def localPrefixWithTable (table : ScaleCutTable) (p : Cursor) : Except String (List Statement) :=
   if Macro.anyNestedList (table.site p.signals) (p.codeWithTable table) then
     .error "nested communication site inside local control flow"
   else .ok (p.codeWithTable table)
 
-/-- UNSIGNED (#2596). Local segment effect using `localPrefixWithTable`. -/
+/-- Local segment effect using `localPrefixWithTable`. -/
 noncomputable def effectWithTable (table : ScaleCutTable) (ctx : Worker) (p : Cursor)
     (lib : Ops.Library := Ops.libraryAt ctx.mode ctx.support ctx.rounding) : Fx :=
   match p.localPrefixWithTable table with
   | .error reason => Fx.fail reason
   | .ok code => Fx.seq (LocalWord.writeback ctx p.pending) (stmtsFx ctx code lib)
 
-/-- UNSIGNED (#2596). Post-segment frame using `effectWithTable`. -/
+/-- Post-segment frame using `effectWithTable`. -/
 noncomputable def afterWithTable (table : ScaleCutTable) (ctx : Worker) (p : Cursor)
     (σ : DistState) (lib : Ops.Library := Ops.libraryAt ctx.mode ctx.support ctx.rounding) :
     Except String Expr.Frame :=
   (p.effectWithTable table ctx lib).run (p.frame σ)
 
-/-- UNSIGNED (#2596). `Cursor.cutAfter` parametrized by a `ScaleCutTable`. -/
+/-- `Cursor.cutAfter` parametrized by a `ScaleCutTable`. -/
 noncomputable def cutAfterWithTable (table : ScaleCutTable) (ctx : Worker) (p : Cursor)
     (layout : Addr → Option Frontend.SignalRegion.Reading) (f : Expr.Frame) :
     Except String (Next (Except String Cursor)) :=
@@ -279,20 +279,20 @@ noncomputable def cutAfterWithTable (table : ScaleCutTable) (ctx : Worker) (p : 
     let ops ← resolve { f with memory := .single default }
     return emitActions ctx.agent ops
 
-/-- UNSIGNED (#2596). Resolving a cut reads no memory, for any `ScaleCutTable`. -/
+/-- Resolving a cut reads no memory, for any `ScaleCutTable`. -/
 theorem cutAfterWithTable_memory (table : ScaleCutTable) (ctx : Worker) (p : Cursor)
     (layout : Addr → Option Frontend.SignalRegion.Reading) (f : Expr.Frame) (σ : DistState) :
     p.cutAfterWithTable table ctx layout { f with memory := σ } =
       p.cutAfterWithTable table ctx layout f := rfl
 
-/-- UNSIGNED (#2596). Checked local effect using `effectWithTable` and `cutAfterWithTable`. -/
+/-- Checked local effect using `effectWithTable` and `cutAfterWithTable`. -/
 noncomputable def checkedEffectWithTable (table : ScaleCutTable) (ctx : Worker) (p : Cursor)
     (layout : Addr → Option Frontend.SignalRegion.Reading)
     (lib : Ops.Library := Ops.libraryAt ctx.mode ctx.support ctx.rounding) : Fx :=
   Fx.seq (p.effectWithTable table ctx lib)
     (Fx.cond (p.cutAfterWithTable table ctx layout) (fun _ => ∅) (fun _ => Fx.ok))
 
-/-- UNSIGNED (#2596). Cursor `AgentProgram` parametrized by a `ScaleCutTable`. -/
+/-- Cursor `AgentProgram` parametrized by a `ScaleCutTable`. -/
 noncomputable def programWithTable (table : ScaleCutTable) (ctx : Worker)
     (layout : Addr → Option Frontend.SignalRegion.Reading)
     (lib : Ops.Library := Ops.libraryAt ctx.mode ctx.support ctx.rounding) :
@@ -305,7 +305,7 @@ noncomputable def programWithTable (table : ScaleCutTable) (ctx : Worker)
     (pc >>= fun p => (p.effectWithTable table ctx lib).run (p.frame σ) >>=
       p.cutAfterWithTable table ctx layout).toOption.getD .finish
 
-/-- UNSIGNED (#2596). Footprint soundness of `Cursor.effectWithTable`. -/
+/-- Footprint soundness of `Cursor.effectWithTable`. -/
 theorem effectWithTable_sound_lib (table : ScaleCutTable) {ctx : Worker} {lib : Ops.Library}
     (hk : ContractsSoundAt ctx lib) (ha : AllocsScoped ctx) (p : Cursor) :
     (p.effectWithTable table ctx lib).Sound ctx := by
@@ -314,7 +314,7 @@ theorem effectWithTable_sound_lib (table : ScaleCutTable) {ctx : Worker} {lib : 
   · exact Fx.fail_sound _ _
   · exact Fx.seq_sound (LocalWord.writeback_sound _ _) (stmtsFx_sound_lib ctx hk ha _)
 
-/-- UNSIGNED (#2596). Footprint soundness of `Cursor.checkedEffectWithTable`. -/
+/-- Footprint soundness of `Cursor.checkedEffectWithTable`. -/
 theorem checkedEffectWithTable_sound_lib (table : ScaleCutTable) {ctx : Worker} {lib : Ops.Library}
     (hk : ContractsSoundAt ctx lib) (ha : AllocsScoped ctx) (p : Cursor)
     (layout : Addr → Option Frontend.SignalRegion.Reading) :
@@ -322,7 +322,7 @@ theorem checkedEffectWithTable_sound_lib (table : ScaleCutTable) {ctx : Worker} 
   Fx.seq_sound (p.effectWithTable_sound_lib table hk ha)
     (Fx.cond_sound (fun _ _ _ => ⟨rfl, rfl⟩) (fun _ _ => Fx.ok_sound _))
 
-/-- UNSIGNED (#2596). Footprint soundness of `Cursor.programWithTable` for any sound library. -/
+/-- Footprint soundness of `Cursor.programWithTable` for any sound library. -/
 theorem programWithTable_sound_lib (table : ScaleCutTable) {ctx : Worker} {lib : Ops.Library}
     (hk : ContractsSoundAt ctx lib) (ha : AllocsScoped ctx)
     (layout : Addr → Option Frontend.SignalRegion.Reading) (pc : Except String Cursor)
@@ -332,14 +332,14 @@ theorem programWithTable_sound_lib (table : ScaleCutTable) {ctx : Worker} {lib :
   | error _ => constructor <;> simp [programWithTable]
   | ok p => exact (p.checkedEffectWithTable_sound_lib table hk ha layout).segment _ (hs p rfl)
 
-/-- UNSIGNED (#2596). Default-library footprint soundness of `Cursor.programWithTable`. -/
+/-- Default-library footprint soundness of `Cursor.programWithTable`. -/
 theorem programWithTable_sound (table : ScaleCutTable) {ctx : Worker} (ha : AllocsScoped ctx)
     (layout : Addr → Option Frontend.SignalRegion.Reading) (pc : Except String Cursor)
     (hs : ∀ p, pc = .ok p → Expr.Scoped ctx.agent p.names) :
     ((programWithTable table ctx layout).segment pc).FootprintSound :=
   programWithTable_sound_lib table (contractsSound ctx) ha layout pc hs
 
-/-- UNSIGNED (#2596). Every executable segment of `Cursor.programWithTable` resolves its next event
+/-- Every executable segment of `Cursor.programWithTable` resolves its next event
 through `cutAfterWithTable`. -/
 theorem programWithTable_run_lib (table : ScaleCutTable) {ctx : Worker} {lib : Ops.Library}
     {layout : Addr → Option Frontend.SignalRegion.Reading}
@@ -372,7 +372,7 @@ theorem programWithTable_run_lib (table : ScaleCutTable) {ctx : Worker} {lib : O
         Except.ok ((p.cutAfterWithTable table ctx layout x).toOption.getD .finish)
       rw [he]; rfl
 
-/-- UNSIGNED (#2596). Full frame & next-event determinism theorem for `Cursor.programWithTable`. -/
+/-- Full frame & next-event determinism theorem for `Cursor.programWithTable`. -/
 theorem programWithTable_frame (table : ScaleCutTable) {ctx : Worker} {lib : Ops.Library}
     (hk : ContractsSoundAt ctx lib) (ha : AllocsScoped ctx)
     {layout : Addr → Option Frontend.SignalRegion.Reading} {p : Cursor}
@@ -423,7 +423,7 @@ theorem programWithTable_frame (table : ScaleCutTable) {ctx : Worker} {lib : Ops
   dsimp only [bind, Except.bind]
   rw [cutAfterWithTable_memory]
 
-/-- UNSIGNED (#2596). Generic frozen agreement (`Cursor`): whenever `table.site` agrees with
+/-- Generic frozen agreement (`Cursor`): whenever `table.site` agrees with
 `Cursor.site` and `table.resolve` agrees with `Cursor.resolveCut` on every statement in `p.todo`,
 `Cursor.programWithTable` agrees identically with frozen `Cursor.program`. -/
 theorem programWithTable_eq_program (table : ScaleCutTable) {P : Statement → Prop}
@@ -477,11 +477,11 @@ end Cursor
 
 namespace Nested
 
-/-- UNSIGNED (#2596). Blocked agent program for non-participating or mismatched actors. -/
+/-- Blocked agent program for non-participating or mismatched actors. -/
 def blockedWithTable (actor : Agent) : AgentProgram (Except String Cursor) :=
   ⟨fun _ => ⟨actor, fun _ => none, fun _ => ∅, fun _ => ∅⟩, fun _ _ => .finish⟩
 
-/-- UNSIGNED (#2596). `Nested.check` parametrized by a `ScaleCutTable`. -/
+/-- `Nested.check` parametrized by a `ScaleCutTable`. -/
 noncomputable def checkWithTable (table : ScaleCutTable) (ctx : Worker)
     (layout : Addr → Option Frontend.SignalRegion.Reading)
     (p : Cursor) (r : List Statement) (f : Expr.Frame) : Except String Unit :=
@@ -493,7 +493,7 @@ private theorem checkWithTable_memory (table : ScaleCutTable) (ctx : Worker)
     checkWithTable table ctx layout p r { f with memory := σ } =
       checkWithTable table ctx layout p r f := rfl
 
-/-- UNSIGNED (#2596). `Nested.flat` parametrized by a `ScaleCutTable`. -/
+/-- `Nested.flat` parametrized by a `ScaleCutTable`. -/
 noncomputable def flatWithTable (table : ScaleCutTable) (ctx : Worker)
     (layout : Addr → Option Frontend.SignalRegion.Reading)
     (p : Cursor) (lib : Ops.Library := Ops.libraryAt ctx.mode ctx.support ctx.rounding) : Walk :=
@@ -529,7 +529,7 @@ section
 variable (table : ScaleCutTable) (ctx : Worker) (signals : List Name)
   (chk : List Statement → Expr.Frame → Except String Unit)
 
-/-- UNSIGNED (#2596). `Nested.plain` using `table.site`. -/
+/-- `Nested.plain` using `table.site`. -/
 noncomputable def plainWithTable (s : Statement) (after : List Statement) (K : Walk)
     (lib : Ops.Library := Ops.libraryAt ctx.mode ctx.support ctx.rounding) : Walk :=
   if table.site signals s then .leaf (chk (s :: after)) (s :: after)
@@ -537,7 +537,7 @@ noncomputable def plainWithTable (s : Statement) (after : List Statement) (K : W
   else .seq (stmtFx ctx s lib) K
 
 mutual
-/-- UNSIGNED (#2596). `Nested.walkS` parametrized by `ScaleCutTable` (supporting both `table.site`
+/-- `Nested.walkS` parametrized by `ScaleCutTable` (supporting both `table.site`
 and optional thread-private `Uint32GuardCut.evalLocalUint32CastCond` branch guards). -/
 noncomputable def walkSWithTable : Statement → List Statement → Walk →
     (lib : Ops.Library := Ops.libraryAt ctx.mode ctx.support ctx.rounding) → Walk
@@ -568,7 +568,7 @@ noncomputable def walkSWithTable : Statement → List Statement → Walk →
   | s@.breakLoop, after, K, lib | s@.continueLoop, after, K, lib =>
     plainWithTable table ctx signals chk s after K lib
 
-/-- UNSIGNED (#2596). `Nested.walkL` parametrized by `ScaleCutTable`. -/
+/-- `Nested.walkL` parametrized by `ScaleCutTable`. -/
 noncomputable def walkLWithTable : List Statement → List Statement → Walk →
     (lib : Ops.Library := Ops.libraryAt ctx.mode ctx.support ctx.rounding) → Walk
   | [], _, K, _ => K
@@ -576,7 +576,7 @@ noncomputable def walkLWithTable : List Statement → List Statement → Walk �
     walkSWithTable s (ss ++ after) (walkLWithTable ss after K lib) lib
 end
 
-/-- UNSIGNED (#2596). Induction principle for `Nested.walkLWithTable`. -/
+/-- Induction principle for `Nested.walkLWithTable`. -/
 theorem walkLWithTable_rec_lib (lib : Ops.Library) (P : Walk → List Statement → Prop)
     (leaf : ∀ s after, table.site signals s = Bool.true →
       P (.leaf (chk (s :: after)) (s :: after)) (s :: after))
@@ -655,7 +655,7 @@ theorem walkLWithTable_rec_lib (lib : Ops.Library) (P : Walk → List Statement 
 
 end
 
-/-- UNSIGNED (#2596). `Nested.walk` parametrized by `ScaleCutTable`. -/
+/-- `Nested.walk` parametrized by `ScaleCutTable`. -/
 noncomputable def walkWithTable (table : ScaleCutTable) (ctx : Worker)
     (layout : Addr → Option Frontend.SignalRegion.Reading) (p : Cursor)
     (lib : Ops.Library := Ops.libraryAt ctx.mode ctx.support ctx.rounding) : Walk :=
@@ -666,7 +666,7 @@ noncomputable def walkWithTable (table : ScaleCutTable) (ctx : Worker)
         (.leaf (checkWithTable table ctx layout p []) []) lib)
   else flatWithTable table ctx layout p lib
 
-/-- UNSIGNED (#2596). `Nested.program` parametrized by `ScaleCutTable`. -/
+/-- `Nested.program` parametrized by `ScaleCutTable`. -/
 noncomputable def programWithTable (table : ScaleCutTable) (ctx : Worker)
     (layout : Addr → Option Frontend.SignalRegion.Reading)
     (lib : Ops.Library := Ops.libraryAt ctx.mode ctx.support ctx.rounding) :
@@ -678,7 +678,7 @@ noncomputable def programWithTable (table : ScaleCutTable) (ctx : Worker)
     (pc >>= fun p => (walkWithTable table ctx layout p lib).run (p.frame σ) >>= fun fr =>
       (resume p fr.2).cutAfterWithTable table ctx layout fr.1).toOption.getD .finish
 
-/-- UNSIGNED (#2596). `Nested.threadLaunch` parametrized by `ScaleCutTable`. -/
+/-- `Nested.threadLaunch` parametrized by `ScaleCutTable`. -/
 noncomputable def threadLaunchWithTable (table : ScaleCutTable) (env : Dist.Launch Unit)
     (σ : DistState) (threads : Agent → Option ScaleArgs) (body : List Statement)
     (signals : List Name) (floats : Option Expr.Floats := none)
@@ -692,7 +692,7 @@ noncomputable def threadLaunchWithTable (table : ScaleCutTable) (env : Dist.Laun
         else blockedWithTable actor
       | none => blockedWithTable actor }
 
-/-- UNSIGNED (#2596). Footprint soundness of `Nested.walkWithTable`. -/
+/-- Footprint soundness of `Nested.walkWithTable`. -/
 theorem walkWithTable_sound_lib (table : ScaleCutTable) {ctx : Worker} {lib : Ops.Library}
     (hk : ContractsSoundAt ctx lib) (ha : AllocsScoped ctx)
     (layout : Addr → Option Frontend.SignalRegion.Reading) (p : Cursor) :
@@ -729,7 +729,7 @@ theorem walkWithTable_sound_lib (table : ScaleCutTable) {ctx : Worker} {lib : Op
       (p.checkedEffectWithTable table ctx layout lib).run { f with memory := σ } = _
     rw [hτ]; rfl
 
-/-- UNSIGNED (#2596). Footprint soundness of `Nested.programWithTable` for any sound library. -/
+/-- Footprint soundness of `Nested.programWithTable` for any sound library. -/
 theorem programWithTable_sound_lib (table : ScaleCutTable) {ctx : Worker} {lib : Ops.Library}
     (hk : ContractsSoundAt ctx lib) (ha : AllocsScoped ctx)
     (layout : Addr → Option Frontend.SignalRegion.Reading) (pc : Except String Cursor)
@@ -739,14 +739,14 @@ theorem programWithTable_sound_lib (table : ScaleCutTable) {ctx : Worker} {lib :
   | error _ => constructor <;> simp [programWithTable]
   | ok p => exact (walkWithTable_sound_lib table hk ha layout p).fx.segment _ (hs p rfl)
 
-/-- UNSIGNED (#2596). Default-library footprint soundness of `Nested.programWithTable`. -/
+/-- Default-library footprint soundness of `Nested.programWithTable`. -/
 theorem programWithTable_sound (table : ScaleCutTable) {ctx : Worker} (ha : AllocsScoped ctx)
     (layout : Addr → Option Frontend.SignalRegion.Reading) (pc : Except String Cursor)
     (hs : ∀ p, pc = .ok p → Expr.Scoped ctx.agent p.names) :
     ((programWithTable table ctx layout).segment pc).FootprintSound :=
   programWithTable_sound_lib table (contractsSound ctx) ha layout pc hs
 
-/-- UNSIGNED (#2596). A successful `walkWithTable` stops only at a resolved `table.site` (or `[]`). -/
+/-- A successful `walkWithTable` stops only at a resolved `table.site` (or `[]`). -/
 theorem walkWithTable_cut_lib (table : ScaleCutTable) {ctx : Worker} {lib : Ops.Library}
     {layout : Addr → Option Frontend.SignalRegion.Reading} {p : Cursor}
     {f g : Expr.Frame} {r : List Statement}
@@ -789,7 +789,7 @@ theorem walkWithTable_cut_lib (table : ScaleCutTable) {ctx : Worker} {lib : Ops.
     exact ⟨⟨e, by rw [resume_cutAfterWithTable]; exact he⟩,
       fun s ss h => Cursor.restWithTable_head h⟩
 
-/-- UNSIGNED (#2596). Every executable segment of `Nested.programWithTable` resolves its next event
+/-- Every executable segment of `Nested.programWithTable` resolves its next event
 through `cutAfterWithTable`. -/
 theorem programWithTable_run_lib (table : ScaleCutTable) {ctx : Worker} {lib : Ops.Library}
     {layout : Addr → Option Frontend.SignalRegion.Reading}
@@ -818,7 +818,7 @@ theorem programWithTable_run_lib (table : ScaleCutTable) {ctx : Worker} {lib : O
       show _ = Except.ok (((resume p r).cutAfterWithTable table ctx layout f).toOption.getD .finish)
       rw [he]; rfl
 
-/-- UNSIGNED (#2596). Next-event determinism for `Nested.programWithTable`. -/
+/-- Next-event determinism for `Nested.programWithTable`. -/
 theorem nextWithTable_determine_lib (table : ScaleCutTable) {ctx : Worker} {lib : Ops.Library}
     (hk : ContractsSoundAt ctx lib) (ha : AllocsScoped ctx)
     {layout : Addr → Option Frontend.SignalRegion.Reading} {p : Cursor} {σ τ : DistState}
@@ -842,7 +842,7 @@ theorem nextWithTable_determine_lib (table : ScaleCutTable) {ctx : Worker} {lib 
       (resume p fr.2).cutAfterWithTable table ctx layout fr.1).toOption.getD .finish
   rw [hτ, h, hg]; rfl
 
-/-- UNSIGNED (#2596). Full frame & next-event determinism theorem for `Nested.programWithTable`. -/
+/-- Full frame & next-event determinism theorem for `Nested.programWithTable`. -/
 theorem programWithTable_frame (table : ScaleCutTable) {ctx : Worker} {lib : Ops.Library}
     (hk : ContractsSoundAt ctx lib) (ha : AllocsScoped ctx)
     {layout : Addr → Option Frontend.SignalRegion.Reading} {p : Cursor}
@@ -879,7 +879,7 @@ theorem programWithTable_frame (table : ScaleCutTable) {ctx : Worker} {lib : Ops
     ⟨υ, hrunτ, by rw [← hmem]; exact hwr, by rw [← hmem]; exact hsl'⟩,
     nextWithTable_determine_lib table hk ha hag hl hw⟩
 
-/-- UNSIGNED (#2596). Footprint soundness for every actor of `Nested.threadLaunchWithTable`. -/
+/-- Footprint soundness for every actor of `Nested.threadLaunchWithTable`. -/
 theorem threadLaunchWithTable_footprints_lib (table : ScaleCutTable) {env : Dist.Launch Unit}
     {σ : DistState} {threads : Agent → Option ScaleArgs} {body : List Statement}
     {signals : List Name} {floats : Option Expr.Floats} {lib : ScaleArgs → Ops.Library}
@@ -999,7 +999,7 @@ private theorem walk_rest_allStmts {P : Statement → Prop} {ctx : Worker} {lib 
     obtain ⟨-, rfl⟩ := Prod.mk.inj hg'
     exact allStmtsL_dropWhile hp
 
-/-- UNSIGNED (#2596). Generic frozen agreement (`Nested`): whenever `table.site` agrees with
+/-- Generic frozen agreement (`Nested`): whenever `table.site` agrees with
 `Cursor.site`, `table.resolve` agrees with `Cursor.resolveCut`, and no `uint32` cast guard occurs
 in `p.todo`, `Nested.programWithTable` agrees identically with frozen `Nested.program`. -/
 theorem programWithTable_eq_program (table : ScaleCutTable) {P : Statement → Prop}
@@ -1087,7 +1087,7 @@ end Nested
 
 namespace Unroll
 
-/-- UNSIGNED (#2596). `Unroll.unitHead?` parametrized by `ScaleCutTable`. -/
+/-- `Unroll.unitHead?` parametrized by `ScaleCutTable`. -/
 def unitHeadWithTable? (table : ScaleCutTable) (signals : List Name) :
     Statement → Option (Name × Nat × List Statement × Statement × List Statement)
   | .loop [i] `T.serial [.pos (.integer v), .pos (.integer w)] body =>
@@ -1106,7 +1106,7 @@ decreasing_by
   simp only [Statement.loop.sizeOf_spec]
   omega
 
-/-- UNSIGNED (#2596). Where `Unroll` stops under `table`: a `table.site` or a unit iteration around one. -/
+/-- Where `Unroll` stops under `table`: a `table.site` or a unit iteration around one. -/
 def stopWithTable (table : ScaleCutTable) (signals : List Name) (s : Statement) : Bool :=
   table.site signals s || (unitHeadWithTable? table signals s).isSome
 
@@ -1138,7 +1138,7 @@ theorem unitHeadWithTable_site {table : ScaleCutTable} {signals : List Name} {s 
     rw [table.site_loop_false] at h; cases h
   all_goals simp [unitHeadWithTable?]
 
-/-- UNSIGNED (#2596). `Unroll.dynamicCells?` parametrized by `ScaleCutTable`. -/
+/-- `Unroll.dynamicCells?` parametrized by `ScaleCutTable`. -/
 def dynamicCellsWithTable? (table : ScaleCutTable) (cells signals : List Name) :
     Statement → Option (LoopForm × Name × List Statement)
   | s@(.loop _ _ _ body) =>
@@ -1152,7 +1152,7 @@ def dynamicCellsWithTable? (table : ScaleCutTable) (cells signals : List Name) :
     | .error _ => none
   | _ => none
 
-/-- UNSIGNED (#2596). `Unroll.cutIn` parametrized by `ScaleCutTable`. Uses
+/-- `Unroll.cutIn` parametrized by `ScaleCutTable`. Uses
 `exitAtWithBlockTransfer` when `table.widenProgressExit s = true` and `exitAt` otherwise. -/
 noncomputable def cutInWithTable (table : ScaleCutTable) (ctx : Worker)
     (layout : Addr → Option Frontend.SignalRegion.Reading)
@@ -1186,7 +1186,7 @@ decreasing_by
     simp only [List.cons.sizeOf_spec]; omega
   omega
 
-/-- UNSIGNED (#2596). Resolving a loop-nested cut via `cutInWithTable` reads no memory. -/
+/-- Resolving a loop-nested cut via `cutInWithTable` reads no memory. -/
 theorem cutInWithTable_memory (table : ScaleCutTable) (ctx : Worker)
     (layout : Addr → Option Frontend.SignalRegion.Reading)
     (p : Cursor) (f : Expr.Frame) (σ : DistState) :
@@ -1235,7 +1235,7 @@ theorem cutInWithTable_memory (table : ScaleCutTable) (ctx : Worker)
               rfl
             · simp only [ht]; rfl
 
-/-- UNSIGNED (#2596). `Unroll.check` for `cutInWithTable`. -/
+/-- `Unroll.check` for `cutInWithTable`. -/
 noncomputable def checkWithTable (table : ScaleCutTable) (ctx : Worker)
     (layout : Addr → Option Frontend.SignalRegion.Reading)
     (p : Cursor) (r : List Statement) (f : Expr.Frame) : Except String Unit :=
@@ -1253,7 +1253,7 @@ section
 variable (table : ScaleCutTable) (ctx : Worker) (signals : List Name)
   (chk : List Statement → Expr.Frame → Except String Unit)
 
-/-- UNSIGNED (#2596). `Unroll.iterCont` parametrized by `ScaleCutTable`. -/
+/-- `Unroll.iterCont` parametrized by `ScaleCutTable`. -/
 noncomputable def iterContWithTable (i : Name) (v : Nat) (rest : List Statement) (K : Walk)
     (g : Expr.Frame) : List Statement → Walk
   | [] => K
@@ -1264,7 +1264,7 @@ noncomputable def iterContWithTable (i : Name) (v : Nat) (rest : List Statement)
         .leaf (chk (unit i v B :: rest)) (unit i v B :: rest)
     else .fail Nested.loopRefusal
 
-/-- UNSIGNED (#2596). `Unroll.dynK` parametrized by `ScaleCutTable`. -/
+/-- `Unroll.dynK` parametrized by `ScaleCutTable`. -/
 noncomputable def dynKWithTable (i : Name) (B : List Statement) (Wb : Walk)
     (after : List Statement) (K : Walk) : List Nat → Walk
   | [] => K
@@ -1272,7 +1272,7 @@ noncomputable def dynKWithTable (i : Name) (B : List Statement) (Wb : Walk)
     scopeW i v Wb (iterContWithTable table ctx signals chk i v (units i B vs ++ after)
       (dynKWithTable i B Wb after K vs))
 
-/-- UNSIGNED (#2596). `Unroll.plain` parametrized by `ScaleCutTable`. -/
+/-- `Unroll.plain` parametrized by `ScaleCutTable`. -/
 noncomputable def plainWithTable (s : Statement) (after : List Statement) (K : Walk)
     (lib : Ops.Library) (Wb : Walk) : Walk :=
   if stopWithTable table signals s then .leaf (chk (s :: after)) (s :: after)
@@ -1284,7 +1284,7 @@ noncomputable def plainWithTable (s : Statement) (after : List Statement) (K : W
       else .seq (stmtFx ctx s lib) K
 
 mutual
-/-- UNSIGNED (#2596). `Unroll.walkS` parametrized by `ScaleCutTable` (supporting `T.serial` loop
+/-- `Unroll.walkS` parametrized by `ScaleCutTable` (supporting `T.serial` loop
 unrolling, `table.site`, and optional thread-private `Uint32GuardCut.evalLocalUint32CastCond`
 branch guards). -/
 noncomputable def walkSWithTable : Statement → List Statement → Walk →
@@ -1319,7 +1319,7 @@ noncomputable def walkSWithTable : Statement → List Statement → Walk →
   | s@.breakLoop, after, K, lib | s@.continueLoop, after, K, lib =>
     plainWithTable table ctx signals chk s after K lib (.fail Nested.loopRefusal)
 
-/-- UNSIGNED (#2596). `Unroll.walkL` parametrized by `ScaleCutTable`. -/
+/-- `Unroll.walkL` parametrized by `ScaleCutTable`. -/
 noncomputable def walkLWithTable : List Statement → List Statement → Walk →
     (lib : Ops.Library := Ops.libraryAt ctx.mode ctx.support ctx.rounding) → Walk
   | [], _, K, _ => K
@@ -1517,7 +1517,7 @@ private theorem walkLWithTable_chk (lib : Ops.Library) :
 
 end
 
-/-- UNSIGNED (#2596). `Unroll.walk` parametrized by `ScaleCutTable`. -/
+/-- `Unroll.walk` parametrized by `ScaleCutTable`. -/
 noncomputable def walkWithTable (table : ScaleCutTable) (ctx : Worker)
     (layout : Addr → Option Frontend.SignalRegion.Reading) (p : Cursor)
     (lib : Ops.Library := Ops.libraryAt ctx.mode ctx.support ctx.rounding) : Walk :=
@@ -1528,7 +1528,7 @@ noncomputable def walkWithTable (table : ScaleCutTable) (ctx : Worker)
         (.leaf (checkWithTable table ctx layout p []) []) lib)
   else Nested.flatWithTable table ctx layout p lib
 
-/-- UNSIGNED (#2596). `Unroll.program` parametrized by `ScaleCutTable`. -/
+/-- `Unroll.program` parametrized by `ScaleCutTable`. -/
 noncomputable def programWithTable (table : ScaleCutTable) (ctx : Worker)
     (layout : Addr → Option Frontend.SignalRegion.Reading)
     (lib : Ops.Library := Ops.libraryAt ctx.mode ctx.support ctx.rounding) :
@@ -1540,7 +1540,7 @@ noncomputable def programWithTable (table : ScaleCutTable) (ctx : Worker)
     (pc >>= fun p => (walkWithTable table ctx layout p lib).run (p.frame σ) >>= fun fr =>
       cutInWithTable table ctx layout (Nested.resume p fr.2) fr.1).toOption.getD .finish
 
-/-- UNSIGNED (#2596). `Unroll.threadLaunch` parametrized by `ScaleCutTable`. -/
+/-- `Unroll.threadLaunch` parametrized by `ScaleCutTable`. -/
 noncomputable def threadLaunchWithTable (table : ScaleCutTable) (env : Dist.Launch Unit)
     (σ : DistState) (threads : Agent → Option ScaleArgs) (body : List Statement)
     (signals : List Name) (floats : Option Expr.Floats := none) :
@@ -1552,7 +1552,7 @@ noncomputable def threadLaunchWithTable (table : ScaleCutTable) (env : Dist.Laun
         else Nested.blockedWithTable actor
       | none => Nested.blockedWithTable actor }
 
-/-- UNSIGNED (#2596). `Unroll.threadLaunchLib` parametrized by `ScaleCutTable`. -/
+/-- `Unroll.threadLaunchLib` parametrized by `ScaleCutTable`. -/
 noncomputable def threadLaunchLibWithTable (table : ScaleCutTable) (env : Dist.Launch Unit)
     (σ : DistState) (threads : Agent → Option ScaleArgs) (body : List Statement)
     (signals : List Name) (floats : Option Expr.Floats) (lib : ScaleArgs → Ops.Library) :
@@ -1599,7 +1599,7 @@ private theorem cutInWithTable_rest (table : ScaleCutTable) (ctx : Worker)
         simp only [Nested.resume, hterm, hrest] at hres ⊢
         rw [hres]
 
-/-- UNSIGNED (#2596). Footprint soundness of `Unroll.walkWithTable`. -/
+/-- Footprint soundness of `Unroll.walkWithTable`. -/
 theorem walkWithTable_sound_lib (table : ScaleCutTable) {ctx : Worker} {lib : Ops.Library}
     (hk : ContractsSoundAt ctx lib) (ha : AllocsScoped ctx)
     (layout : Addr → Option Frontend.SignalRegion.Reading) (p : Cursor) :
@@ -1628,7 +1628,7 @@ theorem walkWithTable_sound_lib (table : ScaleCutTable) {ctx : Worker} {lib : Op
         (p.checkedEffectWithTable table ctx layout lib).run { f with memory := σ } = _
       rw [hτ]; rfl
 
-/-- UNSIGNED (#2596). Footprint soundness of `Unroll.programWithTable` for any sound library. -/
+/-- Footprint soundness of `Unroll.programWithTable` for any sound library. -/
 theorem programWithTable_sound_lib (table : ScaleCutTable) {ctx : Worker} {lib : Ops.Library}
     (hk : ContractsSoundAt ctx lib) (ha : AllocsScoped ctx)
     (layout : Addr → Option Frontend.SignalRegion.Reading) (pc : Except String Cursor)
@@ -1638,14 +1638,14 @@ theorem programWithTable_sound_lib (table : ScaleCutTable) {ctx : Worker} {lib :
   | error _ => constructor <;> simp [programWithTable]
   | ok p => exact (walkWithTable_sound_lib table hk ha layout p).fx.segment _ (hs p rfl)
 
-/-- UNSIGNED (#2596). Default-library footprint soundness of `Unroll.programWithTable`. -/
+/-- Default-library footprint soundness of `Unroll.programWithTable`. -/
 theorem programWithTable_sound (table : ScaleCutTable) {ctx : Worker} (ha : AllocsScoped ctx)
     (layout : Addr → Option Frontend.SignalRegion.Reading) (pc : Except String Cursor)
     (hs : ∀ p, pc = .ok p → Expr.Scoped ctx.agent p.names) :
     ((programWithTable table ctx layout).segment pc).FootprintSound :=
   programWithTable_sound_lib table (contractsSound ctx) ha layout pc hs
 
-/-- UNSIGNED (#2596). Every executable segment of `Unroll.programWithTable` resolves its next event
+/-- Every executable segment of `Unroll.programWithTable` resolves its next event
 through `cutInWithTable`. -/
 theorem programWithTable_run_lib (table : ScaleCutTable) {ctx : Worker} {lib : Ops.Library}
     {layout : Addr → Option Frontend.SignalRegion.Reading}
@@ -1691,7 +1691,7 @@ theorem programWithTable_run_lib (table : ScaleCutTable) {ctx : Worker} {lib : O
       show _ = Except.ok ((cutInWithTable table ctx layout (Nested.resume p r) f).toOption.getD .finish)
       rw [he]; rfl
 
-/-- UNSIGNED (#2596). Next-event determinism for `Unroll.programWithTable`. -/
+/-- Next-event determinism for `Unroll.programWithTable`. -/
 theorem nextWithTable_determine_lib (table : ScaleCutTable) {ctx : Worker} {lib : Ops.Library}
     (hk : ContractsSoundAt ctx lib) (ha : AllocsScoped ctx)
     {layout : Addr → Option Frontend.SignalRegion.Reading} {p : Cursor} {σ τ : DistState}
@@ -1717,7 +1717,7 @@ theorem nextWithTable_determine_lib (table : ScaleCutTable) {ctx : Worker} {lib 
   dsimp only [bind, Except.bind]
   rw [cutInWithTable_memory]
 
-/-- UNSIGNED (#2596). Full frame & next-event determinism theorem for `Unroll.programWithTable`. -/
+/-- Full frame & next-event determinism theorem for `Unroll.programWithTable`. -/
 theorem programWithTable_frame (table : ScaleCutTable) {ctx : Worker} {lib : Ops.Library}
     (hk : ContractsSoundAt ctx lib) (ha : AllocsScoped ctx)
     {layout : Addr → Option Frontend.SignalRegion.Reading} {p : Cursor}
@@ -1754,7 +1754,7 @@ theorem programWithTable_frame (table : ScaleCutTable) {ctx : Worker} {lib : Ops
     ⟨υ, hrunτ, by rw [← hmem]; exact hwr, by rw [← hmem]; exact hsl'⟩,
     nextWithTable_determine_lib table hk ha hag hl hw⟩
 
-/-- UNSIGNED (#2596). Footprint soundness for every actor of `Unroll.threadLaunchLibWithTable`. -/
+/-- Footprint soundness for every actor of `Unroll.threadLaunchLibWithTable`. -/
 theorem threadLaunchLibWithTable_footprints (table : ScaleCutTable) {env : Dist.Launch Unit}
     {σ : DistState} {threads : Agent → Option ScaleArgs} {body : List Statement}
     {signals : List Name} {floats : Option Expr.Floats} {lib : ScaleArgs → Ops.Library}
@@ -1780,7 +1780,7 @@ end Unroll
 
 namespace Nested
 
-/-- UNSIGNED (#2596). `Nested.threadLaunchAt` parametrized by `ScaleCutTable` (backed by
+/-- `Nested.threadLaunchAt` parametrized by `ScaleCutTable` (backed by
 `Unroll.threadLaunchLibWithTable` so top-level, branch-nested, local `uint32`-guarded, and
 `T.serial` loop-nested cuts all execute through one launch entry point). -/
 noncomputable def threadLaunchAtWithTable (table : ScaleCutTable) (plan : Ops.FillPlan)
@@ -1796,7 +1796,7 @@ noncomputable def threadLaunchAtWithTable (table : ScaleCutTable) (plan : Ops.Fi
           if actor = a.threadAgent then generatedStart a σ body signals floats
           else .error "TileScale thread identity mismatch" }
 
-/-- UNSIGNED (#2596). Participating-thread program of `Nested.threadLaunchAtWithTable`. -/
+/-- Participating-thread program of `Nested.threadLaunchAtWithTable`. -/
 theorem threadLaunchAtWithTable_program (table : ScaleCutTable) {plan : Ops.FillPlan}
     {env : Dist.Launch Unit} {σ : DistState} {threads : Agent → Option ScaleArgs}
     {body : List Statement} {signals : List Name} {floats : Option Expr.Floats} {a : ScaleArgs}
@@ -1806,7 +1806,7 @@ theorem threadLaunchAtWithTable_program (table : ScaleCutTable) {plan : Ops.Fill
         (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding plan) := by
   simp only [threadLaunchAtWithTable, Unroll.threadLaunchLibWithTable, h, if_true]
 
-/-- UNSIGNED (#2596). Footprint soundness for every actor of `Nested.threadLaunchAtWithTable`. -/
+/-- Footprint soundness for every actor of `Nested.threadLaunchAtWithTable`. -/
 theorem threadLaunchAtWithTable_footprints (table : ScaleCutTable) {plan : Ops.FillPlan}
     {env : Dist.Launch Unit} {σ : DistState} {threads : Agent → Option ScaleArgs}
     {body : List Statement} {signals : List Name} {floats : Option Expr.Floats}
@@ -1818,7 +1818,7 @@ theorem threadLaunchAtWithTable_footprints (table : ScaleCutTable) {plan : Ops.F
     (signals := signals) (floats := floats) actor pc
     (fun a _ => contractsSoundAt_threadLibraryAt a.worker plan) hs
 
-/-- UNSIGNED (#2596). Frame & next-event determinism lifted to `Nested.threadLaunchAtWithTable`. -/
+/-- Frame & next-event determinism lifted to `Nested.threadLaunchAtWithTable`. -/
 theorem threadLaunchAtWithTable_frame (table : ScaleCutTable) {plan : Ops.FillPlan}
     {env : Dist.Launch Unit} {σ : DistState} {threads : Agent → Option ScaleArgs}
     {body : List Statement} {signals : List Name} {floats : Option Expr.Floats} {a : ScaleArgs}
@@ -1858,7 +1858,7 @@ end Nested
 
 namespace UnifiedScaleLaunch
 
-/-- UNSIGNED (#2596). `CastRewrite`-composed rewritten launch parametrized by `ScaleCutTable`:
+/-- `CastRewrite`-composed rewritten launch parametrized by `ScaleCutTable`:
 prepends `CastRewrite.rewriteCastL`, runs `Nested.launchBody` (`ScalarRewrite`,
 `VectorizedDesugar`, `Scoped`, hoists), and executes via `Nested.threadLaunchAtWithTable`. -/
 noncomputable def rewrittenLaunchAtWithTable (table : ScaleCutTable) (plan : Ops.FillPlan)
@@ -1873,7 +1873,7 @@ noncomputable def rewrittenLaunchAtWithTable (table : ScaleCutTable) (plan : Ops
     { Nested.threadLaunchAtWithTable table plan env σ threads [] signals floats with
       start := fun actor => (threads actor).map fun _ => .error e }
 
-/-- UNSIGNED (#2596). Participating-thread program of `rewrittenLaunchAtWithTable`. -/
+/-- Participating-thread program of `rewrittenLaunchAtWithTable`. -/
 theorem rewrittenLaunchAtWithTable_program (table : ScaleCutTable) {plan : Ops.FillPlan}
     {env : Dist.Launch Unit} {σ : DistState} {threads : Agent → Option ScaleArgs}
     {outer : List Name} {body : List Statement} {signals : List Name}
@@ -1890,7 +1890,7 @@ theorem rewrittenLaunchAtWithTable_program (table : ScaleCutTable) {plan : Ops.F
     Nested.threadLaunchAtWithTable_program table (Nested.withAllocs_entry h)]
   cases allocs <;> rfl
 
-/-- UNSIGNED (#2596). Footprint soundness for every actor of `rewrittenLaunchAtWithTable`. -/
+/-- Footprint soundness for every actor of `rewrittenLaunchAtWithTable`. -/
 theorem rewrittenLaunchAtWithTable_footprints (table : ScaleCutTable) {plan : Ops.FillPlan}
     {env : Dist.Launch Unit} {σ : DistState} {threads : Agent → Option ScaleArgs}
     {outer : List Name} {body : List Statement} {signals : List Name}
@@ -1916,7 +1916,7 @@ theorem rewrittenLaunchAtWithTable_footprints (table : ScaleCutTable) {plan : Op
         Nested.entry_agent (some l) a
       simpa only [Nested.entry, hag] using hs a p ha hp
 
-/-- UNSIGNED (#2596). Frame & next-event determinism lifted to `rewrittenLaunchAtWithTable`. -/
+/-- Frame & next-event determinism lifted to `rewrittenLaunchAtWithTable`. -/
 theorem rewrittenLaunchAtWithTable_frame (table : ScaleCutTable) {plan : Ops.FillPlan}
     {env : Dist.Launch Unit} {σ : DistState} {threads : Agent → Option ScaleArgs}
     {outer : List Name} {body : List Statement} {signals : List Name}
@@ -1973,7 +1973,7 @@ end UnifiedScaleLaunch
 
 namespace Cursor
 
-/-- UNSIGNED (#2596). Site classifier extending frozen `Cursor.site` with the landed cuts:
+/-- Site classifier extending frozen `Cursor.site` with the landed cuts:
 `T.put_block`, `T.get_block`, `T.get_warp`, `T.fence_sys`, `T.fence_gpu`, and peer-keyword
 `T.copy` (`src_pe` / `dst_pe`). Non-peer local `T.copy` delegates unchanged to frozen `Cursor.site`. -/
 def siteWithScale (signals : List Name) : Statement → Bool
@@ -2032,7 +2032,7 @@ theorem siteWithScale_loop_false (signals : List Name) (bs : List Name) (it : Na
     (args : List Argument) (body : List Statement) :
     siteWithScale signals (.loop bs it args body) = Bool.false := rfl
 
-/-- UNSIGNED (#2596). Strictly-disjoint unified cut resolver composing the 8 cuts landed on
+/-- Strictly-disjoint unified cut resolver composing the 8 cuts landed on
 `fork/main`: `PutBlockCut`, `GetBlockCut`, `GetWarpCut`, `FenceSysCut`, `PeerCopyCut` (strictly
 peer-keyword `T.copy` with `src_pe`/`dst_pe`), and `Uint32GuardCut` -> frozen `Cursor.resolveCut`.
 Non-peer local `T.copy` delegates to frozen `Cursor.resolveCut` (refused fail-closed until `#3143`
@@ -2055,7 +2055,7 @@ end Cursor
 
 namespace Unroll
 
-/-- UNSIGNED (#2596). Whether `s` is a loop whose body contains a multi-step block/warp transfer
+/-- Whether `s` is a loop whose body contains a multi-step block/warp transfer
 (`T.put_block`, `T.get_block`, or `T.get_warp`) that carries `PutCut.reserved` progress bindings
 across unit-iteration boundaries. -/
 def hasLoopProgressTransfer : Statement → Bool
@@ -2069,7 +2069,7 @@ end Unroll
 
 namespace UnifiedScaleLaunch
 
-/-- UNSIGNED (#2596). Concrete `ScaleCutTable` composing all 8 landed cuts on `fork/main`. -/
+/-- Concrete `ScaleCutTable` composing all 8 landed cuts on `fork/main`. -/
 noncomputable def landedScaleTable : ScaleCutTable where
   site := Cursor.siteWithScale
   site_superset := Cursor.siteWithScale_superset
@@ -2080,67 +2080,67 @@ noncomputable def landedScaleTable : ScaleCutTable where
 
 /-! ## Part C: Per-Cut Non-Fallback, Exact Refusal Preservation, W1/W6 No-`SyncEdge`, & Frozen Agreement -/
 
-/-- UNSIGNED (#2596). Exact dispatch for `T.put_block` in `resolveCutWithScale`. -/
+/-- Exact dispatch for `T.put_block` in `resolveCutWithScale`. -/
 theorem resolveCutWithScale_putBlock (q : Cursor) (args : List Argument) (a : Agent)
     (layout : Addr → Option Frontend.SignalRegion.Reading) :
     q.resolveCutWithScale (.invoke `T.put_block args) a layout =
       q.resolvePutBlock (.invoke `T.put_block args) a args := rfl
 
-/-- UNSIGNED (#2596). Non-fallback exact refusal preservation for `T.put_block`. -/
+/-- Non-fallback exact refusal preservation for `T.put_block`. -/
 theorem resolveCutWithScale_putBlock_error {q : Cursor} {args : List Argument} {a : Agent}
     {layout : Addr → Option Frontend.SignalRegion.Reading} {e : String}
     (h : q.resolvePutBlock (.invoke `T.put_block args) a args = .error e) :
     q.resolveCutWithScale (.invoke `T.put_block args) a layout = .error e := h
 
-/-- UNSIGNED (#2596). Exact dispatch for `T.get_block` in `resolveCutWithScale`. -/
+/-- Exact dispatch for `T.get_block` in `resolveCutWithScale`. -/
 theorem resolveCutWithScale_getBlock (q : Cursor) (args : List Argument) (a : Agent)
     (layout : Addr → Option Frontend.SignalRegion.Reading) :
     q.resolveCutWithScale (.invoke `T.get_block args) a layout =
       q.resolveGetBlock (.invoke `T.get_block args) a args := rfl
 
-/-- UNSIGNED (#2596). Non-fallback exact refusal preservation for `T.get_block`. -/
+/-- Non-fallback exact refusal preservation for `T.get_block`. -/
 theorem resolveCutWithScale_getBlock_error {q : Cursor} {args : List Argument} {a : Agent}
     {layout : Addr → Option Frontend.SignalRegion.Reading} {e : String}
     (h : q.resolveGetBlock (.invoke `T.get_block args) a args = .error e) :
     q.resolveCutWithScale (.invoke `T.get_block args) a layout = .error e := h
 
-/-- UNSIGNED (#2596). Exact dispatch for `T.get_warp` in `resolveCutWithScale`. -/
+/-- Exact dispatch for `T.get_warp` in `resolveCutWithScale`. -/
 theorem resolveCutWithScale_getWarp (q : Cursor) (args : List Argument) (a : Agent)
     (layout : Addr → Option Frontend.SignalRegion.Reading) :
     q.resolveCutWithScale (.invoke `T.get_warp args) a layout =
       q.resolveGetWarp (.invoke `T.get_warp args) a args := rfl
 
-/-- UNSIGNED (#2596). Non-fallback exact refusal preservation for `T.get_warp`. -/
+/-- Non-fallback exact refusal preservation for `T.get_warp`. -/
 theorem resolveCutWithScale_getWarp_error {q : Cursor} {args : List Argument} {a : Agent}
     {layout : Addr → Option Frontend.SignalRegion.Reading} {e : String}
     (h : q.resolveGetWarp (.invoke `T.get_warp args) a args = .error e) :
     q.resolveCutWithScale (.invoke `T.get_warp args) a layout = .error e := h
 
-/-- UNSIGNED (#2596). Exact dispatch for `T.fence_sys` in `resolveCutWithScale`. -/
+/-- Exact dispatch for `T.fence_sys` in `resolveCutWithScale`. -/
 theorem resolveCutWithScale_fenceSys (q : Cursor) (args : List Argument) (a : Agent)
     (layout : Addr → Option Frontend.SignalRegion.Reading) :
     q.resolveCutWithScale (.invoke `T.fence_sys args) a layout =
       q.resolveFenceSys `T.fence_sys a args := rfl
 
-/-- UNSIGNED (#2596). Non-fallback exact refusal preservation for `T.fence_sys`. -/
+/-- Non-fallback exact refusal preservation for `T.fence_sys`. -/
 theorem resolveCutWithScale_fenceSys_error {q : Cursor} {args : List Argument} {a : Agent}
     {layout : Addr → Option Frontend.SignalRegion.Reading} {e : String}
     (h : q.resolveFenceSys `T.fence_sys a args = .error e) :
     q.resolveCutWithScale (.invoke `T.fence_sys args) a layout = .error e := h
 
-/-- UNSIGNED (#2596). Exact dispatch for `T.fence_gpu` in `resolveCutWithScale`. -/
+/-- Exact dispatch for `T.fence_gpu` in `resolveCutWithScale`. -/
 theorem resolveCutWithScale_fenceGpu (q : Cursor) (args : List Argument) (a : Agent)
     (layout : Addr → Option Frontend.SignalRegion.Reading) :
     q.resolveCutWithScale (.invoke `T.fence_gpu args) a layout =
       q.resolveFenceSys `T.fence_gpu a args := rfl
 
-/-- UNSIGNED (#2596). Non-fallback exact refusal preservation for `T.fence_gpu`. -/
+/-- Non-fallback exact refusal preservation for `T.fence_gpu`. -/
 theorem resolveCutWithScale_fenceGpu_error {q : Cursor} {args : List Argument} {a : Agent}
     {layout : Addr → Option Frontend.SignalRegion.Reading} {e : String}
     (h : q.resolveFenceSys `T.fence_gpu a args = .error e) :
     q.resolveCutWithScale (.invoke `T.fence_gpu args) a layout = .error e := h
 
-/-- UNSIGNED (#2596). Exact dispatch for peer-keyword `T.copy` (`src_pe` / `dst_pe`) in
+/-- Exact dispatch for peer-keyword `T.copy` (`src_pe` / `dst_pe`) in
 `resolveCutWithScale`. -/
 theorem resolveCutWithScale_peerCopy (q : Cursor) {args : List Argument} (a : Agent)
     (layout : Addr → Option Frontend.SignalRegion.Reading)
@@ -2149,7 +2149,7 @@ theorem resolveCutWithScale_peerCopy (q : Cursor) {args : List Argument} (a : Ag
       q.resolvePeerCopy (.invoke `T.copy args) a args := by
   simp [Cursor.resolveCutWithScale, h]
 
-/-- UNSIGNED (#2596). Non-fallback exact refusal preservation for peer-keyword `T.copy`
+/-- Non-fallback exact refusal preservation for peer-keyword `T.copy`
 (preserving exact `PeerCopyCut` refusal strings, including `PeerCopyCut.noRemotePeRefusal`). -/
 theorem resolveCutWithScale_peerCopy_error {q : Cursor} {args : List Argument} {a : Agent}
     {layout : Addr → Option Frontend.SignalRegion.Reading} {e : String}
@@ -2158,7 +2158,7 @@ theorem resolveCutWithScale_peerCopy_error {q : Cursor} {args : List Argument} {
     q.resolveCutWithScale (.invoke `T.copy args) a layout = .error e := by
   rw [resolveCutWithScale_peerCopy q a layout h, herr]
 
-/-- UNSIGNED (#2596). Non-peer local `T.copy` (no `src_pe`/`dst_pe`) is NOT intercepted by
+/-- Non-peer local `T.copy` (no `src_pe`/`dst_pe`) is NOT intercepted by
 `PeerCopyCut` and delegates directly to frozen `Cursor.resolveCut`. -/
 theorem resolveCutWithScale_localCopy_fallback (q : Cursor) {args : List Argument} (a : Agent)
     (layout : Addr → Option Frontend.SignalRegion.Reading)
@@ -2167,7 +2167,7 @@ theorem resolveCutWithScale_localCopy_fallback (q : Cursor) {args : List Argumen
       q.resolveCut (.invoke `T.copy args) a layout := by
   simp [Cursor.resolveCutWithScale, Cursor.resolveCutWithUint32Guard, h]
 
-/-- UNSIGNED (#2596). Predicate identifying the 6 direct invoke cut heads handled explicitly in
+/-- Predicate identifying the 6 direct invoke cut heads handled explicitly in
 `resolveCutWithScale`: `T.put_block`, `T.get_block`, `T.get_warp`, `T.fence_sys`, `T.fence_gpu`,
 and peer-keyword `T.copy` (`src_pe` / `dst_pe`). -/
 def isLandedInvokeCut : Statement → Bool
@@ -2179,7 +2179,7 @@ def isLandedInvokeCut : Statement → Bool
   | .invoke `T.copy args => PeerCopyCut.isPeerCopyArgs args
   | _ => Bool.false
 
-/-- UNSIGNED (#2596). Exact fallback to `Cursor.resolveCutWithUint32Guard` on any statement whose
+/-- Exact fallback to `Cursor.resolveCutWithUint32Guard` on any statement whose
 head is none of `{T.put_block, T.get_block, T.get_warp, T.fence_sys, T.fence_gpu, peer T.copy}`. -/
 theorem resolveCutWithScale_uint32Guard_fallback (q : Cursor) (s : Statement) (a : Agent)
     (layout : Addr → Option Frontend.SignalRegion.Reading)
@@ -2205,7 +2205,7 @@ theorem resolveCutWithScale_uint32Guard_fallback (q : Cursor) (s : Statement) (a
               · unfold Cursor.resolveCutWithScale; simp [h1, h2, h3, h4, h5, h6]
   | _ => rfl
 
-/-- UNSIGNED (#2596). Non-fallback exact refusal preservation for `Uint32GuardCut` branch guards. -/
+/-- Non-fallback exact refusal preservation for `Uint32GuardCut` branch guards. -/
 theorem resolveCutWithScale_uint32Guard_branch_error {q : Cursor} {c : Value}
     {yes no : List Statement} {a : Agent} {layout : Addr → Option Frontend.SignalRegion.Reading}
     {g : Uint32GuardCut.Uint32CastGuard} {e : String}
@@ -2214,7 +2214,7 @@ theorem resolveCutWithScale_uint32Guard_branch_error {q : Cursor} {c : Value}
     q.resolveCutWithScale (.branch c yes no) a layout = .error e := by
   simp only [Cursor.resolveCutWithScale, Cursor.resolveCutWithUint32Guard, hg, herr]
 
-/-- UNSIGNED (#2596). Non-fallback exact refusal preservation for `Uint32GuardCut` while guards. -/
+/-- Non-fallback exact refusal preservation for `Uint32GuardCut` while guards. -/
 theorem resolveCutWithScale_uint32Guard_while_error {q : Cursor} {c : Value}
     {body : List Statement} {a : Agent} {layout : Addr → Option Frontend.SignalRegion.Reading}
     {g : Uint32GuardCut.Uint32CastGuard} {e : String}
@@ -2223,7 +2223,7 @@ theorem resolveCutWithScale_uint32Guard_while_error {q : Cursor} {c : Value}
     q.resolveCutWithScale (.whileLoop c body) a layout = .error e := by
   simp only [Cursor.resolveCutWithScale, Cursor.resolveCutWithUint32Guard, hg, herr]
 
-/-- UNSIGNED (#2596). Exact fallback to frozen `Cursor.resolveCut` on any statement that is neither
+/-- Exact fallback to frozen `Cursor.resolveCut` on any statement that is neither
 one of the 5 landed invoke cuts nor an explicit `uint32 -> int32` cast guard (preserving exact
 frozen refusals, including all unmerged cuts). -/
 theorem resolveCutWithScale_frozen_fallback (q : Cursor) (s : Statement) (a : Agent)
@@ -2234,7 +2234,7 @@ theorem resolveCutWithScale_frozen_fallback (q : Cursor) (s : Statement) (a : Ag
   rw [resolveCutWithScale_uint32Guard_fallback q s a layout hinv]
   exact q.resolveCutWithUint32Guard_of_not_hasUint32Guard s a layout hu32
 
-/-- UNSIGNED (#2596). Exact refusal preservation for frozen `Cursor.resolveCut` statements
+/-- Exact refusal preservation for frozen `Cursor.resolveCut` statements
 (including still-unmerged cuts such as `T.multimem_ld_reduce`, `T.multimem_st`, `T.atomic_add`,
 and non-peer local `T.copy`). -/
 theorem resolveCutWithScale_frozen_error {q : Cursor} {s : Statement} {a : Agent}
@@ -2247,7 +2247,7 @@ theorem resolveCutWithScale_frozen_error {q : Cursor} {s : Statement} {a : Agent
 
 /-! ### W1 / W6 No-`SyncEdge` Preservation & `landedScaleTable_sound` -/
 
-/-- UNSIGNED (#2596). W1 no-`SyncEdge` preservation for `T.put_block` in `resolveCutWithScale`. -/
+/-- W1 no-`SyncEdge` preservation for `T.put_block` in `resolveCutWithScale`. -/
 theorem resolveCutWithScale_putBlock_no_syncEdge {q : Cursor} {a a' : Agent}
     {args : List Argument} {layout : Addr → Option Frontend.SignalRegion.Reading}
     {e : Event} {d : AccessValue} {ms : List Emission}
@@ -2258,7 +2258,7 @@ theorem resolveCutWithScale_putBlock_no_syncEdge {q : Cursor} {a a' : Agent}
       ∀ reach p x, ¬ SyncEdge reach p (a', e) x ∧ ¬ SyncEdge reach p x (a', e) :=
   Cursor.resolvePutBlock_no_syncEdge h
 
-/-- UNSIGNED (#2596). W1 no-`SyncEdge` preservation for `T.get_block` in `resolveCutWithScale`. -/
+/-- W1 no-`SyncEdge` preservation for `T.get_block` in `resolveCutWithScale`. -/
 theorem resolveCutWithScale_getBlock_no_syncEdge {q : Cursor} {a a' : Agent}
     {args : List Argument} {layout : Addr → Option Frontend.SignalRegion.Reading}
     {e : Event} {d : AccessValue} {ms : List Emission}
@@ -2269,7 +2269,7 @@ theorem resolveCutWithScale_getBlock_no_syncEdge {q : Cursor} {a a' : Agent}
       ∀ reach p x, ¬ SyncEdge reach p (a', e) x ∧ ¬ SyncEdge reach p x (a', e) :=
   Cursor.resolveGetBlock_no_syncEdge h
 
-/-- UNSIGNED (#2596). W1 no-`SyncEdge` preservation for `T.get_warp` in `resolveCutWithScale`. -/
+/-- W1 no-`SyncEdge` preservation for `T.get_warp` in `resolveCutWithScale`. -/
 theorem resolveCutWithScale_getWarp_no_syncEdge {q : Cursor} {a a' : Agent}
     {args : List Argument} {layout : Addr → Option Frontend.SignalRegion.Reading}
     {e : Event} {d : AccessValue} {ms : List Emission}
@@ -2280,7 +2280,7 @@ theorem resolveCutWithScale_getWarp_no_syncEdge {q : Cursor} {a a' : Agent}
       ∀ reach p x, ¬ SyncEdge reach p (a', e) x ∧ ¬ SyncEdge reach p x (a', e) :=
   Cursor.resolveGetWarp_no_syncEdge h
 
-/-- UNSIGNED (#2596). W6 no-`SyncEdge` preservation for `T.fence_sys` in `resolveCutWithScale`. -/
+/-- W6 no-`SyncEdge` preservation for `T.fence_sys` in `resolveCutWithScale`. -/
 theorem resolveCutWithScale_fenceSys_no_syncEdge {q : Cursor} {a : Agent}
     {args : List Argument} {layout : Addr → Option Frontend.SignalRegion.Reading}
     {hd : Emission} {ms : List Emission}
@@ -2292,7 +2292,7 @@ theorem resolveCutWithScale_fenceSys_no_syncEdge {q : Cursor} {a : Agent}
         ¬ SyncEdge reach p x (hd.actor, hd.event) :=
   Cursor.resolveFenceSys_no_syncEdge h
 
-/-- UNSIGNED (#2596). W6 no-`SyncEdge` preservation for `T.fence_gpu` in `resolveCutWithScale`. -/
+/-- W6 no-`SyncEdge` preservation for `T.fence_gpu` in `resolveCutWithScale`. -/
 theorem resolveCutWithScale_fenceGpu_no_syncEdge {q : Cursor} {a : Agent}
     {args : List Argument} {layout : Addr → Option Frontend.SignalRegion.Reading}
     {hd : Emission} {ms : List Emission}
@@ -2304,7 +2304,7 @@ theorem resolveCutWithScale_fenceGpu_no_syncEdge {q : Cursor} {a : Agent}
         ¬ SyncEdge reach p x (hd.actor, hd.event) :=
   Cursor.resolveFenceSys_no_syncEdge h
 
-/-- UNSIGNED (#2596). W1 no-`SyncEdge` preservation for peer-keyword `T.copy` in
+/-- W1 no-`SyncEdge` preservation for peer-keyword `T.copy` in
 `resolveCutWithScale`. -/
 theorem resolveCutWithScale_peerCopy_no_syncEdge {q : Cursor} {a a' : Agent}
     {args : List Argument} {layout : Addr → Option Frontend.SignalRegion.Reading}
@@ -2319,7 +2319,7 @@ theorem resolveCutWithScale_peerCopy_no_syncEdge {q : Cursor} {a a' : Agent}
   rw [resolveCutWithScale_peerCopy q a layout hp] at h
   exact Cursor.resolvePeerCopy_no_syncEdge h
 
-/-- UNSIGNED (#2596). Combined W1/W6 no-`SyncEdge` preservation across all 6 landed invoke cuts
+/-- Combined W1/W6 no-`SyncEdge` preservation across all 6 landed invoke cuts
 (`T.put_block`, `T.get_block`, `T.get_warp`, `T.fence_sys`, `T.fence_gpu`, and peer `T.copy`). -/
 theorem resolveCutWithScale_landed_no_syncEdge {q : Cursor} {s : Statement} {a : Agent}
     {layout : Addr → Option Frontend.SignalRegion.Reading}
@@ -2394,7 +2394,7 @@ private theorem resolveUint32GuardCut_scoped {q : Cursor} {s : Statement} {a : A
         cases hx'
         exact hs
 
-/-- UNSIGNED (#2596). `landedScaleTable` satisfies the `ScaleCutTable.Sound` contract across all
+/-- `landedScaleTable` satisfies the `ScaleCutTable.Sound` contract across all
 overridden and extended cuts (`PutBlock`, `GetBlock`, `GetWarp`, `FenceSys`, `FenceGpu`,
 `PeerCopy`, and `Uint32GuardCut`). -/
 theorem landedScaleTable_sound : landedScaleTable.Sound where
@@ -2486,12 +2486,12 @@ theorem landedScaleTable_sound : landedScaleTable.Sound where
 
 /-! ### Exact Frozen Agreement Predicate & Theorems for `landedScaleTable` -/
 
-/-- UNSIGNED (#2596). Statement contains none of the landed extension cuts or explicit
+/-- Statement contains none of the landed extension cuts or explicit
 `uint32 -> int32` cast guards. -/
 def noScaleExtAtom (s : Statement) : Prop :=
   isLandedInvokeCut s = Bool.false ∧ Uint32GuardCut.hasUint32Guard s = Bool.false
 
-/-- UNSIGNED (#2596). Statement list contains none of the landed extension cuts or explicit
+/-- Statement list contains none of the landed extension cuts or explicit
 `uint32 -> int32` cast guards at any AST depth. -/
 abbrev noScaleExtList (ss : List Statement) : Prop := allStmtsL noScaleExtAtom ss
 
@@ -2520,42 +2520,42 @@ private theorem siteWithScale_eq_site_of_noScaleExt (signals : List Name) {s : S
 
 /-! ### Concrete `Scale` Instantiations (`*WithScale`) -/
 
-/-- UNSIGNED (#2596). `Cursor.cutAfterWithTable` instantiated with `landedScaleTable`. -/
+/-- `Cursor.cutAfterWithTable` instantiated with `landedScaleTable`. -/
 noncomputable abbrev cutAfterWithScale (ctx : Worker) (p : Cursor)
     (layout : Addr → Option Frontend.SignalRegion.Reading) (f : Expr.Frame) :=
   p.cutAfterWithTable landedScaleTable ctx layout f
 
-/-- UNSIGNED (#2596). `Cursor.programWithTable` instantiated with `landedScaleTable`. -/
+/-- `Cursor.programWithTable` instantiated with `landedScaleTable`. -/
 noncomputable abbrev cursorProgramWithScale (ctx : Worker)
     (layout : Addr → Option Frontend.SignalRegion.Reading)
     (lib : Ops.Library := Ops.libraryAt ctx.mode ctx.support ctx.rounding) :=
   Cursor.programWithTable landedScaleTable ctx layout lib
 
-/-- UNSIGNED (#2596). `Nested.walkWithTable` instantiated with `landedScaleTable`. -/
+/-- `Nested.walkWithTable` instantiated with `landedScaleTable`. -/
 noncomputable abbrev nestedWalkWithScale (ctx : Worker)
     (layout : Addr → Option Frontend.SignalRegion.Reading) (p : Cursor)
     (lib : Ops.Library := Ops.libraryAt ctx.mode ctx.support ctx.rounding) :=
   Nested.walkWithTable landedScaleTable ctx layout p lib
 
-/-- UNSIGNED (#2596). `Nested.programWithTable` instantiated with `landedScaleTable`. -/
+/-- `Nested.programWithTable` instantiated with `landedScaleTable`. -/
 noncomputable abbrev nestedProgramWithScale (ctx : Worker)
     (layout : Addr → Option Frontend.SignalRegion.Reading)
     (lib : Ops.Library := Ops.libraryAt ctx.mode ctx.support ctx.rounding) :=
   Nested.programWithTable landedScaleTable ctx layout lib
 
-/-- UNSIGNED (#2596). `Unroll.programWithTable` instantiated with `landedScaleTable`. -/
+/-- `Unroll.programWithTable` instantiated with `landedScaleTable`. -/
 noncomputable abbrev unrollProgramWithScale (ctx : Worker)
     (layout : Addr → Option Frontend.SignalRegion.Reading)
     (lib : Ops.Library := Ops.libraryAt ctx.mode ctx.support ctx.rounding) :=
   Unroll.programWithTable landedScaleTable ctx layout lib
 
-/-- UNSIGNED (#2596). `Nested.threadLaunchAtWithTable` instantiated with `landedScaleTable`. -/
+/-- `Nested.threadLaunchAtWithTable` instantiated with `landedScaleTable`. -/
 noncomputable abbrev threadLaunchAtWithScale (plan : Ops.FillPlan)
     (env : Dist.Launch Unit) (σ : DistState) (threads : Agent → Option ScaleArgs)
     (body : List Statement) (signals : List Name) (floats : Option Expr.Floats := none) :=
   Nested.threadLaunchAtWithTable landedScaleTable plan env σ threads body signals floats
 
-/-- UNSIGNED (#2596). `CastRewrite`-composed unified launch instantiated with `landedScaleTable`.
+/-- `CastRewrite`-composed unified launch instantiated with `landedScaleTable`.
 Handles `T.put_block`, `T.get_block`, `T.get_warp`, `T.fence_sys`/`T.fence_gpu`, peer-keyword
 `T.copy`, `T.cast(..., "int32")` / `T.cast(..., "int64")`, explicit `uint32 -> int32` cast guards,
 and all frozen `Cursor` operations through a single launch entry point. -/
@@ -2565,7 +2565,7 @@ noncomputable abbrev rewrittenLaunchAtWithScale (plan : Ops.FillPlan)
     (floats : Option Expr.Floats := none) :=
   rewrittenLaunchAtWithTable landedScaleTable plan env σ threads outer body signals floats
 
-/-- UNSIGNED (#2596). On cast-free bodies, `rewrittenLaunchAtWithScale` skips `CastRewrite`
+/-- On cast-free bodies, `rewrittenLaunchAtWithScale` skips `CastRewrite`
 identically. -/
 theorem rewrittenLaunchAtWithScale_of_not_hasCast {plan : Ops.FillPlan}
     {env : Dist.Launch Unit} {σ : DistState} {threads : Agent → Option ScaleArgs}
@@ -2581,7 +2581,7 @@ theorem rewrittenLaunchAtWithScale_of_not_hasCast {plan : Ops.FillPlan}
   simp only [rewrittenLaunchAtWithScale, rewrittenLaunchAtWithTable,
     CastRewrite.rewriteCastL_of_not_hasCast body h]
 
-/-- UNSIGNED (#2596). Exact frozen agreement (`Cursor`) for `landedScaleTable`. -/
+/-- Exact frozen agreement (`Cursor`) for `landedScaleTable`. -/
 theorem cursorProgramWithScale_eq_program (ctx : Worker)
     (layout : Addr → Option Frontend.SignalRegion.Reading)
     (lib : Ops.Library := Ops.libraryAt ctx.mode ctx.support ctx.rounding)
@@ -2595,7 +2595,7 @@ theorem cursorProgramWithScale_eq_program (ctx : Worker)
     (fun q s a layout h => resolveCutWithScale_frozen_fallback q s a layout h.1 h.2)
     ctx layout lib hp
 
-/-- UNSIGNED (#2596). Exact frozen agreement (`Nested`) for `landedScaleTable`. -/
+/-- Exact frozen agreement (`Nested`) for `landedScaleTable`. -/
 theorem nestedProgramWithScale_eq_program (ctx : Worker)
     (layout : Addr → Option Frontend.SignalRegion.Reading)
     (lib : Ops.Library := Ops.libraryAt ctx.mode ctx.support ctx.rounding)
@@ -2610,28 +2610,28 @@ theorem nestedProgramWithScale_eq_program (ctx : Worker)
     (fun _ h => h.2)
     ctx layout lib hp
 
-/-- UNSIGNED (#2596). Footprint soundness of `cursorProgramWithScale`. -/
+/-- Footprint soundness of `cursorProgramWithScale`. -/
 theorem cursorProgramWithScale_sound {ctx : Worker} (ha : AllocsScoped ctx)
     (layout : Addr → Option Frontend.SignalRegion.Reading) (pc : Except String Cursor)
     (hs : ∀ p, pc = .ok p → Expr.Scoped ctx.agent p.names) :
     ((cursorProgramWithScale ctx layout).segment pc).FootprintSound :=
   Cursor.programWithTable_sound landedScaleTable ha layout pc hs
 
-/-- UNSIGNED (#2596). Footprint soundness of `nestedProgramWithScale`. -/
+/-- Footprint soundness of `nestedProgramWithScale`. -/
 theorem nestedProgramWithScale_sound {ctx : Worker} (ha : AllocsScoped ctx)
     (layout : Addr → Option Frontend.SignalRegion.Reading) (pc : Except String Cursor)
     (hs : ∀ p, pc = .ok p → Expr.Scoped ctx.agent p.names) :
     ((nestedProgramWithScale ctx layout).segment pc).FootprintSound :=
   Nested.programWithTable_sound landedScaleTable ha layout pc hs
 
-/-- UNSIGNED (#2596). Footprint soundness of `unrollProgramWithScale`. -/
+/-- Footprint soundness of `unrollProgramWithScale`. -/
 theorem unrollProgramWithScale_sound {ctx : Worker} (ha : AllocsScoped ctx)
     (layout : Addr → Option Frontend.SignalRegion.Reading) (pc : Except String Cursor)
     (hs : ∀ p, pc = .ok p → Expr.Scoped ctx.agent p.names) :
     ((unrollProgramWithScale ctx layout).segment pc).FootprintSound :=
   Unroll.programWithTable_sound landedScaleTable ha layout pc hs
 
-/-- UNSIGNED (#2596). Footprint soundness for every actor of `threadLaunchAtWithScale`. -/
+/-- Footprint soundness for every actor of `threadLaunchAtWithScale`. -/
 theorem threadLaunchAtWithScale_footprints {plan : Ops.FillPlan}
     {env : Dist.Launch Unit} {σ : DistState} {threads : Agent → Option ScaleArgs}
     {body : List Statement} {signals : List Name} {floats : Option Expr.Floats}
@@ -2641,7 +2641,7 @@ theorem threadLaunchAtWithScale_footprints {plan : Ops.FillPlan}
       pc).FootprintSound :=
   Nested.threadLaunchAtWithTable_footprints landedScaleTable actor pc hs
 
-/-- UNSIGNED (#2596). Footprint soundness for every actor of `rewrittenLaunchAtWithScale`. -/
+/-- Footprint soundness for every actor of `rewrittenLaunchAtWithScale`. -/
 theorem rewrittenLaunchAtWithScale_footprints {plan : Ops.FillPlan}
     {env : Dist.Launch Unit} {σ : DistState} {threads : Agent → Option ScaleArgs}
     {outer : List Name} {body : List Statement} {signals : List Name}
