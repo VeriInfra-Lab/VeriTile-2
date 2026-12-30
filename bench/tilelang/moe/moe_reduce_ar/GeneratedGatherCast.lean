@@ -10,7 +10,7 @@ import bench.tilelang.moe.moe_reduce_ar.References.D5Gather
 coverage on top of landed `#3118` `CastRewrite`.
 
 Imports both pinned `#2582` verbatim quotations `D4Gather.program` and `D5Gather.program` directly
-(with zero hand-copied guards), extracts their exact `if tx == 0:` synchronization bodies:
+(with zero hand-copied guards), extracts their exact `if tx == 0:` synchronization sub-bodies:
 ```python
 old_cnt = atom_add(gemm_counter[group_id], 1, scope="gpu", sem="acq_rel");
 if T.cast(old_cnt, "int32") == tiles_per_group - 1: {
@@ -18,33 +18,55 @@ if T.cast(old_cnt, "int32") == tiles_per_group - 1: {
   T.st(gemm_counter[group_id], 0, scope="gpu", sem="relaxed")
 }
 ```
-and proves:
+Execution scope: the extracted `if tx == 0:` synchronization sub-body (taken verbatim from the
+pinned `D4Gather.program` and `D5Gather.program` by `rfl`, with `qualifyAtomAddL` normalizing only
+the documented `#2582` unqualified `atom_add` alias) is executed on **one thread, one rank,
+`grid = [1]`**, behind the **hand-written prefix `gatherPrefix` (`group_id = 0; tiles_per_group = 4`)**,
+with D4 through frozen `Nested.program` from `initialCursor` (no launch constructor) and D5 through
+`CastRewrite.rewrittenLaunchAtWithCast` (without executing the GEMM pipeline, `T.sync_threads()`,
+or kernel `tx` binding).
+
+Proves:
 1. **Direct verbatim AST extraction (`d4_verbatim_sync_body_eq`, `d5_verbatim_sync_body_eq`,
-   `d4_d5_verbatim_sync_body_eq`):** syntactic equality (`rfl`) between the sub-statements of
-   `D4Gather.program` / `D5Gather.program` and the extracted synchronization sequence.
+   `d4_d5_verbatim_sync_body_eq`):** syntactic equality (`rfl`) between the `if tx == 0:`
+   sub-statements of `D4Gather.program` / `D5Gather.program` and the extracted synchronization
+   sequence.
 2. **Parametric / symbolic guard theorem (`eval_d4d5_castGuard_parametric`,
    `eval_d4d5_castGuard_after_atomCut_step`):** for arbitrary `1 ≤ tiles_per_group < 2^31` and
    `old < 2^31`, the `CastRewrite`-lowered `D4Gather`/`D5Gather` guard
    `T.cast(old_cnt, "int32") == tiles_per_group - 1` evaluates to
    `.ok (.boolean (decide (old = tiles_per_group - 1)))` via `CastRewrite.eval_castInt32_int`.
-3. **End-to-end execution through `CastRewrite.rewriteCastL` + frozen `Nested.program` on verbatim
-   `D4Gather` (both arms):**
-   - Last arriver (`old_cnt = tiles_per_group - 1`): step 1 emits `T.atom_add` (exact `"gpu"` /
-     `"acq_rel"` on `gemm_counter[group_id]` with verbatim `"uint32"` / `.nat` dtype), frozen
-     `Cursor.atomCut` binds `old_cnt := .integer (tiles_per_group - 1)`; step 2 evaluates the
-     `CastRewrite`-lowered guard to `true` and emits the exact `"gpu"` / `"release"` store of `1`
-     to `gemm_done_flag[group_id]`.
+3. **Extracted `D4Gather` sync sub-body through `CastRewrite.rewriteCastL` + frozen
+   `Nested.program` from `initialCursor` (no launch constructor; one thread, one rank,
+   `grid = [1]`, behind `gatherPrefix` with `group_id = 0; tiles_per_group = 4`, both arms):**
+   - Last arriver (`old_cnt = tiles_per_group - 1`): step 1 runs `gatherPrefix` and emits
+     `T.atom_add` (exact `"gpu"` / `"acq_rel"` on `gemm_counter[group_id]` with verbatim `"uint32"`
+     / `.nat` dtype), frozen `Cursor.atomCut` binds `old_cnt := .integer (tiles_per_group - 1)`;
+     step 2 evaluates the `CastRewrite`-lowered guard to `true` and emits the exact `"gpu"` /
+     `"release"` store of `1` to `gemm_done_flag[group_id]`.
    - Non-last arriver (`old_cnt < tiles_per_group - 1`): takes the empty `no` arm and reaches
      `.finish` with no store emitted.
-4. **End-to-end execution on verbatim `D5Gather` through `CastRewrite.rewrittenLaunchAtWithCast`
-   (both arms, full 3-step counting-view `int32` counter completion, plus concrete `FootprintSound`
-   and `program_frame` witnesses).**
-5. **Fail-closed negative controls (exact error strings):**
+4. **Extracted `D5Gather` sync sub-body through `CastRewrite.rewrittenLaunchAtWithCast`
+   (one thread, one rank, `grid = [1]`, behind `gatherPrefix` with `group_id = 0;
+   tiles_per_group = 4`; both arms, full 3-step counting-view `int32` counter completion, plus
+   concrete `FootprintSound` and `program_frame` witnesses; does not execute the GEMM pipeline,
+   `T.sync_threads()`, or kernel `tx` binding).**
+5. **Exact `2^31 - 1` vs `2^31` signed `int32` boundary and fail-closed negative controls (exact
+   error strings):**
    - Without `CastRewrite`: verbatim `D4Gather`/`D5Gather` guard fails closed in frozen `Expr.eval`
      with `"unsupported scalar expression"`, and raw `Nested.rewrittenLaunchAt` fails closed at
      step 2 (`run σ = none`).
-   - Upper-half `uint32` `old = 2^31` (`2147483648`): frozen `Cursor.atomCut` fails closed with
-     `"atom_add result outside signed int32"` before `old_cnt` is ever bound.
+   - Upper-half `uint32` `old = 2^31` (`2147483648`) and `2^32 - 1` (`4294967295`): frozen
+     `Cursor.atomCut` fails closed with `"atom_add result outside signed int32"` before `old_cnt`
+     is bound (`neg_d5_atomCut_upper_half_uint32`, `neg_cursor_atomCut_upper_half_direct`), and
+     direct `CastRewrite`-lowered guard evaluation also fails closed with `"signed int32 overflow"`
+     (`neg_d4d5_castGuard_upper_half_overflow`).
+   - Maximum signed `int32` `old = 2^31 - 1` (`2147483647`): accepted by frozen `Cursor.atomCut`
+     in the `CastRewrite.rewrittenLaunchAtWithCast` D5 fragment (binding
+     `old_cnt := .integer 2147483647`, guard `false`, reaching `.finish` with no store emitted:
+     `d5_atomCut_max_signed_int32_admitted`), and accepted by direct `CastRewrite`-lowered guard
+     evaluation (`false` at `tiles_per_group = 4`, `true` at `tiles_per_group = 2^31`:
+     `eval_d4d5_castGuard_max_signed_int32_admitted`).
    - Arithmetic outside comparison (`T.cast(old_cnt, "int32") + 1`): stays untouched by
      `CastRewrite.rewriteCastV` and fails closed with `"unsupported scalar expression"`.
 6. **Honest frozen-executor boundaries documented and proved:**
@@ -294,9 +316,9 @@ theorem eval_d4d5_castGuard_non_last_arriver {f : Expr.Frame} {tiles_per_group o
   have hne : old ≠ tiles_per_group - 1 := by omega
   simpa [hne] using h
 
-/-- UNSIGNED (#2596). Parametric `Cursor.atomCut` -> `CastRewrite` composition: after frozen
-`Expr.step` binds `old_cnt := .integer old.toNat` (the exact binding performed by `Cursor.atomCut`
-when `old.toNat < 2^31`) in a frame where `old_cnt` is neither fixed nor shadowed by
+/-- UNSIGNED (#2596). Parametric scalar-assignment -> `CastRewrite` composition: given an
+`Expr.step` premise binding `old_cnt := .integer old.toNat` (matching the scalar assignment form,
+without invoking `Cursor.atomCut` directly) in a frame where `tiles_per_group` is bound to
 `tiles_per_group`, the rewritten verbatim `D4Gather`/`D5Gather` guard evaluates to
 `.ok (.boolean (decide (old.toNat = tiles_per_group - 1)))`. -/
 theorem eval_d4d5_castGuard_after_atomCut_step {f f' : Expr.Frame} {tiles_per_group : Nat}
@@ -323,8 +345,7 @@ theorem eval_d4d5_castGuard_after_atomCut_step {f f' : Expr.Frame} {tiles_per_gr
     rfl
   exact eval_d4d5_castGuard_parametric htlo hthi hold hOldEval hTilesEval
 
-/-! ## 3. Concrete D4/D5 geometry & end-to-end execution through `Nested.program` and
-`CastRewrite.rewrittenLaunchAtWithCast` -/
+/-! ## 3. Single-thread fragment execution of extracted D4/D5 sync sub-body behind `gatherPrefix` -/
 
 private def cta0 : Cta := ⟨0, [0]⟩
 private def counterAddr : Addr := ⟨.global 0, ⟨"gemm_counter"⟩, 0⟩
@@ -374,13 +395,17 @@ private def gatherPrefix : List Statement :=
   [.assign (.variable `group_id) (.integer 0),
    .assign (.variable `tiles_per_group) (.integer 4)]
 
-/-- Launch body for `D4Gather` (local scalar bindings + verbatim `D4Gather` sync sequence with
-only `#2582` `atom_add` qualified to `T.atom_add`). -/
+/-- Single-thread fragment body for `D4Gather`: hand-written prefix `gatherPrefix`
+(`group_id = 0; tiles_per_group = 4`) followed by the verbatim extracted `if tx == 0:` sync
+sub-body of `D4Gather.program` (with only the `#2582` unqualified `atom_add` alias normalized to
+`T.atom_add`). -/
 def d4LaunchBody : List Statement :=
   gatherPrefix ++ d4ExecBody
 
-/-- Launch body for `D5Gather` (local scalar bindings + verbatim `D5Gather` sync sequence with
-only `#2582` `atom_add` qualified to `T.atom_add`). -/
+/-- Single-thread fragment body for `D5Gather`: hand-written prefix `gatherPrefix`
+(`group_id = 0; tiles_per_group = 4`) followed by the verbatim extracted `if tx == 0:` sync
+sub-body of `D5Gather.program` (with only the `#2582` unqualified `atom_add` alias normalized to
+`T.atom_add`). -/
 def d5LaunchBody : List Statement :=
   gatherPrefix ++ d5ExecBody
 
@@ -458,12 +483,14 @@ private def cursorTodo : Except String Cursor → Option (List Statement)
   | .ok c => some c.todo
   | .error _ => none
 
-/-! ### 3a. Verbatim `D4Gather` sync sequence on frozen `Nested.program` (both arms) -/
+/-! ### 3a. Extracted `D4Gather` sync sub-body on frozen `Nested.program` from `initialCursor` (no launch constructor; one thread, `gatherPrefix`) -/
 
-/-- UNSIGNED (#2596). **Verbatim `D4Gather` last-arriver end-to-end execution** through
-`CastRewrite.rewriteCastL` + frozen `Nested.program` (with verbatim `"uint32"` `gemm_counter` and
-`"int32"` `gemm_done_flag`):
-- Step 1 runs the prefix and emits `T.atom_add` (`.atomic .gpu .acqRel`, `addWord 1`) on
+/-- UNSIGNED (#2596). **Extracted `D4Gather` sync sub-body, last-arriver arm** through
+`CastRewrite.rewriteCastL` + frozen `Nested.program` from `initialCursor` (no launch constructor;
+one thread, one rank, `grid = [1]`, behind the hand-written prefix `gatherPrefix`
+(`group_id = 0; tiles_per_group = 4`), with verbatim `"uint32"` `gemm_counter` and `"int32"`
+`gemm_done_flag`; does not execute the GEMM pipeline, `T.sync_threads()`, or kernel `tx` binding):
+- Step 1 runs `gatherPrefix` and emits `T.atom_add` (`.atomic .gpu .acqRel`, `addWord 1`) on
   `gemm_counter[0]`; frozen `Cursor.atomCut` on `old = 3 = tiles_per_group - 1` binds
   `old_cnt := .integer 3`.
 - Step 2 evaluates the `CastRewrite`-lowered `T.cast(old_cnt, "int32") == tiles_per_group - 1`
@@ -495,8 +522,9 @@ theorem d4_last_arriver_nested_end_to_end :
   · rfl'
   · rfl'
 
-/-- UNSIGNED (#2596). **Verbatim `D4Gather` non-last-arriver end-to-end execution** through
-`CastRewrite.rewriteCastL` + frozen `Nested.program`:
+/-- UNSIGNED (#2596). **Extracted `D4Gather` sync sub-body, non-last-arriver arm** through
+`CastRewrite.rewriteCastL` + frozen `Nested.program` from `initialCursor` (no launch constructor;
+one thread, one rank, `grid = [1]`, behind `gatherPrefix` (`group_id = 0; tiles_per_group = 4`)):
 - Step 1 emits `T.atom_add` on `gemm_counter[0]`; frozen `Cursor.atomCut` on `old = 2 < 3` binds
   `old_cnt := .integer 2`.
 - Step 2 evaluates the `CastRewrite`-lowered guard to `false`, takes the empty `no` arm, and
@@ -538,7 +566,7 @@ theorem d4_counter_reset_nat_boundary :
   rw [d4LaunchBody_rewriteCastL]
   rfl'
 
-/-! ### 3b. Verbatim `D5Gather` sync sequence through `CastRewrite.rewrittenLaunchAtWithCast` -/
+/-! ### 3b. Extracted `D5Gather` sync sub-body through `CastRewrite.rewrittenLaunchAtWithCast` (one thread, `gatherPrefix`) -/
 
 private theorem gatherRewritten_launchBody :
     Nested.launchBody [] gatherRewrittenExpected = .ok (none, gatherRewrittenExpected) :=
@@ -592,9 +620,11 @@ private theorem d5LaunchIntCounter_start (plan : Ops.FillPlan) (env : Launch Uni
     (by decide +kernel) (by decide +kernel) (by decide +kernel)]
   rfl
 
-/-- UNSIGNED (#2596). **Verbatim `D5Gather` last-arriver witness on
-`CastRewrite.rewrittenLaunchAtWithCast`** (verbatim `"uint32"` `gemm_counter` + `"int32"`
-`gemm_done_flag`):
+/-- UNSIGNED (#2596). **Extracted `D5Gather` sync sub-body, last-arriver arm on
+`CastRewrite.rewrittenLaunchAtWithCast`** (one thread, one rank, `grid = [1]`, behind the
+hand-written prefix `gatherPrefix` (`group_id = 0; tiles_per_group = 4`), with verbatim `"uint32"`
+`gemm_counter` + `"int32"` `gemm_done_flag`; does not execute the GEMM pipeline,
+`T.sync_threads()`, or kernel `tx` binding):
 - Launch starts at `d5Start`.
 - Step 1 emits exact `.atomic .gpu .acqRel` `T.atom_add` (`addWord 1`) on `gemm_counter[0]`;
   continuation on `old = 3 = tiles_per_group - 1` binds `old_cnt := .integer 3`.
@@ -629,8 +659,9 @@ theorem d5_last_arriver_rewrittenLaunchAtWithCast (plan : Ops.FillPlan) (env : L
   · dsimp only; rw [hprog]; dsimp only [Nested.entry]; rfl'
   · dsimp only; rw [hprog]; dsimp only [Nested.entry]; rfl'
 
-/-- UNSIGNED (#2596). **Verbatim `D5Gather` non-last-arriver witness on
-`CastRewrite.rewrittenLaunchAtWithCast`:**
+/-- UNSIGNED (#2596). **Extracted `D5Gather` sync sub-body, non-last-arriver arm on
+`CastRewrite.rewrittenLaunchAtWithCast`** (one thread, one rank, `grid = [1]`, behind
+`gatherPrefix` (`group_id = 0; tiles_per_group = 4`)):
 - Step 1 emits `T.atom_add` on `gemm_counter[0]`; continuation on `old = 2 < 3` binds
   `old_cnt := .integer 2`.
 - Step 2 evaluates the `CastRewrite`-lowered guard to `false`, takes the empty `no` arm, and
@@ -657,8 +688,10 @@ theorem d5_non_last_arriver_rewrittenLaunchAtWithCast (plan : Ops.FillPlan) (env
   · dsimp only; rw [hprog]; dsimp only [Nested.entry]; rfl'
   · dsimp only; rw [hprog]; dsimp only [Nested.entry]; rfl'
 
-/-- UNSIGNED (#2596). **Full 3-step `D5Gather` last-arriver trace through `.finish`** on
-`CastRewrite.rewrittenLaunchAtWithCast` under the counting-view `int32` counter representation:
+/-- UNSIGNED (#2596). **Full 3-step trace through `.finish` of the extracted `D5Gather` sync
+sub-body** on `CastRewrite.rewrittenLaunchAtWithCast` (one thread, one rank, `grid = [1]`, behind
+`gatherPrefix` (`group_id = 0; tiles_per_group = 4`)) under the counting-view `int32` counter
+representation:
 1. Step 1: `T.atom_add(gemm_counter[0], 1, scope="gpu", sem="acq_rel")` (`old = 3`),
 2. Step 2: `T.st(gemm_done_flag[0], 1, scope="gpu", sem="release")` (`MemCell.of .nat 1`),
 3. Step 3: `T.st(gemm_counter[0], 0, scope="gpu", sem="relaxed")` (`MemCell.of .nat 0`),
@@ -697,7 +730,7 @@ theorem d5_full_three_step_int32_counter_launch (plan : Ops.FillPlan) (env : Lau
   · dsimp only; rw [hprog]; dsimp only [Nested.entry]; rfl'
 
 /-- UNSIGNED (#2596). Concrete `FootprintSound` witness for `CastRewrite.rewrittenLaunchAtWithCast`
-on verbatim `D5Gather`'s sync sequence. -/
+on the single-thread `D5Gather` sync sub-body fragment (`gatherPrefix ++ d5ExecBody`). -/
 theorem d5_rewrittenLaunchAtWithCast_footprintSound (plan : Ops.FillPlan) (env : Launch Unit)
     (actor : Agent) (pc : Except String Cursor)
     (hs : ∀ a p, singleThread gatherArgs actor = some a → pc = .ok p →
@@ -708,7 +741,7 @@ theorem d5_rewrittenLaunchAtWithCast_footprintSound (plan : Ops.FillPlan) (env :
   CastRewrite.rewrittenLaunchAtWithCast_footprints d5LaunchBody_rewritten_launchBody actor pc hs
 
 /-- UNSIGNED (#2596). Concrete `program_frame` witness for `CastRewrite.rewrittenLaunchAtWithCast`
-on verbatim `D5Gather`'s sync sequence. -/
+on the single-thread `D5Gather` sync sub-body fragment (`gatherPrefix ++ d5ExecBody`). -/
 theorem d5_rewrittenLaunchAtWithCast_frame (plan : Ops.FillPlan) (env : Launch Unit)
     {p : Cursor} (hs : Expr.Scoped gatherArgs.threadAgent p.names) {σ₁ τ σ' : DistState}
     (hrun : (((CastRewrite.rewrittenLaunchAtWithCast plan env σ0
@@ -732,7 +765,7 @@ theorem d5_rewrittenLaunchAtWithCast_frame (plan : Ops.FillPlan) (env : Launch U
     (by simp [singleThread]) hs hrun hag hl
   exact ⟨hf.1, hf.2.2.2.2⟩
 
-/-! ## 4. Fail-closed negative controls (exact error strings) -/
+/-! ## 4. Exact `2^31 - 1` vs `2^31` boundary and fail-closed negative controls (exact error strings) -/
 
 private def guardFrame (oldVal tilesVal : Int) : Expr.Frame :=
   { names := [(`old_cnt, .integer oldVal), (`tiles_per_group, .integer tilesVal)]
@@ -755,7 +788,8 @@ theorem neg_d4d5_guard_without_castRewrite (oldVal tilesVal : Int) :
   · rw [hcast]; rfl
   all_goals intro h; cases h
 
-/-- UNSIGNED (#2596). **Negative control 1b (launch without `CastRewrite`):** under raw
+/-- UNSIGNED (#2596). **Negative control 1b (fragment without `CastRewrite`):** on the
+single-thread `D5Gather` sync sub-body fragment (`gatherPrefix ++ d5ExecBody`) under raw
 `Nested.rewrittenLaunchAt` (skipping `CastRewrite.rewriteCastL`), step 1 still binds
 `old_cnt := .integer 3`, and step 2 fails closed at the segment (`run σ0 = none`) because frozen
 `Expr.eval` refuses unrewritten `T.cast(old_cnt, "int32")`. -/
@@ -776,10 +810,12 @@ theorem neg_d5_launch_without_castRewrite (plan : Ops.FillPlan) (env : Launch Un
   · dsimp only; rw [hprog]; dsimp only [Nested.entry]; rfl'
   · dsimp only; rw [hprog]; dsimp only [Nested.entry]; rfl'
 
-/-- UNSIGNED (#2596). **Negative control 2a (upper-half `uint32` `old = 2^31` on
-`CastRewrite.rewrittenLaunchAtWithCast`):** supplying `old = 2147483648` (`2^31`) to step 1's
-`T.atom_add` continuation fails closed in frozen `Cursor.atomCut` with exact error string
-`"atom_add result outside signed int32"` before `old_cnt` is ever bound. -/
+/-- UNSIGNED (#2596). **Negative control 2a (upper-half `uint32` `old = 2^31` on the
+`CastRewrite.rewrittenLaunchAtWithCast` D5 fragment):** on the single-thread `D5Gather` sync
+sub-body fragment (`gatherPrefix` with `group_id = 0, tiles_per_group = 4`), supplying
+`old = 2147483648` (`2^31`) to step 1's `T.atom_add` continuation fails closed in frozen
+`Cursor.atomCut` with exact error string `"atom_add result outside signed int32"` before `old_cnt`
+is ever bound. -/
 theorem neg_d5_atomCut_upper_half_uint32 (plan : Ops.FillPlan) (env : Launch Unit) :
     let L := CastRewrite.rewrittenLaunchAtWithCast plan env σ0
       (singleThread gatherArgs) [] d5LaunchBody gatherSignals
@@ -816,6 +852,150 @@ theorem neg_cursor_atomCut_upper_half_direct :
   · rfl'
   · rfl'
   · rfl'
+
+/-- UNSIGNED (#2596). **Exact signed `int32` upper boundary (`old = 2^31 - 1` accepted on the
+`CastRewrite.rewrittenLaunchAtWithCast` D5 fragment):** on the single-thread `D5Gather` sync
+sub-body fragment (`gatherPrefix` with `group_id = 0, tiles_per_group = 4`), supplying
+`old = 2147483647` (`2^31 - 1`) to step 1's `T.atom_add` continuation is accepted by frozen
+`Cursor.atomCut`, binds `old_cnt := .integer 2147483647`, evaluates step 2's `CastRewrite`-lowered
+guard to `false` (`2147483647 ≠ 3`), and reaches `.finish` with no store emitted. -/
+theorem d5_atomCut_max_signed_int32_admitted (plan : Ops.FillPlan) (env : Launch Unit) :
+    let L := CastRewrite.rewrittenLaunchAtWithCast plan env σ0
+      (singleThread gatherArgs) [] d5LaunchBody gatherSignals
+    let prog := L.program gatherArgs.threadAgent
+    let next1 := prog.next d5Start σ0
+    let pc1 := stepCont [some (MemCell.of .nat 2147483647)] next1
+    L.start gatherArgs.threadAgent = some d5Start ∧
+    (prog.segment d5Start).run σ0 = some σ0 ∧
+    cursorLookup `old_cnt pc1 = some (.integer 2147483647) ∧
+    (prog.segment pc1).run σ0 = some σ0 ∧
+    isFinish (prog.next pc1 σ0) = Bool.true := by
+  have hprog := CastRewrite.rewrittenLaunchAtWithCast_program
+    (plan := plan) (env := env) (σ := σ0)
+    (threads := singleThread gatherArgs) (outer := []) (body := d5LaunchBody)
+    (signals := gatherSignals) (floats := none) (a := gatherArgs)
+    d5LaunchBody_rewritten_launchBody (by simp [singleThread])
+  refine ⟨d5Launch_start plan env, ?_, ?_, ?_, ?_⟩
+  · dsimp only; rw [hprog]; dsimp only [Nested.entry]; rfl'
+  · dsimp only; rw [hprog]; dsimp only [Nested.entry]; rfl'
+  · dsimp only; rw [hprog]; dsimp only [Nested.entry]; rfl'
+  · dsimp only; rw [hprog]; dsimp only [Nested.entry]; rfl'
+
+private theorem eval_castGuard_int_overflow {f : Expr.Frame} {i : Int}
+    (hOld : Expr.eval f (.ident `old_cnt) = .ok (.integer i))
+    (hout : i < -(2 ^ 31 : Int) ∨ (2 ^ 31 : Int) ≤ i) :
+    Expr.eval f (CastRewrite.rewriteCastV verbatimCastGuard) =
+      .error "signed int32 overflow" := by
+  have hdiv : Expr.eval f (.binary .floorDiv (.ident `old_cnt) (.integer 1)) =
+      .error "signed int32 overflow" := by
+    have hstep : Expr.eval f (.binary .floorDiv (.ident `old_cnt) (.integer 1)) =
+        if -(2 ^ 31 : Int) ≤ i / 1 && i / 1 < 2 ^ 31 then .ok (.integer (i / 1))
+        else .error "signed int32 overflow" := by
+      rw [Expr.eval]
+      · rw [hOld]
+        with_unfolding_all rfl
+      all_goals intro h; cases h
+    rw [hstep, Int.ediv_one]
+    have hfalse : (decide (-(2 ^ 31 : Int) ≤ i) && decide (i < 2 ^ 31)) = Bool.false := by
+      rcases hout with hlt | hge
+      · have h1 : ¬ (-(2 ^ 31 : Int) ≤ i) := by omega
+        rw [decide_eq_false h1]; rfl
+      · have h2 : ¬ (i < (2 ^ 31 : Int)) := by omega
+        rw [decide_eq_false h2, Bool.and_false]
+    rw [hfalse]
+    rfl
+  have hmin : Expr.eval f (.binary .sub (.neg (.integer 2147483647)) (.integer 1)) =
+      .ok (.integer (-2147483648)) := by
+    with_unfolding_all rfl
+  have hle1 : Expr.eval f
+      (.binary .le (.binary .sub (.neg (.integer 2147483647)) (.integer 1))
+        (.binary .floorDiv (.ident `old_cnt) (.integer 1))) =
+      .error "signed int32 overflow" := by
+    rw [Expr.eval]
+    · rw [hmin, hdiv]; rfl
+    all_goals intro h; cases h
+  have hand : Expr.eval f
+      (.binary .and
+        (.binary .le (.binary .sub (.neg (.integer 2147483647)) (.integer 1))
+          (.binary .floorDiv (.ident `old_cnt) (.integer 1)))
+        (.binary .le (.binary .floorDiv (.ident `old_cnt) (.integer 1)) (.integer 2147483647))) =
+      .error "signed int32 overflow" := by
+    rw [Expr.eval]
+    simp only [hle1, bind, Except.bind]
+  have hcast : Expr.eval f (CastRewrite.castInt32Expr (.ident `old_cnt)) =
+      .error "signed int32 overflow" := by
+    unfold CastRewrite.castInt32Expr
+    rw [Expr.eval]
+    simp only [hand, bind, Except.bind]
+  rw [rewriteCastV_verbatimCastGuard]
+  rw [Expr.eval]
+  · rw [hcast]; rfl
+  all_goals intro h; cases h
+
+/-- UNSIGNED (#2596). **Cast-level range refusal (`old = 2^31` and `old = 2^32 - 1`):** directly
+evaluating the `CastRewrite`-lowered `D4Gather`/`D5Gather` guard on `old_cnt = 2147483648` (`2^31`)
+or `old_cnt = 4294967295` (`2^32 - 1`) fails closed with `"signed int32 overflow"`, showing that
+`CastRewrite`'s own cast check enforces the signed `int32` upper bound on runtime values even
+though frozen `Cursor.atomCut` refuses first on the D4/D5 `atom_add` path. -/
+theorem neg_d4d5_castGuard_upper_half_overflow :
+    Expr.eval (guardFrame 2147483648 4) (CastRewrite.rewriteCastV verbatimCastGuard) =
+      .error "signed int32 overflow" ∧
+    Expr.eval (guardFrame 4294967295 4) (CastRewrite.rewriteCastV verbatimCastGuard) =
+      .error "signed int32 overflow" := by
+  refine ⟨?_, ?_⟩
+  · have hOld : Expr.eval (guardFrame 2147483648 4) (.ident `old_cnt) = .ok (.integer 2147483648) := by
+      rw [Expr.eval]; rfl
+    exact eval_castGuard_int_overflow hOld (Or.inr (by norm_num))
+  · have hOld : Expr.eval (guardFrame 4294967295 4) (.ident `old_cnt) = .ok (.integer 4294967295) := by
+      rw [Expr.eval]; rfl
+    exact eval_castGuard_int_overflow hOld (Or.inr (by norm_num))
+
+/-- UNSIGNED (#2596). **Cast-level exact upper boundary (`old = 2^31 - 1` accepted):** directly
+evaluating the `CastRewrite`-lowered `D4Gather`/`D5Gather` guard on `old_cnt = 2147483647`
+(`2^31 - 1`) succeeds with `.ok (.boolean Bool.false)` when `tiles_per_group = 4` and with
+`.ok (.boolean Bool.true)` when `tiles_per_group = 2147483648` (`2^31`, so
+`tiles_per_group - 1 = 2^31 - 1`). -/
+theorem eval_d4d5_castGuard_max_signed_int32_admitted :
+    Expr.eval (guardFrame 2147483647 4) (CastRewrite.rewriteCastV verbatimCastGuard) =
+      .ok (.boolean Bool.false) ∧
+    Expr.eval (guardFrame 2147483647 2147483648) (CastRewrite.rewriteCastV verbatimCastGuard) =
+      .ok (.boolean Bool.true) := by
+  refine ⟨?_, ?_⟩
+  · have hOld : Expr.eval (guardFrame 2147483647 4) (.ident `old_cnt) =
+        .ok (.integer (2147483647 : Nat)) := by
+      rw [Expr.eval]; rfl
+    have hTiles : Expr.eval (guardFrame 2147483647 4) (.ident `tiles_per_group) =
+        .ok (.integer (4 : Nat)) := by
+      rw [Expr.eval]; rfl
+    simpa using eval_d4d5_castGuard_parametric (by omega) (by omega) (by omega) hOld hTiles
+  · rw [rewriteCastV_verbatimCastGuard]
+    have hOld : Expr.eval (guardFrame 2147483647 2147483648) (.ident `old_cnt) =
+        .ok (.integer 2147483647) := by
+      rw [Expr.eval]; rfl
+    have hTiles : Expr.eval (guardFrame 2147483647 2147483648) (.ident `tiles_per_group) =
+        .ok (.integer 2147483648) := by
+      rw [Expr.eval]; rfl
+    have hcast : Expr.eval (guardFrame 2147483647 2147483648)
+        (CastRewrite.castInt32Expr (.ident `old_cnt)) = .ok (.integer 2147483647) :=
+      CastRewrite.eval_castInt32_int hOld (by norm_num) (by norm_num)
+    have hsub : Expr.eval (guardFrame 2147483647 2147483648)
+        (.binary .sub (.ident `tiles_per_group) (.integer 1)) = .ok (.integer 2147483647) := by
+      have hstep : Expr.eval (guardFrame 2147483647 2147483648)
+          (.binary .sub (.ident `tiles_per_group) (.integer 1)) =
+          if -(2 ^ 31 : Int) ≤ (2147483648 : Int) - 1 && (2147483648 : Int) - 1 < 2 ^ 31 then
+            .ok (.integer ((2147483648 : Int) - 1))
+          else .error "signed int32 overflow" := by
+        rw [Expr.eval]
+        · rw [hTiles]
+          with_unfolding_all rfl
+        all_goals intro h; cases h
+      rw [hstep]
+      have h1 : -(2 ^ 31 : Int) ≤ (2147483648 : Int) - 1 := by norm_num
+      have h2 : (2147483648 : Int) - 1 < 2 ^ 31 := by norm_num
+      rw [decide_eq_true h1, decide_eq_true h2]
+      norm_num
+    rw [eval_eq_int_int hcast hsub]
+    rfl
 
 /-- Arithmetic probe outside a direct comparison operand: `T.cast(old_cnt, "int32") + 1`. -/
 def castArithProbe : Value :=
@@ -888,6 +1068,9 @@ theorem neg_raw_unqualified_atom_add_boundary :
 #axiomsClean neg_d5_launch_without_castRewrite
 #axiomsClean neg_d5_atomCut_upper_half_uint32
 #axiomsClean neg_cursor_atomCut_upper_half_direct
+#axiomsClean d5_atomCut_max_signed_int32_admitted
+#axiomsClean neg_d4d5_castGuard_upper_half_overflow
+#axiomsClean eval_d4d5_castGuard_max_signed_int32_admitted
 #axiomsClean neg_d4d5_cast_in_arith
 #axiomsClean neg_raw_unqualified_atom_add_boundary
 
@@ -932,5 +1115,23 @@ info: Trust assumptions used by neg_d5_atomCut_upper_half_uint32:
   none
 -/
 #guard_msgs in #print_trust_assumptions neg_d5_atomCut_upper_half_uint32
+
+/--
+info: Trust assumptions used by d5_atomCut_max_signed_int32_admitted:
+  none
+-/
+#guard_msgs in #print_trust_assumptions d5_atomCut_max_signed_int32_admitted
+
+/--
+info: Trust assumptions used by neg_d4d5_castGuard_upper_half_overflow:
+  none
+-/
+#guard_msgs in #print_trust_assumptions neg_d4d5_castGuard_upper_half_overflow
+
+/--
+info: Trust assumptions used by eval_d4d5_castGuard_max_signed_int32_admitted:
+  none
+-/
+#guard_msgs in #print_trust_assumptions eval_d4d5_castGuard_max_signed_int32_admitted
 
 end VeriTile.Bench.TileScale.MoeReduceAR.GeneratedGatherCast
