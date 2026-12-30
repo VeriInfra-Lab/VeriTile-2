@@ -28,7 +28,10 @@ This module provides:
    `Cursor.programWithMixedCopy`, `Nested.programWithMixedCopy`, `Unroll.programWithMixedCopy`,
    `Nested.threadLaunchAtWithMixedCopy`), with footprint soundness, frame preservation, W1
    no-`SyncEdge` preservation, `T.atomic_add` W6 refusal preservation, and exact agreement with
-   frozen `Cursor.program` / `Nested.program` when no `T.copy` or `T.atomic_add` appears. -/
+   frozen `Cursor.program` / `Nested.program` when no `T.copy` or `T.atomic_add` appears.
+
+No DRF claim: footprints only; race freedom of mixed bodies (including remote-vs-local writes to
+one buffer) remains a launch-level obligation. -/
 
 namespace VeriTile.TileLang.Scale.MixedCopyDispatch
 open Lean VeriTile.Dist VeriTile.TileLang VeriTile.TileLang.Exec

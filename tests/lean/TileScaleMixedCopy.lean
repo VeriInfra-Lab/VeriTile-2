@@ -13,8 +13,13 @@ witness, fail-closed negative controls, and axiom/trust audits for
     verifying `mixedCopy_disjoint_claim`, `mixedCopy_partition_copy`,
     `isLocalNormalCopyStmt_resolvePeerCopy_not_ok`, and
     `isRemotePeerCopyStmt_localNormalCopy_not_ok`.
-- **Positive mixed-body witnesses (ONE kernel body containing BOTH remote and literal `-1` `T.copy`)**:
-  1. `Cursor.programWithMixedCopy` (per-thread, `B = 2`) on an un-normalized body mixing:
+- **Positive mixed-body per-agent dispatch witnesses (NOT a race-free kernel body)**:
+  `mixedBody` is a per-agent dispatch witness, not a race-free kernel: thread 1 writes `tmp[1]`
+  under the Regime A stride-2 partition while thread 0's remote push loads `tmp[0..3]` in
+  4-element `PeerCopyCut` chunks, with no barrier between them. No DRF claim: race freedom of
+  mixed bodies is a launch-level obligation.
+  1. `Cursor.programWithMixedCopy` (per-thread, `B = 2`) on an un-normalized dispatch witness
+     mixing:
      - `T.copy(src[0:8], tmp[0:8], dst_pe=-1)` (`LocalNormalCopy`, Regime A),
      - `T.copy(tmp[0:8], dst[0:8], dst_pe=peer_rank)` (`PeerCopyCut`, 16-byte chunks),
      - `T.copy(src[0:4], loc_dst[0:4], src_pe=-1, dst_pe=-1)` (`LocalNormalCopy`, Regime B),
@@ -150,8 +155,11 @@ private def plainLocalCopyStmt : Statement :=
 
 private def syncStmt : Statement := .invoke `T.sync_threads []
 
-/-- Single mixed kernel body containing BOTH literal `-1` `T.copy` (Regime A and Regime B),
-remote `T.copy(..., dst_pe=peer_rank)`, plain `T.copy`, and `T.sync_threads()`. -/
+/-- Per-agent dispatch witness (NOT a race-free kernel) combining literal `-1` `T.copy` (Regime A
+and Regime B), remote `T.copy(..., dst_pe=peer_rank)`, plain `T.copy`, and `T.sync_threads()`.
+This witness races across threads: `tmp` is written by the Regime A stride-2 partition (thread 1
+writes `tmp[1]`) and read by `PeerCopyCut` 4-element chunks (thread 0 loads `tmp[0..3]`) with no
+barrier between them. No DRF claim: race freedom of mixed bodies is a launch-level obligation. -/
 private def mixedBody : List Statement :=
   [localDstNeg1Stmt, remotePushStmt, localBothNeg1ToLocalStmt, plainLocalCopyStmt, syncStmt]
 
@@ -258,9 +266,11 @@ private noncomputable def traceMixed (w : Worker) : List (List (Option MemCell))
 
 private def intCell (i : Int) : Option MemCell := some (.of .int i)
 
-/-- **P1a (Mixed body, Segment 1 — both thread 0 and thread 1):**
-On ONE un-normalized body `[T.copy(src, tmp, dst_pe=-1), T.copy(tmp, dst, dst_pe=peer_rank),
-T.copy(src[0:4], loc_dst[0:4], src_pe=-1, dst_pe=-1), T.copy(src, tmp2), T.sync_threads()]`:
+/-- **P1a (Per-agent dispatch witness, Segment 1 — both thread 0 and thread 1):**
+On the un-normalized per-agent dispatch witness `mixedBody` (NOT a race-free kernel: `tmp` is
+written by the Regime A stride-2 partition — thread 1 writes `tmp[1]` — and read by `PeerCopyCut`
+4-element chunks — thread 0 loads `tmp[0..3]` — with no barrier between; no DRF claim, as race
+freedom of mixed bodies is a launch-level obligation):
 - `FootprintSound` holds for both threads via `Cursor.programWithMixedCopy_thread_sound`;
 - Segment 1 runs `T.copy(src, tmp, dst_pe=-1)` through `LocalNormalCopy`: thread 0 writes
   `tmp[0] := src[0]` and thread 1 writes `tmp[1] := src[1]`, both preserving `otherAddr`;
@@ -390,8 +400,11 @@ theorem pos_mixed_body_cursor_seg1 (σ : DistState) :
         Cursor.cutAfterWithMixedCopy worker1 p1 emptyLayout).toOption.getD .finish) = _
     simp only [heff1, bind, Except.bind, hk1, Except.toOption, Option.getD, headEmission]
 
-/-- **P1b (Mixed body, remote trace + Segment 2 post-remote local copies):**
-Continuing from `remotePushStmt` on thread 0:
+/-- **P1b (Per-agent dispatch witness, remote trace + Segment 2 post-remote local copies):**
+Continuing from `remotePushStmt` on thread 0 in the per-agent dispatch witness `mixedBody` (NOT a
+race-free kernel: `tmp` is written by the Regime A stride-2 partition and read by `PeerCopyCut`
+4-element chunks with no barrier between; no DRF claim, as race freedom of mixed bodies is a
+launch-level obligation):
 1. All 8 remote `PeerCopyCut` events emit plain loads `tmp[0..3]` (rank 1) and plain stores
    `dst[0..3]` (rank 2), clear reserved bindings, and resume at
    `[localBothNeg1ToLocalStmt, plainLocalCopyStmt, syncStmt]`.
