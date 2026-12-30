@@ -4,12 +4,13 @@ import VeriTile.TileLang.Scale.GetWarpCutMeta
 import VeriTile.TileLang.Scale.FenceSysCut
 import VeriTile.TileLang.Scale.CastRewrite
 import VeriTile.TileLang.Scale.Uint32GuardCut
+import VeriTile.TileLang.Scale.Uint32StoreCut
 import VeriTile.TileLang.Scale.PeerCopyCut
 import VeriTile.TileLang.Scale.MultimemCutMeta
 import VeriTile.TileLang.Scale.LaunchRewrite
 
 /-! TileScale (#2596): Unified extensible TileScale launch and cut-table layer (`ScaleCutTable`)
-composing 9 cuts landed on `fork/main`:
+composing 10 cuts landed on `fork/main`:
 
 1. `PutBlockCut` (`#3087`): `T.put_block`
 2. `GetBlockCut` (`#3109`): `T.get_block`
@@ -30,6 +31,12 @@ composing 9 cuts landed on `fork/main`:
    `Scale.Mem.lowerMultimem .st` for `.fp32`/`.fp16`/`.bf16`) and universal fail-closed refusal
    of `T.multimem_ld_reduce` (returning `MultimemCut.ldReduceRefusal` until floating-point
    reduction semantics land)
+10. `Uint32StoreCut` (`#3139`): global `uint32` (`.nat`, `!int64`) declared signal-word `T.st`
+    storing `MemCell.of .nat i.toNat` for `.integer i` in `[0, 2^32)` when `(layout p).isNone`,
+    refusing `.int64 _` with `"int64 T.st value lowers to a 64-bit store"` and out-of-range
+    `.integer` values (including negative values, a documented coverage gap) with
+    `"uint32 T.st value outside [0, 2^32)"`, while delegating non-`uint32` and non-signal `T.st`
+    unchanged to frozen `Cursor.resolveCut`
 
 **Strictly additive:** leaves `Cursor.lean`, `CursorNested.lean`, `CursorLoop.lean`,
 `ResolverProgram.lean`, `NestedLaunchAt.lean`, `LaunchRewrite.lean`, every cut module, and every
@@ -40,15 +47,17 @@ frozen definition completely untouched.
   either side), which is strictly weaker than the pin's `acq_rel` system/device fence.
 - `T.multimem_st` lowers to W1 `.plain` loads and per-replica stores (no standalone `SyncEdge`);
   `T.multimem_ld_reduce` is universally refused fail-closed via `MultimemCut.ldReduceRefusal`.
+- `Uint32StoreCut` (`#3139`) refuses negative `.integer` values fail-closed (`"uint32 T.st value
+  outside [0, 2^32)"`, a documented coverage gap vs. modulo-`2^32` wrap) and refuses every
+  `.int64 _` value (`"int64 T.st value lowers to a 64-bit store"`).
 - Exact frozen agreement is proved in this PR for `Cursor` (`cursorProgramWithScale_eq_program`)
   and `Nested` (`nestedProgramWithScale_eq_program`). Exact frozen agreement for `Unroll`
   (`unrollProgramWithScale_eq_program`) is not proved in this PR; footprint soundness
   (`unrollProgramWithScale_sound`) and frame/determinism (`Unroll.programWithTable_frame`) are
   proved for `Unroll`.
-- Cuts not yet composed into `landedScaleTable` (`#3139` `Uint32StoreCut` — excluded in this PR
-  and added in a separate follow-up commit — and `#3143` `LocalNormalCopy`) remain refused
-  fail-closed by frozen `Cursor.resolveCut`; they plug into `ScaleCutTable` cleanly without
-  duplicating the `Cursor` / `Nested` / `Unroll` execution stack. -/
+- Cuts not yet composed into `landedScaleTable` (`#3143` `LocalNormalCopy`, added in the next
+  commit) remain refused fail-closed by frozen `Cursor.resolveCut`; they plug into `ScaleCutTable`
+  cleanly without duplicating the `Cursor` / `Nested` / `Unroll` execution stack. -/
 
 namespace VeriTile.TileLang.Scale
 open Lean VeriTile.Dist VeriTile.TileLang VeriTile.TileLang.Exec
@@ -1983,7 +1992,7 @@ theorem rewrittenLaunchAtWithTable_frame (table : ScaleCutTable) {plan : Ops.Fil
 
 end UnifiedScaleLaunch
 
-/-! ## Part B: Concrete `landedScaleTable` (9 Landed Cuts on `fork/main`) -/
+/-! ## Part B: Concrete `landedScaleTable` (10 Landed Cuts on `fork/main`) -/
 
 namespace Cursor
 
@@ -2076,13 +2085,15 @@ theorem siteWithScale_loop_false (signals : List Name) (bs : List Name) (it : Na
     (args : List Argument) (body : List Statement) :
     siteWithScale signals (.loop bs it args body) = Bool.false := rfl
 
-/-- Strictly-disjoint unified cut resolver composing 9 cuts landed on
+/-- Strictly-disjoint unified cut resolver composing 10 cuts landed on
 `fork/main`: `PutBlockCut`, `GetBlockCut`, `GetWarpCut`, `FenceSysCut`, `PeerCopyCut` (strictly
 peer-keyword `T.copy` with `src_pe`/`dst_pe`, plus named W6 unscoped refusal for `T.atomic_add`
 in both statement and assignment forms), `MultimemCut` (`T.multimem_st` and fail-closed
-`T.multimem_ld_reduce`), and `Uint32GuardCut` -> frozen `Cursor.resolveCut`.
-Non-peer local `T.copy` delegates to frozen `Cursor.resolveCut` (refused fail-closed until `#3143`
-`LocalNormalCopy` lands). -/
+`T.multimem_ld_reduce`), `Uint32StoreCut` (global `uint32` declared signal-word `T.st`, refusing
+`.int64` and negative/out-of-range values fail-closed), and `Uint32GuardCut` -> frozen
+`Cursor.resolveCut`.
+Non-peer local `T.copy` delegates to frozen `Cursor.resolveCut` (handled in the next commit via
+`#3143` `LocalNormalCopy`). -/
 noncomputable def resolveCutWithScale (q : Cursor) (s : Statement) (a : Agent)
     (layout : Addr → Option Frontend.SignalRegion.Reading) :
     Except String (Next (Except String Cursor)) :=
@@ -2094,11 +2105,11 @@ noncomputable def resolveCutWithScale (q : Cursor) (s : Statement) (a : Agent)
   | .invoke `T.fence_gpu args => q.resolveFenceSys `T.fence_gpu a args
   | .invoke `T.copy args =>
     if PeerCopyCut.isPeerCopyArgs args then q.resolvePeerCopy s a args
-    else q.resolveCutWithUint32Guard s a layout
+    else q.resolveCutWithUint32GuardAndStore s a layout
   | .invoke `T.atomic_add _ | .assign _ (.call `T.atomic_add _) => resolveAtomicAddRefusal
   | .invoke `T.multimem_st args => q.resolveMultimemSt s a args
   | .invoke `T.multimem_ld_reduce args => q.resolveMultimemLdReduce s a args
-  | _ => q.resolveCutWithUint32Guard s a layout
+  | _ => q.resolveCutWithUint32GuardAndStore s a layout
 
 end Cursor
 
@@ -2118,7 +2129,7 @@ end Unroll
 
 namespace UnifiedScaleLaunch
 
-/-- Concrete `ScaleCutTable` composing all 9 landed cuts on `fork/main`. -/
+/-- Concrete `ScaleCutTable` composing 10 landed cuts on `fork/main`. -/
 noncomputable def landedScaleTable : ScaleCutTable where
   site := Cursor.siteWithScale
   site_superset := Cursor.siteWithScale_superset
@@ -2228,7 +2239,8 @@ theorem resolveCutWithScale_localCopy_fallback (q : Cursor) {args : List Argumen
     (h : PeerCopyCut.isPeerCopyArgs args = Bool.false) :
     q.resolveCutWithScale (.invoke `T.copy args) a layout =
       q.resolveCut (.invoke `T.copy args) a layout := by
-  simp [Cursor.resolveCutWithScale, Cursor.resolveCutWithUint32Guard, h]
+  simp [Cursor.resolveCutWithScale, Cursor.resolveCutWithUint32GuardAndStore,
+    Cursor.resolveCutWithUint32Guard, h]
 
 /-- Exact dispatch for `T.multimem_st` in `resolveCutWithScale`. -/
 theorem resolveCutWithScale_multimemSt (q : Cursor) (args : List Argument) (a : Agent)
@@ -2257,6 +2269,56 @@ theorem resolveCutWithScale_multimemLdReduce_error (q : Cursor) (args : List Arg
     q.resolveCutWithScale (.invoke `T.multimem_ld_reduce args) a layout =
       .error MultimemCut.ldReduceRefusal := rfl
 
+/-- Exact dispatch for `Uint32StoreCut` (`#3139`): when `T.st` targets a declared `uint32`
+(`.nat`) signal buffer (`Uint32StoreCut.isUint32SignalSt q args = true`), `resolveCutWithScale`
+delegates directly to `Cursor.resolveUint32St`. -/
+theorem resolveCutWithScale_uint32St (q : Cursor) {args : List Argument} (a : Agent)
+    (layout : Addr → Option Frontend.SignalRegion.Reading)
+    (h : Uint32StoreCut.isUint32SignalSt q args = Bool.true) :
+    q.resolveCutWithScale (.invoke `T.st args) a layout =
+      q.resolveUint32St a args layout := by
+  simp [Cursor.resolveCutWithScale, Cursor.resolveCutWithUint32GuardAndStore, h]
+
+/-- Non-fallback exact refusal preservation for `Uint32StoreCut` (`#3139`): when `T.st` targets a
+declared `uint32` (`.nat`) signal buffer and `Cursor.resolveUint32St` fails with exact string `e`
+(e.g., `"int64 T.st value lowers to a 64-bit store"`, `"uint32 T.st value outside [0, 2^32)"`,
+`"expected an integer uint32 T.st value"`, or `"uint32 conflicts with a signed signal layout"`),
+`resolveCutWithScale` returns that exact `.error e` without falling back to frozen `Cursor`. -/
+theorem resolveCutWithScale_uint32St_error {q : Cursor} {args : List Argument} {a : Agent}
+    {layout : Addr → Option Frontend.SignalRegion.Reading} {e : String}
+    (h : Uint32StoreCut.isUint32SignalSt q args = Bool.true)
+    (herr : q.resolveUint32St a args layout = .error e) :
+    q.resolveCutWithScale (.invoke `T.st args) a layout = .error e := by
+  rw [resolveCutWithScale_uint32St q a layout h, herr]
+
+/-- ValidWork / emission characterization for `Uint32StoreCut` (`#3139`) through
+`resolveCutWithScale`: every successful `uint32` signal `T.st` cut emits a single store by `a`
+to the peer-resolved global `uint32` signal cell `p` with `(layout p).isNone = true` and a `.nat`
+cell value `< 2^32`, continuing with `q`. -/
+theorem resolveCutWithScale_uint32St_emit {q : Cursor} {args : List Argument} {a : Agent}
+    {layout : Addr → Option Frontend.SignalRegion.Reading} {n : Next (Except String Cursor)}
+    (hu : Uint32StoreCut.isUint32SignalSt q args = Bool.true)
+    (h : q.resolveCutWithScale (.invoke `T.st args) a layout = .ok n) :
+    ∃ dst r pe p m k,
+      Uint32StoreCut.stArg? args `dst 0 = some dst ∧
+      q.uint32SignalCell dst = .ok r ∧
+      MemCut.peer a q.names r.base pe = .ok p ∧
+      (layout p).isNone = Bool.true ∧
+      k < 2^32 ∧
+      n = .emitGroup ⟨a, .access .store p m, .store (.of .nat k)⟩ [] (fun _ => .ok q) := by
+  rw [resolveCutWithScale_uint32St q a layout hu] at h
+  exact Cursor.resolveUint32St_emit h
+
+/-- Non-`uint32` or non-signal `T.st` (including `.int` signal `T.st`) is NOT intercepted by
+`Uint32StoreCut` and delegates directly to frozen `Cursor.resolveCut`. -/
+theorem resolveCutWithScale_st_nonUint32_fallback (q : Cursor) {args : List Argument} (a : Agent)
+    (layout : Addr → Option Frontend.SignalRegion.Reading)
+    (h : Uint32StoreCut.isUint32SignalSt q args = Bool.false) :
+    q.resolveCutWithScale (.invoke `T.st args) a layout =
+      q.resolveCut (.invoke `T.st args) a layout := by
+  simp [Cursor.resolveCutWithScale, Cursor.resolveCutWithUint32GuardAndStore,
+    Cursor.resolveCutWithUint32Guard, h]
+
 /-- Predicate identifying the landed direct cut heads handled explicitly in
 `resolveCutWithScale`: `T.put_block`, `T.get_block`, `T.get_warp`, `T.fence_sys`, `T.fence_gpu`,
 peer-keyword `T.copy` (`src_pe` / `dst_pe`), `T.atomic_add` (both statement and assignment forms),
@@ -2274,13 +2336,13 @@ def isLandedInvokeCut : Statement → Bool
   | .invoke `T.multimem_ld_reduce _ => Bool.true
   | _ => Bool.false
 
-/-- Exact fallback to `Cursor.resolveCutWithUint32Guard` on any statement whose
+/-- Exact fallback to `Cursor.resolveCutWithUint32GuardAndStore` on any statement whose
 head is none of `{T.put_block, T.get_block, T.get_warp, T.fence_sys, T.fence_gpu, peer T.copy,
 T.atomic_add (statement or assignment), T.multimem_st, T.multimem_ld_reduce}`. -/
-theorem resolveCutWithScale_uint32Guard_fallback (q : Cursor) (s : Statement) (a : Agent)
+theorem resolveCutWithScale_uint32GuardAndStore_fallback (q : Cursor) (s : Statement) (a : Agent)
     (layout : Addr → Option Frontend.SignalRegion.Reading)
     (h : isLandedInvokeCut s = Bool.false) :
-    q.resolveCutWithScale s a layout = q.resolveCutWithUint32Guard s a layout := by
+    q.resolveCutWithScale s a layout = q.resolveCutWithUint32GuardAndStore s a layout := by
   cases s with
   | invoke fn args =>
     by_cases h1 : fn = `T.put_block
@@ -2315,6 +2377,16 @@ theorem resolveCutWithScale_uint32Guard_fallback (q : Cursor) (s : Statement) (a
     | _ => rfl
   | _ => rfl
 
+/-- Exact fallback to `Cursor.resolveCutWithUint32Guard` on any statement whose head is neither in
+`isLandedInvokeCut` nor a `T.st` invocation. -/
+theorem resolveCutWithScale_uint32Guard_fallback (q : Cursor) (s : Statement) (a : Agent)
+    (layout : Addr → Option Frontend.SignalRegion.Reading)
+    (h : isLandedInvokeCut s = Bool.false)
+    (hst : Uint32StoreCut.hasSt s = Bool.false) :
+    q.resolveCutWithScale s a layout = q.resolveCutWithUint32Guard s a layout := by
+  rw [resolveCutWithScale_uint32GuardAndStore_fallback q s a layout h]
+  exact q.resolveCutWithUint32GuardAndStore_of_not_hasSt s a layout hst
+
 /-- Non-fallback exact refusal preservation for `Uint32GuardCut` branch guards. -/
 theorem resolveCutWithScale_uint32Guard_branch_error {q : Cursor} {c : Value}
     {yes no : List Statement} {a : Agent} {layout : Addr → Option Frontend.SignalRegion.Reading}
@@ -2322,7 +2394,8 @@ theorem resolveCutWithScale_uint32Guard_branch_error {q : Cursor} {c : Value}
     (hg : Uint32GuardCut.uint32CastGuard? c = some g)
     (herr : q.resolveUint32GuardCut (.branch c yes no) a layout = .error e) :
     q.resolveCutWithScale (.branch c yes no) a layout = .error e := by
-  simp only [Cursor.resolveCutWithScale, Cursor.resolveCutWithUint32Guard, hg, herr]
+  simp only [Cursor.resolveCutWithScale, Cursor.resolveCutWithUint32GuardAndStore,
+    Cursor.resolveCutWithUint32Guard, hg, herr]
 
 /-- Non-fallback exact refusal preservation for `Uint32GuardCut` while guards. -/
 theorem resolveCutWithScale_uint32Guard_while_error {q : Cursor} {c : Value}
@@ -2331,29 +2404,53 @@ theorem resolveCutWithScale_uint32Guard_while_error {q : Cursor} {c : Value}
     (hg : Uint32GuardCut.uint32CastGuard? c = some g)
     (herr : q.resolveUint32GuardCut (.whileLoop c body) a layout = .error e) :
     q.resolveCutWithScale (.whileLoop c body) a layout = .error e := by
-  simp only [Cursor.resolveCutWithScale, Cursor.resolveCutWithUint32Guard, hg, herr]
+  simp only [Cursor.resolveCutWithScale, Cursor.resolveCutWithUint32GuardAndStore,
+    Cursor.resolveCutWithUint32Guard, hg, herr]
 
 /-- Exact fallback to frozen `Cursor.resolveCut` on any statement that is neither
-one of the landed direct cuts (`isLandedInvokeCut`) nor an explicit `uint32 -> int32` cast guard
-(preserving exact frozen refusals for excluded cuts). -/
+one of the landed direct cuts (`isLandedInvokeCut`), an explicit `uint32 -> int32` cast guard,
+nor a `T.st` invocation (preserving exact frozen refusals for excluded cuts). -/
 theorem resolveCutWithScale_frozen_fallback (q : Cursor) (s : Statement) (a : Agent)
     (layout : Addr → Option Frontend.SignalRegion.Reading)
     (hinv : isLandedInvokeCut s = Bool.false)
-    (hu32 : Uint32GuardCut.hasUint32Guard s = Bool.false) :
+    (hu32 : Uint32GuardCut.hasUint32Guard s = Bool.false)
+    (hst : Uint32StoreCut.hasSt s = Bool.false) :
     q.resolveCutWithScale s a layout = q.resolveCut s a layout := by
-  rw [resolveCutWithScale_uint32Guard_fallback q s a layout hinv]
+  rw [resolveCutWithScale_uint32Guard_fallback q s a layout hinv hst]
   exact q.resolveCutWithUint32Guard_of_not_hasUint32Guard s a layout hu32
 
+/-- Exact fallback to frozen `Cursor.resolveCut` whenever `q` has no declared `.nat` (`uint32`)
+signal buffer (so even `.int` signal `T.st` agrees identically with frozen `Cursor.resolveCut`). -/
+theorem resolveCutWithScale_frozen_fallback_of_not_uint32Signal (q : Cursor) (s : Statement)
+    (a : Agent) (layout : Addr → Option Frontend.SignalRegion.Reading)
+    (hinv : isLandedInvokeCut s = Bool.false)
+    (hu32 : Uint32GuardCut.hasUint32Guard s = Bool.false)
+    (hnosig : Uint32StoreCut.hasUint32Signal q.signals q.names = Bool.false) :
+    q.resolveCutWithScale s a layout = q.resolveCut s a layout := by
+  rw [resolveCutWithScale_uint32GuardAndStore_fallback q s a layout hinv]
+  cases s with
+  | invoke fn args =>
+    by_cases hst : fn = `T.st
+    · subst hst
+      rw [q.resolveCutWithUint32GuardAndStore_of_not_uint32SignalSt args a layout
+        (Uint32StoreCut.isUint32SignalSt_false_of_not_hasUint32Signal hnosig)]
+      exact q.resolveCutWithUint32Guard_of_not_hasUint32Guard _ a layout hu32
+    · rw [q.resolveCutWithUint32GuardAndStore_of_not_st _ a layout (fun _ heq => by cases heq; exact hst rfl)]
+      exact q.resolveCutWithUint32Guard_of_not_hasUint32Guard _ a layout hu32
+  | _ =>
+    rw [q.resolveCutWithUint32GuardAndStore_of_not_st _ a layout (fun _ heq => by cases heq)]
+    exact q.resolveCutWithUint32Guard_of_not_hasUint32Guard _ a layout hu32
+
 /-- Exact refusal preservation for frozen `Cursor.resolveCut` statements (including
-cuts excluded in this PR, such as `T.st` `uint32` stores from `#3139` — added in a separate
-follow-up commit — and non-peer local `T.copy`). -/
+unmodeled calls and cuts not yet composed into `landedScaleTable`). -/
 theorem resolveCutWithScale_frozen_error {q : Cursor} {s : Statement} {a : Agent}
     {layout : Addr → Option Frontend.SignalRegion.Reading} {e : String}
     (hinv : isLandedInvokeCut s = Bool.false)
     (hu32 : Uint32GuardCut.hasUint32Guard s = Bool.false)
+    (hst : Uint32StoreCut.hasSt s = Bool.false)
     (herr : q.resolveCut s a layout = .error e) :
     q.resolveCutWithScale s a layout = .error e := by
-  rw [resolveCutWithScale_frozen_fallback q s a layout hinv hu32, herr]
+  rw [resolveCutWithScale_frozen_fallback q s a layout hinv hu32 hst, herr]
 
 /-! ### W1 / W6 No-`SyncEdge` Preservation & `landedScaleTable_sound` -/
 
@@ -2554,7 +2651,7 @@ private theorem resolveUint32GuardCut_scoped {q : Cursor} {s : Statement} {a : A
 
 /-- `landedScaleTable` satisfies the `ScaleCutTable.Sound` contract across all
 overridden and extended cuts (`PutBlock`, `GetBlock`, `GetWarp`, `FenceSys`, `FenceGpu`,
-`PeerCopy`, `MultimemSt`, `MultimemLdReduce`, and `Uint32GuardCut`). -/
+`PeerCopy`, `MultimemSt`, `MultimemLdReduce`, `Uint32StoreCut`, and `Uint32GuardCut`). -/
 theorem landedScaleTable_sound : landedScaleTable.Sound where
   casGroup_on_override := by
     intro q s a layout hd tl k hne hok
@@ -2563,18 +2660,39 @@ theorem landedScaleTable_sound : landedScaleTable.Sound where
       exact ⟨hact, hcas⟩
     · have hinvF : isLandedInvokeCut s = Bool.false := by
         cases hc : isLandedInvokeCut s <;> simp_all
-      have hfb := resolveCutWithScale_uint32Guard_fallback q s a layout hinvF
+      have hfb := resolveCutWithScale_uint32GuardAndStore_fallback q s a layout hinvF
       change q.resolveCutWithScale s a layout = .ok (.emitGroup hd tl k) at hok
       change q.resolveCutWithScale s a layout ≠ q.resolveCut s a layout at hne
       rw [hfb] at hok hne
       cases s with
+      | invoke fn args =>
+        by_cases hst : fn = `T.st
+        · subst hst
+          by_cases hu : Uint32StoreCut.isUint32SignalSt q args = Bool.true
+          · simp only [Cursor.resolveCutWithUint32GuardAndStore, hu, ↓reduceIte] at hok
+            obtain ⟨_, _, _, _, _, _, _, _, _, _, _, heq⟩ := Cursor.resolveUint32St_emit hok
+            cases heq
+            exact ⟨rfl, Or.inl rfl⟩
+          · have huF : Uint32StoreCut.isUint32SignalSt q args = Bool.false := by
+              cases hc : Uint32StoreCut.isUint32SignalSt q args <;> simp_all
+            simp only [Cursor.resolveCutWithUint32GuardAndStore, huF, Bool.false_eq_true, ↓reduceIte,
+              Cursor.resolveCutWithUint32Guard] at hne
+            exact absurd rfl hne
+        · have heq : q.resolveCutWithUint32GuardAndStore (.invoke fn args) a layout =
+              q.resolveCut (.invoke fn args) a layout := by
+            rw [q.resolveCutWithUint32GuardAndStore_of_not_st _ a layout
+              (fun _ h => by cases h; exact hst rfl)]
+            rfl
+          exact absurd heq hne
       | branch c yes no =>
         cases hg : Uint32GuardCut.uint32CastGuard? c with
         | none =>
-          simp only [Cursor.resolveCutWithUint32Guard, hg] at hne
+          simp only [Cursor.resolveCutWithUint32GuardAndStore,
+            Cursor.resolveCutWithUint32Guard, hg] at hne
           exact absurd rfl hne
         | some g =>
-          simp only [Cursor.resolveCutWithUint32Guard, hg] at hok
+          simp only [Cursor.resolveCutWithUint32GuardAndStore,
+            Cursor.resolveCutWithUint32Guard, hg] at hok
           obtain ⟨⟨_, rfl, rfl⟩, -, -⟩ :=
             Cursor.resolveUint32GuardCut_no_syncEdge hok .global
               ⟨.global 0, ⟨""⟩, 0⟩ (a, .fence .plain) (a, .fence .plain)
@@ -2582,10 +2700,12 @@ theorem landedScaleTable_sound : landedScaleTable.Sound where
       | whileLoop c body =>
         cases hg : Uint32GuardCut.uint32CastGuard? c with
         | none =>
-          simp only [Cursor.resolveCutWithUint32Guard, hg] at hne
+          simp only [Cursor.resolveCutWithUint32GuardAndStore,
+            Cursor.resolveCutWithUint32Guard, hg] at hne
           exact absurd rfl hne
         | some g =>
-          simp only [Cursor.resolveCutWithUint32Guard, hg] at hok
+          simp only [Cursor.resolveCutWithUint32GuardAndStore,
+            Cursor.resolveCutWithUint32Guard, hg] at hok
           obtain ⟨⟨_, rfl, rfl⟩, -, -⟩ :=
             Cursor.resolveUint32GuardCut_no_syncEdge hok .global
               ⟨.global 0, ⟨""⟩, 0⟩ (a, .fence .plain) (a, .fence .plain)
@@ -2635,26 +2755,50 @@ theorem landedScaleTable_sound : landedScaleTable.Sound where
       | _ => simp [isLandedInvokeCut] at hinv
     · have hinvF : isLandedInvokeCut s = Bool.false := by
         cases hc : isLandedInvokeCut s <;> simp_all
-      have hfb := resolveCutWithScale_uint32Guard_fallback q s a layout hinvF
+      have hfb := resolveCutWithScale_uint32GuardAndStore_fallback q s a layout hinvF
       change q.resolveCutWithScale s a layout = .ok n at hok
       change q.resolveCutWithScale s a layout ≠ q.resolveCut s a layout at hne
       rw [hfb] at hok hne
       cases s with
+      | invoke fn args =>
+        by_cases hst : fn = `T.st
+        · subst hst
+          by_cases hu : Uint32StoreCut.isUint32SignalSt q args = Bool.true
+          · simp only [Cursor.resolveCutWithUint32GuardAndStore, hu, ↓reduceIte] at hok
+            obtain ⟨_, _, _, _, _, _, _, _, _, _, _, rfl⟩ := Cursor.resolveUint32St_emit hok
+            intro _ x hx
+            cases hx
+            exact hs
+          · have huF : Uint32StoreCut.isUint32SignalSt q args = Bool.false := by
+              cases hc : Uint32StoreCut.isUint32SignalSt q args <;> simp_all
+            simp only [Cursor.resolveCutWithUint32GuardAndStore, huF, Bool.false_eq_true, ↓reduceIte,
+              Cursor.resolveCutWithUint32Guard] at hne
+            exact absurd rfl hne
+        · have heq : q.resolveCutWithUint32GuardAndStore (.invoke fn args) a layout =
+              q.resolveCut (.invoke fn args) a layout := by
+            rw [q.resolveCutWithUint32GuardAndStore_of_not_st _ a layout
+              (fun _ h => by cases h; exact hst rfl)]
+            rfl
+          exact absurd heq hne
       | branch c yes no =>
         cases hg : Uint32GuardCut.uint32CastGuard? c with
         | none =>
-          simp only [Cursor.resolveCutWithUint32Guard, hg] at hne
+          simp only [Cursor.resolveCutWithUint32GuardAndStore,
+            Cursor.resolveCutWithUint32Guard, hg] at hne
           exact absurd rfl hne
         | some g =>
-          simp only [Cursor.resolveCutWithUint32Guard, hg] at hok
+          simp only [Cursor.resolveCutWithUint32GuardAndStore,
+            Cursor.resolveCutWithUint32Guard, hg] at hok
           exact resolveUint32GuardCut_scoped hs hok
       | whileLoop c body =>
         cases hg : Uint32GuardCut.uint32CastGuard? c with
         | none =>
-          simp only [Cursor.resolveCutWithUint32Guard, hg] at hne
+          simp only [Cursor.resolveCutWithUint32GuardAndStore,
+            Cursor.resolveCutWithUint32Guard, hg] at hne
           exact absurd rfl hne
         | some g =>
-          simp only [Cursor.resolveCutWithUint32Guard, hg] at hok
+          simp only [Cursor.resolveCutWithUint32GuardAndStore,
+            Cursor.resolveCutWithUint32Guard, hg] at hok
           exact resolveUint32GuardCut_scoped hs hok
       | _ =>
         exact absurd rfl hne
@@ -2662,12 +2806,15 @@ theorem landedScaleTable_sound : landedScaleTable.Sound where
 /-! ### Exact Frozen Agreement Predicate & Theorems for `landedScaleTable` -/
 
 /-- Statement contains none of the landed extension cuts (including `T.atomic_add`
-statement and assignment forms) or explicit `uint32 -> int32` cast guards. -/
+statement and assignment forms), explicit `uint32 -> int32` cast guards, or `T.st` invocations. -/
 def noScaleExtAtom (s : Statement) : Prop :=
-  isLandedInvokeCut s = Bool.false ∧ Uint32GuardCut.hasUint32Guard s = Bool.false
+  isLandedInvokeCut s = Bool.false ∧
+  Uint32GuardCut.hasUint32Guard s = Bool.false ∧
+  Uint32StoreCut.hasSt s = Bool.false
 
 /-- Statement list contains none of the landed extension cuts (including `T.atomic_add`
-statement and assignment forms) or explicit `uint32 -> int32` cast guards at any AST depth. -/
+statement and assignment forms), explicit `uint32 -> int32` cast guards, or `T.st` invocations
+at any AST depth. -/
 abbrev noScaleExtList (ss : List Statement) : Prop := allStmtsL noScaleExtAtom ss
 
 private theorem siteWithScale_eq_site_of_noScaleExt (signals : List Name) {s : Statement}
@@ -2743,9 +2890,9 @@ noncomputable abbrev threadLaunchAtWithScale (plan : Ops.FillPlan)
 
 /-- `CastRewrite`-composed unified launch instantiated with `landedScaleTable`.
 Handles `T.put_block`, `T.get_block`, `T.get_warp`, `T.fence_sys`/`T.fence_gpu`, peer-keyword
-`T.copy`, `T.multimem_st` (and fail-closed `T.multimem_ld_reduce`), `T.cast(..., "int32")` /
-`T.cast(..., "int64")`, explicit `uint32 -> int32` cast guards, and all frozen `Cursor` operations
-through a single launch entry point. -/
+`T.copy`, `T.multimem_st` (and fail-closed `T.multimem_ld_reduce`), global `uint32` signal `T.st`
+(`Uint32StoreCut`), `T.cast(..., "int32")` / `T.cast(..., "int64")`, explicit `uint32 -> int32`
+cast guards, and all frozen `Cursor` operations through a single launch entry point. -/
 noncomputable abbrev rewrittenLaunchAtWithScale (plan : Ops.FillPlan)
     (env : Dist.Launch Unit) (σ : DistState) (threads : Agent → Option ScaleArgs)
     (outer : List Name) (body : List Statement) (signals : List Name)
@@ -2779,7 +2926,7 @@ theorem cursorProgramWithScale_eq_program (ctx : Worker)
       (Cursor.program ctx layout lib).next (.ok p) σ :=
   Cursor.programWithTable_eq_program landedScaleTable
     (fun sigs _ h => siteWithScale_eq_site_of_noScaleExt sigs h)
-    (fun q s a layout h => resolveCutWithScale_frozen_fallback q s a layout h.1 h.2)
+    (fun q s a layout h => resolveCutWithScale_frozen_fallback q s a layout h.1 h.2.1 h.2.2)
     ctx layout lib hp
 
 /-- Exact frozen agreement (`Nested`) for `landedScaleTable`. -/
@@ -2793,8 +2940,8 @@ theorem nestedProgramWithScale_eq_program (ctx : Worker)
       (Nested.program ctx layout lib).next (.ok p) σ :=
   Nested.programWithTable_eq_program landedScaleTable
     (fun sigs _ h => siteWithScale_eq_site_of_noScaleExt sigs h)
-    (fun q s a layout h => resolveCutWithScale_frozen_fallback q s a layout h.1 h.2)
-    (fun _ h => h.2)
+    (fun q s a layout h => resolveCutWithScale_frozen_fallback q s a layout h.1 h.2.1 h.2.2)
+    (fun _ h => h.2.1)
     ctx layout lib hp
 
 /-- Footprint soundness of `cursorProgramWithScale`. -/

@@ -21,7 +21,11 @@ audits for `VeriTile.TileLang.Scale.UnifiedScaleLaunch`:
      `threadLaunchAtWithScale`.
   7. `T.multimem_st` (`MultimemCut`, `#3128`) + `T.fence_sys()` in one program
      (`cursorProgramWithScale`, CTA `.bf16`) and `threadLaunchAtWithScale` (thread `.bf16`).
-  8. Concrete `FootprintSound`, `programWithTable_frame`, `landedScaleTable_sound`, W1/W6
+  8. `T.atom_add` + `Uint32GuardCut` + `T.st` into a declared global `T.uint32` signal buffer
+     (`Uint32StoreCut`, `#3139`, storing `.of .nat 2147483647` into a `.nat` signal cell refused
+     by frozen `Cursor.resolveSt`) + `T.fence_sys()` in one program (`nestedProgramWithScale`)
+     and `threadLaunchAtWithScale`.
+  9. Concrete `FootprintSound`, `programWithTable_frame`, `landedScaleTable_sound`, W1/W6
      no-`SyncEdge`, and exact frozen agreement (`cursorProgramWithScale_eq_program`,
      `nestedProgramWithScale_eq_program`).
 - **Per-cut fail-closed non-fallback negative controls (exact refusal strings checked)**:
@@ -43,9 +47,13 @@ audits for `VeriTile.TileLang.Scale.UnifiedScaleLaunch`:
   8. `MultimemCut` non-fallback controls (`T.multimem_ld_reduce` -> `MultimemCut.ldReduceRefusal`,
      `.thread` on `.fp32` `T.multimem_st`, packed-16 odd destination start offset, non-fragment
      source buffer, and `.group` agent) -> exact `MultimemCut` refusal strings.
-  9. Excluded cuts (non-peer local `T.copy` and `T.st` `uint32` store from `#3139`, excluded in
-     this PR and added in a separate follow-up commit) -> refused fail-closed via frozen
-     `Cursor.resolveCut`. -/
+  9. `Uint32StoreCut` (`#3139`) non-fallback controls (`.int64` value ->
+     `"int64 T.st value lowers to a 64-bit store"`, negative `.integer (-1)` and overflow `2^32` ->
+     `"uint32 T.st value outside [0, 2^32)"`, non-integer value ->
+     `"expected an integer uint32 T.st value"`, and layout conflict ->
+     `"uint32 conflicts with a signed signal layout"`) -> exact `Uint32StoreCut` refusal strings.
+  10. Excluded cuts (non-peer local `T.copy` before `#3143` integration and unmodeled calls) ->
+      refused fail-closed via frozen `Cursor.resolveCut`. -/
 
 namespace VeriTile.Tests.TileScaleUnifiedScaleLaunch
 open Lean VeriTile.Dist VeriTile.TileLang VeriTile.TileLang.Exec VeriTile.TileLang.Scale
@@ -564,6 +572,81 @@ theorem pos_mixed_multimemSt_fenceSys_launch (env : Dist.Launch Unit) (u v : ℝ
             some [z1Stmt]) := by
   rfl'
 
+/-! ## 5d. Positive Witness: `T.atom_add` + `Uint32GuardCut` + `Uint32StoreCut` (`#3139`) + `T.fence_sys()` -/
+
+private def scatterU32Addr : Addr := ⟨.global 0, ⟨"scatter_u32_buf"⟩, 0⟩
+
+private def u32StStmt (val : Value) : Statement :=
+  .invoke `T.st
+    [.pos (.index `scatter_u32_buf [.atIndex (.ident `segment)]),
+     .pos val,
+     .keyword `scope (.string "gpu"),
+     .keyword `sem (.string "release")]
+
+private def u32GuardStoreFenceBody : List Statement :=
+  [k19AtomStmt, .branch k19Cond [u32StStmt (.integer 2147483647), fenceSysStmt] []]
+
+private def u32GuardStoreNames : List (Name × Expr.Scalar) :=
+  [(`counter_signal_buf, u32Reg counterAddr),
+   (`scatter_u32_buf, u32Reg scatterU32Addr),
+   (`val, u32Reg valAddr),
+   (`segment, .integer 0),
+   (`num_pid_n, .integer 2),
+   (`tiled_m_size, .integer 2)]
+
+private def u32GuardStoreCursor : Cursor :=
+  Cursor.start
+    ⟨.single default, u32GuardStoreNames, [`counter_signal_buf, `scatter_u32_buf, `val], none⟩
+    u32GuardStoreFenceBody [`counter_signal_buf, `scatter_u32_buf]
+
+/-- Mixed `T.atom_add` + `Uint32GuardCut` (`T.Cast(T.int32, val[0]) == 3`) + `Uint32StoreCut`
+(`T.st` into declared global `uint32` buffer `scatter_u32_buf` storing `.of .nat 2147483647`) +
+`T.fence_sys()` through `UnifiedScaleLaunch.nestedProgramWithScale`. -/
+theorem pos_mixed_uint32Guard_uint32Store_fenceSys :
+    let prog := UnifiedScaleLaunch.nestedProgramWithScale worker0 u32Layout
+    runU32FenceSequence prog (.ok u32GuardStoreCursor) 3 =
+      some (.access .update counterAddr (.atomic .gpu .release),
+        some (.access .store scatterU32Addr (.atomic .gpu .release), .store (.of .nat 2147483647)),
+        some (.fence .plain), Bool.true) ∧
+    runU32FenceSequence prog (.ok u32GuardStoreCursor) 2 =
+      some (.access .update counterAddr (.atomic .gpu .release),
+        none, none, Bool.true) := by
+  exact ⟨by rfl', by rfl'⟩
+
+private def u32StoreScaleArgs : ScaleArgs where
+  rank := 0
+  numRanks := 1
+  cta := cta0
+  grid := [1]
+  binders := [`bid]
+  threads := [1, 1, 1]
+  threadCoord := [0, 0, 0]
+  tensors := [(`counter_signal_buf, u32Reg counterAddr),
+              (`scatter_u32_buf, u32Reg scatterU32Addr),
+              (`val, u32Reg valAddr)]
+  signalRegion := u32Layout
+  support := Ops.supportConservative
+
+private def u32StoreLaunchBody : List Statement :=
+  [.assign (.variable `segment) (.integer 0),
+   .assign (.variable `num_pid_n) (.integer 2),
+   .assign (.variable `tiled_m_size) (.integer 2)] ++ u32GuardStoreFenceBody
+
+private def u32StoreThreads : Agent → Option ScaleArgs
+  | a => if a = u32StoreScaleArgs.threadAgent then some u32StoreScaleArgs else none
+
+/-- Same mixed `Uint32GuardCut` + `Uint32StoreCut` (`#3139`) + `T.fence_sys()` executed through
+`UnifiedScaleLaunch.threadLaunchAtWithScale`. -/
+theorem pos_mixed_uint32Guard_uint32Store_fenceSys_launch (env : Dist.Launch Unit) :
+    let L := UnifiedScaleLaunch.threadLaunchAtWithScale unitPlan env (.single default)
+      u32StoreThreads u32StoreLaunchBody [`counter_signal_buf, `scatter_u32_buf]
+    ((L.start u32StoreScaleArgs.threadAgent).bind fun pc0 =>
+      runU32FenceSequence (L.program u32StoreScaleArgs.threadAgent) pc0 3) =
+      some (.access .update counterAddr (.atomic .gpu .release),
+        some (.access .store scatterU32Addr (.atomic .gpu .release), .store (.of .nat 2147483647)),
+        some (.fence .plain), Bool.true) := by
+  rfl'
+
 /-! ## 6. Concrete Metatheorem Witnesses (`FootprintSound`, `frame`, `Sound`, `no_syncEdge`, Frozen Agreement) -/
 
 private theorem scoped_baseFrame : Expr.Scoped (threadWorker 0).agent (baseFrame 1).names := by
@@ -632,7 +715,7 @@ theorem meta_frozen_agreement_witness :
      ∀ σ, (UnifiedScaleLaunch.nestedProgramWithScale (threadWorker 0) int32Layout).next (.ok c) σ =
       (Nested.program (threadWorker 0) int32Layout).next (.ok c) σ) := by
   have hno : UnifiedScaleLaunch.noScaleExtList [z1Stmt, .invoke `T.sync_threads []] :=
-    ⟨⟨rfl, rfl⟩, ⟨⟨rfl, rfl⟩, trivial⟩⟩
+    ⟨⟨rfl, rfl, rfl⟩, ⟨⟨rfl, rfl, rfl⟩, trivial⟩⟩
   exact ⟨UnifiedScaleLaunch.cursorProgramWithScale_eq_program (threadWorker 0) int32Layout _ hno,
          UnifiedScaleLaunch.nestedProgramWithScale_eq_program (threadWorker 0) int32Layout _ hno⟩
 
@@ -791,26 +874,52 @@ theorem neg_multimem_nonFallback :
       .error "multimem_st needs a CTA or thread agent" := by
   exact ⟨rfl, rfl, by rfl', by rfl', by rfl', by rfl'⟩
 
-/-- Neg 9 (Excluded cuts refused fail-closed via frozen `Cursor.resolveCut`):
-non-peer local `T.copy` and `T.st` `uint32` store (`#3139` `Uint32StoreCut`, excluded in this PR
-and added in a separate follow-up commit) are NOT handled by `isLandedInvokeCut`, delegate
-directly to frozen `Cursor.resolveCut`, and are refused fail-closed. -/
+/-- Neg 9 (`Uint32StoreCut`, `#3139`): exact refusal strings preserved through
+`resolveCutWithScale` (never falling back to frozen `Cursor`):
+- `.int64` value -> `"int64 T.st value lowers to a 64-bit store"`
+- negative `.integer (-1)` -> `"uint32 T.st value outside [0, 2^32)"` (documented gap)
+- overflow `.integer (2^32)` (`4294967296`) -> `"uint32 T.st value outside [0, 2^32)"`
+- non-integer scalar -> `"expected an integer uint32 T.st value"`
+- layout conflict (`int32Layout` on `sig_u32`) -> `"uint32 conflicts with a signed signal layout"` -/
+theorem neg_uint32Store_nonFallback :
+    let u32Frame : Expr.Frame :=
+      { baseFrame 32 with
+        names := (`v_i64, .int64 1) :: (`v_over, .integer 4294967296) ::
+          (`v_bool, .boolean Bool.true) :: (baseFrame 32).names }
+    let c := Cursor.start u32Frame [] [`signal_buf, `sig_u32]
+    let mkSt (v : Value) : Statement :=
+      .invoke `T.st
+        [.pos (.index `sig_u32 [.atIndex (.integer 0)]),
+         .pos v,
+         .keyword `scope (.string "gpu"),
+         .keyword `sem (.string "release")]
+    c.resolveCutWithScale (mkSt (.ident `v_i64)) (.thread cta1 0 0) u32Layout =
+      .error "int64 T.st value lowers to a 64-bit store" ∧
+    c.resolveCutWithScale (mkSt (.neg (.integer 1))) (.thread cta1 0 0) u32Layout =
+      .error "uint32 T.st value outside [0, 2^32)" ∧
+    c.resolveCutWithScale (mkSt (.ident `v_over)) (.thread cta1 0 0) u32Layout =
+      .error "uint32 T.st value outside [0, 2^32)" ∧
+    c.resolveCutWithScale (mkSt (.ident `v_bool)) (.thread cta1 0 0) u32Layout =
+      .error "expected an integer uint32 T.st value" ∧
+    c.resolveCutWithScale (mkSt (.integer 1)) (.thread cta1 0 0) int32Layout =
+      .error "uint32 conflicts with a signed signal layout" := by
+  exact ⟨by rfl', by rfl', by rfl', by rfl', by rfl'⟩
+
+/-- Neg 10 (Excluded cuts refused fail-closed via frozen `Cursor.resolveCut`):
+non-peer local `T.copy` (composed in the next commit via `#3143` `LocalNormalCopy`) and
+unmodeled calls are NOT handled by `isLandedInvokeCut`, delegate directly to frozen
+`Cursor.resolveCut`, and are refused fail-closed. -/
 theorem neg_excluded_cuts_refused :
     let sLocalCopy : Statement :=
       .invoke `T.copy [.pos (.ident `a), .pos (.ident `b)]
-    let sUint32St : Statement :=
-      .invoke `T.st
-        [.pos (.index `sig_u32 [.atIndex (.integer 0)]),
-         .pos (.integer 1),
-         .keyword `scope (.string "gpu"),
-         .keyword `sem (.string "release")]
+    let sUnknown : Statement :=
+      .invoke `T.unmodeled_scale_op [.pos (.ident `a)]
     UnifiedScaleLaunch.isLandedInvokeCut sLocalCopy = Bool.false ∧
-    UnifiedScaleLaunch.isLandedInvokeCut sUint32St = Bool.false ∧
+    UnifiedScaleLaunch.isLandedInvokeCut sUnknown = Bool.false ∧
     Cursor.siteWithScale [`signal_buf, `sig_u32] sLocalCopy = Bool.false ∧
-    Cursor.siteWithScale [`signal_buf, `sig_u32] sUint32St = Bool.true ∧
     ((emptyCursor 32).resolveCutWithScale sLocalCopy (.thread cta1 0 0) int32Layout).isOk = Bool.false ∧
-    ((emptyCursor 32).resolveCutWithScale sUint32St (.thread cta1 0 0) u32Layout).isOk = Bool.false := by
-  exact ⟨rfl, rfl, rfl, rfl, by rfl', by rfl'⟩
+    ((emptyCursor 32).resolveCutWithScale sUnknown (.thread cta1 0 0) int32Layout).isOk = Bool.false := by
+  exact ⟨rfl, rfl, rfl, by rfl', by rfl'⟩
 
 /-! ## 8. Axiom & Trust-Assumption Audits -/
 
@@ -852,10 +961,16 @@ theorem neg_excluded_cuts_refused :
 #axiomsClean VeriTile.TileLang.Scale.UnifiedScaleLaunch.resolveCutWithScale_multimemLdReduce_error
 #axiomsClean VeriTile.TileLang.Scale.UnifiedScaleLaunch.resolveCutWithScale_multimemSt_no_syncEdge
 #axiomsClean VeriTile.TileLang.Scale.UnifiedScaleLaunch.resolveCutWithScale_multimemLdReduce_no_syncEdge
+#axiomsClean VeriTile.TileLang.Scale.UnifiedScaleLaunch.resolveCutWithScale_uint32St
+#axiomsClean VeriTile.TileLang.Scale.UnifiedScaleLaunch.resolveCutWithScale_uint32St_error
+#axiomsClean VeriTile.TileLang.Scale.UnifiedScaleLaunch.resolveCutWithScale_uint32St_emit
+#axiomsClean VeriTile.TileLang.Scale.UnifiedScaleLaunch.resolveCutWithScale_st_nonUint32_fallback
+#axiomsClean VeriTile.TileLang.Scale.UnifiedScaleLaunch.resolveCutWithScale_uint32GuardAndStore_fallback
 #axiomsClean VeriTile.TileLang.Scale.UnifiedScaleLaunch.resolveCutWithScale_uint32Guard_fallback
 #axiomsClean VeriTile.TileLang.Scale.UnifiedScaleLaunch.resolveCutWithScale_uint32Guard_branch_error
 #axiomsClean VeriTile.TileLang.Scale.UnifiedScaleLaunch.resolveCutWithScale_uint32Guard_while_error
 #axiomsClean VeriTile.TileLang.Scale.UnifiedScaleLaunch.resolveCutWithScale_frozen_fallback
+#axiomsClean VeriTile.TileLang.Scale.UnifiedScaleLaunch.resolveCutWithScale_frozen_fallback_of_not_uint32Signal
 #axiomsClean VeriTile.TileLang.Scale.UnifiedScaleLaunch.resolveCutWithScale_frozen_error
 #axiomsClean VeriTile.TileLang.Scale.UnifiedScaleLaunch.resolveCutWithScale_landed_no_syncEdge
 #axiomsClean VeriTile.TileLang.Scale.UnifiedScaleLaunch.landedScaleTable_sound
@@ -875,6 +990,8 @@ theorem neg_excluded_cuts_refused :
 #axiomsClean VeriTile.Tests.TileScaleUnifiedScaleLaunch.pos_mixed_peerCopy_fenceSys_launch
 #axiomsClean VeriTile.Tests.TileScaleUnifiedScaleLaunch.pos_mixed_multimemSt_fenceSys
 #axiomsClean VeriTile.Tests.TileScaleUnifiedScaleLaunch.pos_mixed_multimemSt_fenceSys_launch
+#axiomsClean VeriTile.Tests.TileScaleUnifiedScaleLaunch.pos_mixed_uint32Guard_uint32Store_fenceSys
+#axiomsClean VeriTile.Tests.TileScaleUnifiedScaleLaunch.pos_mixed_uint32Guard_uint32Store_fenceSys_launch
 #axiomsClean VeriTile.Tests.TileScaleUnifiedScaleLaunch.meta_footprintSound_all_layers
 #axiomsClean VeriTile.Tests.TileScaleUnifiedScaleLaunch.meta_nested_program_frame_witness
 #axiomsClean VeriTile.Tests.TileScaleUnifiedScaleLaunch.meta_frozen_agreement_witness
@@ -886,6 +1003,7 @@ theorem neg_excluded_cuts_refused :
 #axiomsClean VeriTile.Tests.TileScaleUnifiedScaleLaunch.neg_peerCopy_nonFallback
 #axiomsClean VeriTile.Tests.TileScaleUnifiedScaleLaunch.neg_atomicAdd_nonFallback
 #axiomsClean VeriTile.Tests.TileScaleUnifiedScaleLaunch.neg_multimem_nonFallback
+#axiomsClean VeriTile.Tests.TileScaleUnifiedScaleLaunch.neg_uint32Store_nonFallback
 #axiomsClean VeriTile.Tests.TileScaleUnifiedScaleLaunch.neg_excluded_cuts_refused
 
 /--
@@ -989,5 +1107,29 @@ info: Trust assumptions used by VeriTile.Tests.TileScaleUnifiedScaleLaunch.neg_e
   none
 -/
 #guard_msgs in #print_trust_assumptions VeriTile.Tests.TileScaleUnifiedScaleLaunch.neg_excluded_cuts_refused
+
+/--
+info: Trust assumptions used by VeriTile.TileLang.Scale.UnifiedScaleLaunch.resolveCutWithScale_uint32St_emit:
+  none
+-/
+#guard_msgs in #print_trust_assumptions VeriTile.TileLang.Scale.UnifiedScaleLaunch.resolveCutWithScale_uint32St_emit
+
+/--
+info: Trust assumptions used by VeriTile.Tests.TileScaleUnifiedScaleLaunch.pos_mixed_uint32Guard_uint32Store_fenceSys:
+  none
+-/
+#guard_msgs in #print_trust_assumptions VeriTile.Tests.TileScaleUnifiedScaleLaunch.pos_mixed_uint32Guard_uint32Store_fenceSys
+
+/--
+info: Trust assumptions used by VeriTile.Tests.TileScaleUnifiedScaleLaunch.pos_mixed_uint32Guard_uint32Store_fenceSys_launch:
+  none
+-/
+#guard_msgs in #print_trust_assumptions VeriTile.Tests.TileScaleUnifiedScaleLaunch.pos_mixed_uint32Guard_uint32Store_fenceSys_launch
+
+/--
+info: Trust assumptions used by VeriTile.Tests.TileScaleUnifiedScaleLaunch.neg_uint32Store_nonFallback:
+  none
+-/
+#guard_msgs in #print_trust_assumptions VeriTile.Tests.TileScaleUnifiedScaleLaunch.neg_uint32Store_nonFallback
 
 end VeriTile.Tests.TileScaleUnifiedScaleLaunch
