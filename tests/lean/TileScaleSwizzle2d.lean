@@ -3,7 +3,7 @@ import VeriTile.TileLang.Scale.Swizzle2dCut
 import VeriTile.Meta.StatementAudit
 import VeriTile.Dist.Meta.PrintTrustAssumptions
 
-/-! UNSIGNED (#2596). Unit tests, positive witnesses, multi-group witnesses, frozen-agreement
+/-! TileScale (#2596): Unit tests, positive witnesses, multi-group witnesses, frozen-agreement
 checks, `FootprintSound` / `program_frame` witnesses, fail-closed negative controls, and
 axiom/trust audits for `VeriTile.TileLang.Scale.Swizzle2dCut`:
 

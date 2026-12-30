@@ -1,7 +1,7 @@
 import VeriTile.TileLang.Scale.Uint32StoreCut
 import VeriTile.Meta.StatementAudit
 
-/-! UNSIGNED (#2596). Additive `swizzle_2d` / `T.swizzle_2d` coordinate-arithmetic cut for
+/-! TileScale (#2596): Additive `swizzle_2d` / `T.swizzle_2d` coordinate-arithmetic cut for
 TileScale local execution, nested-branch walks, and per-thread launches, leaving `DSL/Expr.lean`,
 `DSL/Macro.lean`, `Cursor.lean`, `CursorNested.lean`, `Uint32GuardCut.lean`, `Uint32StoreCut.lean`,
 and every frozen definition untouched.
@@ -67,53 +67,53 @@ namespace Swizzle2dCut
 
 /-! ## 1. Constants and exact refusal strings -/
 
-/-- UNSIGNED (#2596). Default `GROUP_SIZE_M` from K19 (`gemm_rs_producer.py:10`). -/
+/-- Default `GROUP_SIZE_M` from K19 (`gemm_rs_producer.py:10`). -/
 def defaultGroupSizeM : Nat := 8
 
-/-- UNSIGNED (#2596). Exact refusal for a callee other than `swizzle_2d` / `T.swizzle_2d`. -/
+/-- Exact refusal for a callee other than `swizzle_2d` / `T.swizzle_2d`. -/
 def badCalleeRefusal : String :=
   "expected swizzle_2d or T.swizzle_2d callee"
 
-/-- UNSIGNED (#2596). Exact refusal for a target other than a 2-variable tuple unpacking. -/
+/-- Exact refusal for a target other than a 2-variable tuple unpacking. -/
 def badLhsRefusal : String :=
   "swizzle_2d requires a 2-variable tuple unpacking target"
 
-/-- UNSIGNED (#2596). Exact refusal for duplicate unpacking targets (`a, a = swizzle_2d(...)`). -/
+/-- Exact refusal for duplicate unpacking targets (`a, a = swizzle_2d(...)`). -/
 def duplicateLhsRefusal : String :=
   "swizzle_2d refuses duplicate unpacking target"
 
-/-- UNSIGNED (#2596). Exact refusal for unsupported `swizzle_2d` argument arity or keywords. -/
+/-- Exact refusal for unsupported `swizzle_2d` argument arity or keywords. -/
 def badArgsRefusal : String :=
   "swizzle_2d requires 3 positional args (tile_id, num_pid_m, num_pid_n) " ++
     "plus optional 4th positional or GROUP_SIZE_M keyword"
 
-/-- UNSIGNED (#2596). Exact refusal for non-int32 argument values. -/
+/-- Exact refusal for non-int32 argument values. -/
 def nonIntArgRefusal : String :=
   "swizzle_2d requires signed int32 integer arguments"
 
-/-- UNSIGNED (#2596). Exact refusal for non-positive `num_pid_m`, `num_pid_n`, or `GROUP_SIZE_M`. -/
+/-- Exact refusal for non-positive `num_pid_m`, `num_pid_n`, or `GROUP_SIZE_M`. -/
 def nonPosDimsRefusal : String :=
   "swizzle_2d requires positive num_pid_m, num_pid_n, and GROUP_SIZE_M"
 
-/-- UNSIGNED (#2596). Exact refusal for `tile_id < 0` or `tile_id ≥ num_pid_m * num_pid_n`. -/
+/-- Exact refusal for `tile_id < 0` or `tile_id ≥ num_pid_m * num_pid_n`. -/
 def bidOobRefusal : String :=
   "swizzle_2d tile_id outside [0, num_pid_m * num_pid_n)"
 
-/-- UNSIGNED (#2596). Exact refusal for signed `int32` overflow in inputs or `GROUP_SIZE_M * num_pid_n`. -/
+/-- Exact refusal for signed `int32` overflow in inputs or `GROUP_SIZE_M * num_pid_n`. -/
 def int32OverflowRefusal : String :=
   "swizzle_2d signed int32 overflow"
 
-/-- UNSIGNED (#2596). Exact refusal for `swizzle_2d` nested inside a loop, kernel, or role. -/
+/-- Exact refusal for `swizzle_2d` nested inside a loop, kernel, or role. -/
 def nestedSwizzle2dRefusal : String :=
   "swizzle_2d inside a loop or role is unsupported"
 
 /-! ## 2. Syntactic recognition and argument parsing -/
 
-/-- UNSIGNED (#2596). Recognized `swizzle_2d` callee names (`swizzle_2d` and `T.swizzle_2d`). -/
+/-- Recognized `swizzle_2d` callee names (`swizzle_2d` and `T.swizzle_2d`). -/
 def isSwizzle2dCallee (c : Name) : Bool :=
   c == `swizzle_2d || c == `T.swizzle_2d
 
-/-- UNSIGNED (#2596). Whether a single statement invokes `swizzle_2d` or `T.swizzle_2d` at top
+/-- Whether a single statement invokes `swizzle_2d` or `T.swizzle_2d` at top
 level (including malformed LHS forms so they receive exact `Swizzle2dCut` refusals). -/
 def isSwizzle2dStmt : Statement → Bool
   | .assign _ (.call c _) => isSwizzle2dCallee c
@@ -122,26 +122,26 @@ def isSwizzle2dStmt : Statement → Bool
   | _ => Bool.false
 
 mutual
-/-- UNSIGNED (#2596). Whether `swizzle_2d` / `T.swizzle_2d` occurs as a statement anywhere inside `s`. -/
+/-- Whether `swizzle_2d` / `T.swizzle_2d` occurs as a statement anywhere inside `s`. -/
 def hasSwizzle2dS : Statement → Bool
   | .branch _ yes no => hasSwizzle2dL yes || hasSwizzle2dL no
   | .loop _ _ _ body | .kernel _ _ body | .role _ body | .whileLoop _ body => hasSwizzle2dL body
   | s => isSwizzle2dStmt s
 
-/-- UNSIGNED (#2596). Whether `swizzle_2d` / `T.swizzle_2d` occurs as a statement in a list. -/
+/-- Whether `swizzle_2d` / `T.swizzle_2d` occurs as a statement in a list. -/
 def hasSwizzle2dL : List Statement → Bool
   | [] => Bool.false
   | s :: ss => hasSwizzle2dS s || hasSwizzle2dL ss
 end
 
-/-- UNSIGNED (#2596). `hasSwizzle2dL` distributes over list append. -/
+/-- `hasSwizzle2dL` distributes over list append. -/
 theorem hasSwizzle2dL_append (a b : List Statement) :
     hasSwizzle2dL (a ++ b) = (hasSwizzle2dL a || hasSwizzle2dL b) := by
   induction a with
   | nil => rfl
   | cons s ss ih => simp [hasSwizzle2dL, ih, Bool.or_assoc]
 
-/-- UNSIGNED (#2596). Parsed `dstM, dstN = swizzle_2d(tileId, numPidM, numPidN, groupSizeM)`. -/
+/-- Parsed `dstM, dstN = swizzle_2d(tileId, numPidM, numPidN, groupSizeM)`. -/
 structure Swizzle2dCall where
   dstM : Name
   dstN : Name
@@ -151,7 +151,7 @@ structure Swizzle2dCall where
   groupSizeM : Value
   deriving Repr, BEq
 
-/-- UNSIGNED (#2596). Parse `swizzle_2d` call arguments: 3 positional arguments (defaulting
+/-- Parse `swizzle_2d` call arguments: 3 positional arguments (defaulting
 `GROUP_SIZE_M = 8`), plus an optional 4th positional argument or `GROUP_SIZE_M=...` keyword. -/
 def parseSwizzle2dArgs : List Argument → Except String (Value × Value × Value × Value)
   | [.pos tileId, .pos numPidM, .pos numPidN] =>
@@ -162,7 +162,7 @@ def parseSwizzle2dArgs : List Argument → Except String (Value × Value × Valu
     .ok (tileId, numPidM, numPidN, g)
   | _ => .error badArgsRefusal
 
-/-- UNSIGNED (#2596). Parse a `swizzle_2d` / `T.swizzle_2d` statement, refusing wrong callee,
+/-- Parse a `swizzle_2d` / `T.swizzle_2d` statement, refusing wrong callee,
 wrong LHS shape, duplicate LHS targets, and unsupported arguments with exact strings. -/
 def parseSwizzle2dStmt : Statement → Except String Swizzle2dCall
   | .assign dst (.call c args) =>
@@ -180,7 +180,7 @@ def parseSwizzle2dStmt : Statement → Except String Swizzle2dCall
     if !isSwizzle2dCallee c then .error badCalleeRefusal else .error badLhsRefusal
   | _ => .error badCalleeRefusal
 
-/-- UNSIGNED (#2596). No `swizzle_2d` statement is a `Cursor.site` communication cut. -/
+/-- No `swizzle_2d` statement is a `Cursor.site` communication cut. -/
 theorem cursor_site_false_of_isSwizzle2d (signals : List Name) {s : Statement}
     (h : isSwizzle2dStmt s = Bool.true) : Cursor.site signals s = Bool.false := by
   cases s with
@@ -198,7 +198,7 @@ theorem cursor_site_false_of_isSwizzle2d (signals : List Name) {s : Statement}
 
 /-! ## 3. Exact 2D group-swizzle arithmetic, bounds, bijection, and macro-body equivalence -/
 
-/-- UNSIGNED (#2596). Natural-number 2D group swizzle matching K19 `gemm_rs_producer.py:12-19`. -/
+/-- Natural-number 2D group swizzle matching K19 `gemm_rs_producer.py:12-19`. -/
 def swizzle2dNat (G numPidM numPidN tileId : Nat) : Nat × Nat :=
   let numPidInGroup := G * numPidN
   let groupId := tileId / numPidInGroup
@@ -208,7 +208,7 @@ def swizzle2dNat (G numPidM numPidN tileId : Nat) : Nat × Nat :=
   let pidN := (tileId % numPidInGroup) / groupSizeM
   (pidM, pidN)
 
-/-- UNSIGNED (#2596). Explicit inverse of `swizzle2dNat`. -/
+/-- Explicit inverse of `swizzle2dNat`. -/
 def swizzle2dNatInv (G numPidM numPidN pidM pidN : Nat) : Nat :=
   let groupId := pidM / G
   let firstPidM := groupId * G
@@ -218,7 +218,7 @@ def swizzle2dNatInv (G numPidM numPidN pidM pidN : Nat) : Nat :=
   let r := (mOff + groupSizeM - base % groupSizeM) % groupSizeM
   base + pidN * groupSizeM + r
 
-/-- UNSIGNED (#2596). Fail-closed signed-int32 `swizzle_2d` evaluator matching K19's
+/-- Fail-closed signed-int32 `swizzle_2d` evaluator matching K19's
 `gemm_rs_producer.py:12-19` lowering, refusing non-positive dimensions, out-of-range `tile_id`,
 and signed `int32` overflow (`≥ 2^31`) on any input or intermediate (`GROUP_SIZE_M * num_pid_n`). -/
 def evalSwizzle2d (tileId numPidM numPidN groupSizeM : Int) : Except String (Int × Int) :=
@@ -271,7 +271,7 @@ private theorem mod_shift_restore {m a r : Nat} (hr : r < m) :
     have h2 : a % m + (r + m - a % m) = r + m := by omega
     rw [h2, Nat.add_mod_right, Nat.mod_eq_of_lt hr]
 
-/-- UNSIGNED (#2596). Bounds for `swizzle2dNat`. -/
+/-- Bounds for `swizzle2dNat`. -/
 theorem swizzle2dNat_bounds {G numPidM numPidN tileId : Nat}
     (hG : 0 < G) (hN : 0 < numPidN) (ht : tileId < numPidM * numPidN) :
     (swizzle2dNat G numPidM numPidN tileId).1 < numPidM ∧
@@ -309,7 +309,7 @@ theorem swizzle2dNat_bounds {G numPidM numPidN tileId : Nat}
       exact Nat.mod_lt tileId hS
   exact (Nat.div_lt_iff_lt_mul hgs_pos).mpr (by rw [Nat.mul_comm]; exact hrem)
 
-/-- UNSIGNED (#2596). Bounds for `swizzle2dNatInv`. -/
+/-- Bounds for `swizzle2dNatInv`. -/
 theorem swizzle2dNatInv_bounds {G numPidM numPidN pidM pidN : Nat}
     (hG : 0 < G) (hM : pidM < numPidM) (hN : pidN < numPidN) :
     swizzle2dNatInv G numPidM numPidN pidM pidN < numPidM * numPidN := by
@@ -336,7 +336,7 @@ theorem swizzle2dNatInv_bounds {G numPidM numPidN pidM pidN : Nat}
     exact Nat.mul_le_mul_right numPidN (by omega)
   omega
 
-/-- UNSIGNED (#2596). Left inverse: `swizzle2dNatInv (swizzle2dNat tileId) = tileId`. -/
+/-- Left inverse: `swizzle2dNatInv (swizzle2dNat tileId) = tileId`. -/
 theorem swizzle2dNatInv_swizzle2dNat {G numPidM numPidN tileId : Nat}
     (hG : 0 < G) (hN : 0 < numPidN) (ht : tileId < numPidM * numPidN) :
     let p := swizzle2dNat G numPidM numPidN tileId
@@ -377,7 +377,7 @@ theorem swizzle2dNatInv_swizzle2dNat {G numPidM numPidN tileId : Nat}
   change g * S + tileId % S / gs * gs + tileId % S % gs = tileId
   omega
 
-/-- UNSIGNED (#2596). Right inverse: `swizzle2dNat (swizzle2dNatInv pidM pidN) = (pidM, pidN)`. -/
+/-- Right inverse: `swizzle2dNat (swizzle2dNatInv pidM pidN) = (pidM, pidN)`. -/
 theorem swizzle2dNat_swizzle2dNatInv {G numPidM numPidN pidM pidN : Nat}
     (hG : 0 < G) (hM : pidM < numPidM) (hN : pidN < numPidN) :
     swizzle2dNat G numPidM numPidN (swizzle2dNatInv G numPidM numPidN pidM pidN) = (pidM, pidN) := by
@@ -427,7 +427,7 @@ theorem swizzle2dNat_swizzle2dNatInv {G numPidM numPidN pidM pidN : Nat}
   rw [hmodGs, hmodS, hdivGs]
   exact Prod.ext (by omega) rfl
 
-/-- UNSIGNED (#2596). Total bijection `[0, numPidM * numPidN) ≃ [0, numPidM) × [0, numPidN)`
+/-- Total bijection `[0, numPidM * numPidN) ≃ [0, numPidM) × [0, numPidN)`
 for `swizzle2dNat` (without requiring `G ∣ numPidM`). -/
 theorem swizzle2dNat_bijective {G numPidM numPidN : Nat}
     (hG : 0 < G) (_hM : 0 < numPidM) (hN : 0 < numPidN) :
@@ -454,7 +454,7 @@ theorem swizzle2dNat_bijective {G numPidM numPidN : Nat}
     have h := swizzle2dNat_swizzle2dNatInv hG pm.isLt pn.isLt
     exact Prod.ext (Fin.ext (congrArg Prod.fst h)) (Fin.ext (congrArg Prod.snd h))
 
-/-- UNSIGNED (#2596). On valid non-overflowing natural inputs, `evalSwizzle2d` agrees identically
+/-- On valid non-overflowing natural inputs, `evalSwizzle2d` agrees identically
 with `swizzle2dNat`. -/
 theorem evalSwizzle2d_ok_eq_nat {G numPidM numPidN tileId : Nat}
     (hM : 0 < numPidM) (hN : 0 < numPidN) (hG : 0 < G)
@@ -501,7 +501,7 @@ theorem evalSwizzle2d_ok_eq_nat {G numPidM numPidN tileId : Nat}
   simp only [hmulS, ← Int.natCast_ediv, ← Int.natCast_mul, hsub, hmin,
     ← Int.natCast_emod, ← Int.natCast_add]
 
-/-- UNSIGNED (#2596). Elimination lemma for `evalSwizzle2d = .ok`: recovers exact input bounds,
+/-- Elimination lemma for `evalSwizzle2d = .ok`: recovers exact input bounds,
 non-overflow invariants, and identity with `swizzle2dNat`. -/
 theorem evalSwizzle2d_ok_elim {tileId numPidM numPidN groupSizeM pidM pidN : Int}
     (h : evalSwizzle2d tileId numPidM numPidN groupSizeM = .ok (pidM, pidN)) :
@@ -561,7 +561,7 @@ theorem evalSwizzle2d_ok_elim {tileId numPidM numPidN groupSizeM pidM pidN : Int
   exact ⟨hM, hN, hG, ht0, htlt, ht31, hM31, hN31, hG31, hS31,
     (congrArg Prod.fst hpair).symm, (congrArg Prod.snd hpair).symm⟩
 
-/-- UNSIGNED (#2596). Every accepted `evalSwizzle2d` produces coordinates strictly within
+/-- Every accepted `evalSwizzle2d` produces coordinates strictly within
 `[0, num_pid_m) × [0, num_pid_n)` and within signed `int32` bounds `[0, 2^31)`. -/
 theorem evalSwizzle2d_bounds {tileId numPidM numPidN groupSizeM pidM pidN : Int}
     (h : evalSwizzle2d tileId numPidM numPidN groupSizeM = .ok (pidM, pidN)) :
@@ -579,7 +579,7 @@ theorem evalSwizzle2d_bounds {tileId numPidM numPidN groupSizeM pidM pidN : Int}
         omega)
   exact ⟨Int.natCast_nonneg _, by omega, by omega, Int.natCast_nonneg _, by omega, by omega⟩
 
-/-- UNSIGNED (#2596). Injectivity of `evalSwizzle2d`: distinct CTAs `b1 ≠ b2` never collide on the
+/-- Injectivity of `evalSwizzle2d`: distinct CTAs `b1 ≠ b2` never collide on the
 same `(pid_m, pid_n)` tile coordinate. -/
 theorem evalSwizzle2d_injective {b1 b2 numPidM numPidN groupSizeM pidM pidN : Int}
     (h1 : evalSwizzle2d b1 numPidM numPidN groupSizeM = .ok (pidM, pidN))
@@ -610,7 +610,7 @@ theorem evalSwizzle2d_injective {b1 b2 numPidM numPidN groupSizeM pidM pidN : In
       swizzle2dNatInv_swizzle2dNat (by omega) (by omega) hlt2] at hinv
   omega
 
-/-- UNSIGNED (#2596). Surjectivity of `evalSwizzle2d` onto `[0, numPidM) × [0, numPidN)` when
+/-- Surjectivity of `evalSwizzle2d` onto `[0, numPidM) × [0, numPidN)` when
 `numPidM * numPidN ≤ 2^31` and `groupSizeM * numPidN < 2^31`. -/
 theorem evalSwizzle2d_surjective_in_range {numPidM numPidN groupSizeM pidM pidN : Nat}
     (hM : 0 < numPidM) (hN : 0 < numPidN) (hG : 0 < groupSizeM)
@@ -629,7 +629,7 @@ theorem evalSwizzle2d_surjective_in_range {numPidM numPidN groupSizeM pidM pidN 
 
 /-! ### Exact refusal theorems for `evalSwizzle2d` and `parseSwizzle2dStmt` -/
 
-/-- UNSIGNED (#2596). Non-positive `num_pid_m`, `num_pid_n`, or `GROUP_SIZE_M` fails closed with
+/-- Non-positive `num_pid_m`, `num_pid_n`, or `GROUP_SIZE_M` fails closed with
 `nonPosDimsRefusal`. -/
 theorem evalSwizzle2d_nonpos_dims_refused {tileId numPidM numPidN groupSizeM : Int}
     (h : numPidM ≤ 0 ∨ numPidN ≤ 0 ∨ groupSizeM ≤ 0) :
@@ -640,7 +640,7 @@ theorem evalSwizzle2d_nonpos_dims_refused {tileId numPidM numPidN groupSizeM : I
     simp only [Bool.and_eq_true, decide_eq_true_eq] at hc; omega
   simp [hf]
 
-/-- UNSIGNED (#2596). Negative or out-of-range `tile_id` fails closed with `bidOobRefusal`. -/
+/-- Negative or out-of-range `tile_id` fails closed with `bidOobRefusal`. -/
 theorem evalSwizzle2d_bid_oob_refused {tileId numPidM numPidN groupSizeM : Int}
     (hM : 0 < numPidM) (hN : 0 < numPidN) (hG : 0 < groupSizeM)
     (hoob : tileId < 0 ∨ numPidM * numPidN ≤ tileId) :
@@ -653,7 +653,7 @@ theorem evalSwizzle2d_bid_oob_refused {tileId numPidM numPidN groupSizeM : Int}
     simp only [Bool.and_eq_true, decide_eq_true_eq] at hc; omega
   simp [h1, h2]
 
-/-- UNSIGNED (#2596). Signed `int32` overflow on inputs or `GROUP_SIZE_M * num_pid_n` fails closed
+/-- Signed `int32` overflow on inputs or `GROUP_SIZE_M * num_pid_n` fails closed
 with `int32OverflowRefusal`. -/
 theorem evalSwizzle2d_overflow_refused {tileId numPidM numPidN groupSizeM : Int}
     (hM : 0 < numPidM) (hN : 0 < numPidN) (hG : 0 < groupSizeM)
@@ -672,20 +672,20 @@ theorem evalSwizzle2d_overflow_refused {tileId numPidM numPidN groupSizeM : Int}
     simp only [Bool.and_eq_true, decide_eq_true_eq] at hc; omega
   rw [h1, h2, h3]; rfl
 
-/-- UNSIGNED (#2596). Wrong callee fails `parseSwizzle2dStmt` with `badCalleeRefusal`. -/
+/-- Wrong callee fails `parseSwizzle2dStmt` with `badCalleeRefusal`. -/
 theorem parseSwizzle2dStmt_bad_callee_refused (dst : Place) (c : Name) (args : List Argument)
     (h : isSwizzle2dCallee c = Bool.false) :
     parseSwizzle2dStmt (.assign dst (.call c args)) = .error badCalleeRefusal := by
   simp [parseSwizzle2dStmt, h]
 
-/-- UNSIGNED (#2596). Duplicate unpacking target fails `parseSwizzle2dStmt` with
+/-- Duplicate unpacking target fails `parseSwizzle2dStmt` with
 `duplicateLhsRefusal`. -/
 theorem parseSwizzle2dStmt_dup_lhs_refused (n : Name) (c : Name) (args : List Argument)
     (hc : isSwizzle2dCallee c = Bool.true) :
     parseSwizzle2dStmt (.assign (.unpack [n, n]) (.call c args)) = .error duplicateLhsRefusal := by
   simp [parseSwizzle2dStmt, hc]
 
-/-- UNSIGNED (#2596). Non-2-variable LHS fails `parseSwizzle2dStmt` with `badLhsRefusal`. -/
+/-- Non-2-variable LHS fails `parseSwizzle2dStmt` with `badLhsRefusal`. -/
 theorem parseSwizzle2dStmt_bad_lhs_refused (c : Name) (args : List Argument)
     (hc : isSwizzle2dCallee c = Bool.true) :
     (∀ x, parseSwizzle2dStmt (.assign (.variable x) (.call c args)) = .error badLhsRefusal) ∧
@@ -711,7 +711,7 @@ theorem parseSwizzle2dStmt_bad_lhs_refused (c : Name) (args : List Argument)
 
 /-! ### Exact equivalence with K19's 6-statement `swizzle_2d` macro body -/
 
-/-- UNSIGNED (#2596). Exact 6 arithmetic statements of K19's `swizzle_2d` macro body
+/-- Exact 6 arithmetic statements of K19's `swizzle_2d` macro body
 (`bench/tilelang/k19_gemm_rs/References.lean:35-40`) with `GROUP_SIZE_M = G`. -/
 def swizzle2dMacroStmts (G : Nat) : List Statement :=
   [.assign (.variable `num_pid_in_group) (.binary .mul (.integer G) (.ident `num_pid_n)),
@@ -877,7 +877,7 @@ private theorem step_assign_fresh_var {f : Expr.Frame} {id : Name} {x : Value} {
   unfold_private VeriTile.TileLang.DSL.Expr VeriTile.TileLang.Expr.assign
   simp [hfx, hlu, bind, Except.bind, pure, Except.pure]
 
-/-- UNSIGNED (#2596). Exact equivalence between `evalSwizzle2d` and executing K19's 6-statement
+/-- Exact equivalence between `evalSwizzle2d` and executing K19's 6-statement
 `swizzle_2d` macro body (`swizzle2dMacroStmts G`) step-by-step through frozen `Expr.step`. -/
 theorem evalSwizzle2d_eq_macro_steps {tileId numPidM numPidN G : Nat} {pidM pidN : Int}
     (σ : DistState) (fl : Option Expr.Floats)
@@ -987,7 +987,7 @@ theorem evalSwizzle2d_eq_macro_steps {tileId numPidM numPidN G : Nat} {pidM pidN
 
 /-! ## 4. Local frame step, zero-write `Fx`, and `Fx.Sound` -/
 
-/-- UNSIGNED (#2596). Bind one signed `int32` variable in `f`, enforcing the exact fixed-name
+/-- Bind one signed `int32` variable in `f`, enforcing the exact fixed-name
 shadowing and scalar-dtype-stability checks of `Expr.assign`. Preserves `f.memory`. -/
 def bindIntVar (f : Expr.Frame) (id : Name) (v : Int) : Except String Expr.Frame :=
   if id ∈ f.fixed then .error s!"assignment shadows buffer or launch binder {id}"
@@ -995,7 +995,7 @@ def bindIntVar (f : Expr.Frame) (id : Name) (v : Int) : Except String Expr.Frame
     | none | some (.integer _) => .ok { f with names := (id, .integer v) :: f.names }
     | some _ => .error "scalar assignment changes its dtype"
 
-/-- UNSIGNED (#2596). `bindIntVar` agrees identically with `Expr.step` on any non-negative `int32`
+/-- `bindIntVar` agrees identically with `Expr.step` on any non-negative `int32`
 literal (`0 ≤ v < 2^31`). -/
 theorem bindIntVar_eq_exprStep (f : Expr.Frame) (id : Name) {v : Nat} (hv : v < 2^31) :
     bindIntVar f id (v : Int) = Expr.step f (.assign (.variable id) (.integer v)) := by
@@ -1061,12 +1061,12 @@ private theorem bindIntVar_congr (f : Expr.Frame) (σ : DistState) (id : Name) (
     | none => rfl
     | some old => cases old <;> rfl
 
-/-- UNSIGNED (#2596). Require an evaluated argument to be a signed `int32` `.integer` scalar. -/
+/-- Require an evaluated argument to be a signed `int32` `.integer` scalar. -/
 def requireInt32Arg : Expr.Scalar → Except String Int
   | .integer i => .ok i
   | _ => .error nonIntArgRefusal
 
-/-- UNSIGNED (#2596). Execute one `swizzle_2d` / `T.swizzle_2d` statement against `f`, returning
+/-- Execute one `swizzle_2d` / `T.swizzle_2d` statement against `f`, returning
 the updated frame with `(dstN, .integer pidN) :: (dstM, .integer pidM) :: f.names` and unchanged
 `f.memory`, or an exact refusal string on any unmodeled form. -/
 def stepSwizzle2d (f : Expr.Frame) (s : Statement) : Except String Expr.Frame := do
@@ -1079,7 +1079,7 @@ def stepSwizzle2d (f : Expr.Frame) (s : Statement) : Except String Expr.Frame :=
   let f1 ← bindIntVar f call.dstM pidM
   bindIntVar f1 call.dstN pidN
 
-/-- UNSIGNED (#2596). Read footprint of a `swizzle_2d` statement (the union of `Expr.evalReads`
+/-- Read footprint of a `swizzle_2d` statement (the union of `Expr.evalReads`
 of its 4 argument expressions; empty on scalar arguments or unparsed statements). -/
 def swizzle2dReads (f : Expr.Frame) (s : Statement) : Set Addr :=
   match parseSwizzle2dStmt s with
@@ -1088,17 +1088,17 @@ def swizzle2dReads (f : Expr.Frame) (s : Statement) : Set Addr :=
     Expr.evalReads f call.tileId ∪ Expr.evalReads f call.numPidM ∪
       Expr.evalReads f call.numPidN ∪ Expr.evalReads f call.groupSizeM
 
-/-- UNSIGNED (#2596). Zero-write `Fx` for a `swizzle_2d` / `T.swizzle_2d` statement. -/
+/-- Zero-write `Fx` for a `swizzle_2d` / `T.swizzle_2d` statement. -/
 def swizzle2dStmtFx (s : Statement) : Fx where
   run f := stepSwizzle2d f s
   reads f := swizzle2dReads f s
   writes _ := ∅
 
-/-- UNSIGNED (#2596). `swizzle2dStmtFx` has an empty write footprint on every frame. -/
+/-- `swizzle2dStmtFx` has an empty write footprint on every frame. -/
 theorem swizzle2dStmtFx_writes_empty (s : Statement) (f : Expr.Frame) :
     (swizzle2dStmtFx s).writes f = ∅ := rfl
 
-/-- UNSIGNED (#2596). On scalar arguments with empty `Expr.evalReads`, `swizzle2dStmtFx` has an
+/-- On scalar arguments with empty `Expr.evalReads`, `swizzle2dStmtFx` has an
 empty read footprint as well as an empty write footprint. -/
 theorem swizzle2dStmtFx_reads_empty_of_scalar (s : Statement) (f : Expr.Frame)
     (h : ∀ call, parseSwizzle2dStmt s = .ok call →
@@ -1113,7 +1113,7 @@ theorem swizzle2dStmtFx_reads_empty_of_scalar (s : Statement) (f : Expr.Frame)
     obtain ⟨h1, h2, h3, h4⟩ := h call hp
     simp [h1, h2, h3, h4]
 
-/-- UNSIGNED (#2596). Non-int32 evaluated argument fails `stepSwizzle2d` with `nonIntArgRefusal`. -/
+/-- Non-int32 evaluated argument fails `stepSwizzle2d` with `nonIntArgRefusal`. -/
 theorem stepSwizzle2d_non_int_arg_refused {f : Expr.Frame} {s : Statement} {call : Swizzle2dCall}
     {v : Expr.Scalar}
     (hp : parseSwizzle2dStmt s = .ok call)
@@ -1133,7 +1133,7 @@ private theorem agree_mono {S T : Set Addr} {σ₁ σ₂ : DistState} (h : S ⊆
     (ht : DistState.AgreesOn T σ₁ σ₂) : DistState.AgreesOn S σ₁ σ₂ :=
   fun p hp => ht p (h hp)
 
-/-- UNSIGNED (#2596). Footprint soundness (`Fx.Sound`) of `swizzle2dStmtFx`: preserves `Scoped`,
+/-- Footprint soundness (`Fx.Sound`) of `swizzle2dStmtFx`: preserves `Scoped`,
 touches zero memory cells (`writes = ∅`), is trivially `Within`, and is determined by
 `swizzle2dReads`. -/
 theorem swizzle2dStmtFx_sound (ctx : Worker) (s : Statement) : (swizzle2dStmtFx s).Sound ctx where
@@ -1236,7 +1236,7 @@ theorem swizzle2dStmtFx_sound (ctx : Worker) (s : Statement) : (swizzle2dStmtFx 
 /-! ## 5. Statement and statement-list `Fx` with `swizzle_2d` -/
 
 mutual
-/-- UNSIGNED (#2596). Additive local statement `Fx` extending frozen `stmtFx` with `swizzle_2d` /
+/-- Additive local statement `Fx` extending frozen `stmtFx` with `swizzle_2d` /
 `T.swizzle_2d` (including inside local `.branch` arms). Statements without `swizzle_2d` delegate
 identically to frozen `stmtFx`. `swizzle_2d` inside a loop, kernel, or role fails closed with
 `nestedSwizzle2dRefusal`. -/
@@ -1255,7 +1255,7 @@ noncomputable def stmtFxWithSwizzle2d (ctx : Worker) (s : Statement)
 termination_by sizeOf s
 decreasing_by all_goals decreasing_tactic
 
-/-- UNSIGNED (#2596). Additive local statement-list `Fx` extending frozen `stmtsFx` with
+/-- Additive local statement-list `Fx` extending frozen `stmtsFx` with
 `swizzle_2d` / `T.swizzle_2d`. -/
 noncomputable def stmtsFxWithSwizzle2d (ctx : Worker) (ss : List Statement)
     (lib : Ops.Library := Ops.libraryAt ctx.mode ctx.support ctx.rounding) : Fx :=
@@ -1266,7 +1266,7 @@ termination_by sizeOf ss
 decreasing_by all_goals decreasing_tactic
 end
 
-/-- UNSIGNED (#2596). On any statement without `swizzle_2d`, `stmtFxWithSwizzle2d` equals frozen
+/-- On any statement without `swizzle_2d`, `stmtFxWithSwizzle2d` equals frozen
 `stmtFx` identically. -/
 theorem stmtFxWithSwizzle2d_of_not_hasSwizzle2d (ctx : Worker) (s : Statement)
     (lib : Ops.Library := Ops.libraryAt ctx.mode ctx.support ctx.rounding)
@@ -1275,7 +1275,7 @@ theorem stmtFxWithSwizzle2d_of_not_hasSwizzle2d (ctx : Worker) (s : Statement)
   rw [stmtFxWithSwizzle2d.eq_def]
   simp [h]
 
-/-- UNSIGNED (#2596). On any statement list without `swizzle_2d`, `stmtsFxWithSwizzle2d` equals
+/-- On any statement list without `swizzle_2d`, `stmtsFxWithSwizzle2d` equals
 frozen `stmtsFx` identically. -/
 theorem stmtsFxWithSwizzle2d_of_not_hasSwizzle2d (ctx : Worker) (ss : List Statement)
     (lib : Ops.Library := Ops.libraryAt ctx.mode ctx.support ctx.rounding)
@@ -1291,7 +1291,7 @@ theorem stmtsFxWithSwizzle2d_of_not_hasSwizzle2d (ctx : Worker) (ss : List State
     rfl
 
 mutual
-/-- UNSIGNED (#2596). Footprint soundness (`Fx.Sound`) of `stmtFxWithSwizzle2d`. -/
+/-- Footprint soundness (`Fx.Sound`) of `stmtFxWithSwizzle2d`. -/
 theorem stmtFxWithSwizzle2d_sound_lib (ctx : Worker) {lib : Ops.Library}
     (hk : ContractsSoundAt ctx lib) (ha : AllocsScoped ctx) (s : Statement) :
     (stmtFxWithSwizzle2d ctx s lib).Sound ctx := by
@@ -1320,7 +1320,7 @@ theorem stmtFxWithSwizzle2d_sound_lib (ctx : Worker) {lib : Ops.Library}
 termination_by sizeOf s
 decreasing_by all_goals decreasing_tactic
 
-/-- UNSIGNED (#2596). Footprint soundness (`Fx.Sound`) of `stmtsFxWithSwizzle2d`. -/
+/-- Footprint soundness (`Fx.Sound`) of `stmtsFxWithSwizzle2d`. -/
 theorem stmtsFxWithSwizzle2d_sound_lib (ctx : Worker) {lib : Ops.Library}
     (hk : ContractsSoundAt ctx lib) (ha : AllocsScoped ctx) (ss : List Statement) :
     (stmtsFxWithSwizzle2d ctx ss lib).Sound ctx := by
@@ -1349,7 +1349,7 @@ private def blockedSwizzle2d (actor : Agent) : AgentProgram (Except String Curso
 section
 variable (ctx : Worker) (signals : List Name) (chk : List Statement → Expr.Frame → Except String Unit)
 
-/-- UNSIGNED (#2596). Plain non-branch walker step extending `Nested.plain` with
+/-- Plain non-branch walker step extending `Nested.plain` with
 `Swizzle2dCut.stmtFxWithSwizzle2d`. -/
 noncomputable def plainWithSwizzle2d (s : Statement) (after : List Statement) (K : Walk)
     (lib : Ops.Library := Ops.libraryAt ctx.mode ctx.support ctx.rounding) : Walk :=
@@ -1358,7 +1358,7 @@ noncomputable def plainWithSwizzle2d (s : Statement) (after : List Statement) (K
   else .seq (Swizzle2dCut.stmtFxWithSwizzle2d ctx s lib) K
 
 mutual
-/-- UNSIGNED (#2596). Statement walker composing `Swizzle2dCut` with `Uint32GuardCut` and nested
+/-- Statement walker composing `Swizzle2dCut` with `Uint32GuardCut` and nested
 communication sites. -/
 noncomputable def walkSWithSwizzle2dAndUint32Guard : Statement → List Statement → Walk →
     (lib : Ops.Library := Ops.libraryAt ctx.mode ctx.support ctx.rounding) → Walk
@@ -1391,7 +1391,7 @@ noncomputable def walkSWithSwizzle2dAndUint32Guard : Statement → List Statemen
   | s@.breakLoop, after, K, lib | s@.continueLoop, after, K, lib =>
     plainWithSwizzle2d ctx signals chk s after K lib
 
-/-- UNSIGNED (#2596). Statement-list walker composing `Swizzle2dCut` with `Uint32GuardCut`. -/
+/-- Statement-list walker composing `Swizzle2dCut` with `Uint32GuardCut`. -/
 noncomputable def walkLWithSwizzle2dAndUint32Guard : List Statement → List Statement → Walk →
     (lib : Ops.Library := Ops.libraryAt ctx.mode ctx.support ctx.rounding) → Walk
   | [], _, K, _ => K
@@ -1400,7 +1400,7 @@ noncomputable def walkLWithSwizzle2dAndUint32Guard : List Statement → List Sta
       (walkLWithSwizzle2dAndUint32Guard ss after K lib) lib
 end
 
-/-- UNSIGNED (#2596). Induction principle for `walkLWithSwizzle2dAndUint32Guard`. -/
+/-- Induction principle for `walkLWithSwizzle2dAndUint32Guard`. -/
 theorem walkLWithSwizzle2dAndUint32Guard_rec_lib (lib : Ops.Library)
     (P : Walk → List Statement → Prop)
     (leaf : ∀ s after, Cursor.site signals s = Bool.true →
@@ -1480,7 +1480,7 @@ theorem walkLWithSwizzle2dAndUint32Guard_rec_lib (lib : Ops.Library)
 
 end
 
-/-- UNSIGNED (#2596). Cursor walk composing `Swizzle2dCut` with `Uint32GuardCut` and
+/-- Cursor walk composing `Swizzle2dCut` with `Uint32GuardCut` and
 `Uint32StoreCut`. Whenever `p.code` contains no `swizzle_2d` statement, delegates identically to
 `Nested.walkWithUint32GuardAndStore`. -/
 noncomputable def walkWithSwizzle2dAndUint32GuardAndStore (ctx : Worker)
@@ -1494,7 +1494,7 @@ noncomputable def walkWithSwizzle2dAndUint32GuardAndStore (ctx : Worker)
   else
     walkWithUint32GuardAndStore ctx layout p lib
 
-/-- UNSIGNED (#2596). Nested-branch `AgentProgram` composing `Swizzle2dCut`, `Uint32GuardCut`,
+/-- Nested-branch `AgentProgram` composing `Swizzle2dCut`, `Uint32GuardCut`,
 and `Uint32StoreCut`. -/
 noncomputable def programWithSwizzle2dAndUint32GuardAndStore (ctx : Worker)
     (layout : Addr → Option Frontend.SignalRegion.Reading)
@@ -1511,7 +1511,7 @@ noncomputable def programWithSwizzle2dAndUint32GuardAndStore (ctx : Worker)
         (resume p fr.2).cutAfterWith Cursor.resolveCutWithUint32GuardAndStore ctx layout
           fr.1).toOption.getD .finish
 
-/-- UNSIGNED (#2596). Per-thread TileScale launch composing `Swizzle2dCut`, `Uint32GuardCut`, and
+/-- Per-thread TileScale launch composing `Swizzle2dCut`, `Uint32GuardCut`, and
 `Uint32StoreCut` with `Ops.threadLibraryAt`, preserving `Nested.threadLaunchAt`'s `start`. -/
 noncomputable def threadLaunchAtWithSwizzle2dAndUint32GuardAndStore (plan : Ops.FillPlan)
     (env : Dist.Launch Unit) (σ : DistState) (threads : Agent → Option ScaleArgs)
@@ -1534,7 +1534,7 @@ private theorem checkWith_memory_sw (res : CutResolver) (ctx : Worker)
     (f : Expr.Frame) (σ : DistState) :
     checkWith res ctx layout p r { f with memory := σ } = checkWith res ctx layout p r f := rfl
 
-/-- UNSIGNED (#2596). Footprint soundness (`Walk.Sound`) of
+/-- Footprint soundness (`Walk.Sound`) of
 `Nested.walkWithSwizzle2dAndUint32GuardAndStore`. -/
 theorem walkWithSwizzle2dAndUint32GuardAndStore_sound_lib {ctx : Worker} {lib : Ops.Library}
     (hk : ContractsSoundAt ctx lib) (ha : AllocsScoped ctx)
@@ -1570,7 +1570,7 @@ private theorem blocked_footprintSound (a : Agent) :
   confined _ _ h := by cases h
   reads_determine _ _ _ _ := ⟨rfl, rfl, fun _ h => by cases h⟩
 
-/-- UNSIGNED (#2596). Footprint soundness (`FootprintSound`) of
+/-- Footprint soundness (`FootprintSound`) of
 `Nested.programWithSwizzle2dAndUint32GuardAndStore`. -/
 theorem programWithSwizzle2dAndUint32GuardAndStore_sound_lib {ctx : Worker} {lib : Ops.Library}
     (hk : ContractsSoundAt ctx lib) (ha : AllocsScoped ctx)
@@ -1583,7 +1583,7 @@ theorem programWithSwizzle2dAndUint32GuardAndStore_sound_lib {ctx : Worker} {lib
     exact (walkWithSwizzle2dAndUint32GuardAndStore_sound_lib hk ha layout p).fx.segment
       (p.frame (.single default)) (hs p rfl)
 
-/-- UNSIGNED (#2596). Default-library `FootprintSound` of
+/-- Default-library `FootprintSound` of
 `Nested.programWithSwizzle2dAndUint32GuardAndStore`. -/
 theorem programWithSwizzle2dAndUint32GuardAndStore_sound {ctx : Worker} (ha : AllocsScoped ctx)
     (layout : Addr → Option Frontend.SignalRegion.Reading) (pc : Except String Cursor)
@@ -1591,7 +1591,7 @@ theorem programWithSwizzle2dAndUint32GuardAndStore_sound {ctx : Worker} (ha : Al
     ((programWithSwizzle2dAndUint32GuardAndStore ctx layout).segment pc).FootprintSound :=
   programWithSwizzle2dAndUint32GuardAndStore_sound_lib (contractsSound ctx) ha layout pc hs
 
-/-- UNSIGNED (#2596). Frame theorem for `Nested.programWithSwizzle2dAndUint32GuardAndStore`:
+/-- Frame theorem for `Nested.programWithSwizzle2dAndUint32GuardAndStore`:
 stepping a segment preserves every cell outside `segment.writes`, preserves read/write footprints,
 depends only on `segment.reads` and `SameLocal ctx.agent`, and `next` agrees across matching
 states. -/
@@ -1657,7 +1657,7 @@ theorem programWithSwizzle2dAndUint32GuardAndStore_frame {ctx : Worker} {lib : O
   rw [hg', hgr]
   rfl
 
-/-- UNSIGNED (#2596). Participating-thread program equation for
+/-- Participating-thread program equation for
 `Nested.threadLaunchAtWithSwizzle2dAndUint32GuardAndStore`. -/
 theorem threadLaunchAtWithSwizzle2dAndUint32GuardAndStore_program {plan : Ops.FillPlan}
     {env : Dist.Launch Unit} {σ : DistState} {threads : Agent → Option ScaleArgs}
@@ -1669,7 +1669,7 @@ theorem threadLaunchAtWithSwizzle2dAndUint32GuardAndStore_program {plan : Ops.Fi
         (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding plan) := by
   simp [threadLaunchAtWithSwizzle2dAndUint32GuardAndStore, h]
 
-/-- UNSIGNED (#2596). Per-actor `FootprintSound` of
+/-- Per-actor `FootprintSound` of
 `Nested.threadLaunchAtWithSwizzle2dAndUint32GuardAndStore`. -/
 theorem threadLaunchAtWithSwizzle2dAndUint32GuardAndStore_footprints {plan : Ops.FillPlan}
     {env : Dist.Launch Unit} {σ : DistState} {threads : Agent → Option ScaleArgs}
@@ -1693,7 +1693,7 @@ theorem threadLaunchAtWithSwizzle2dAndUint32GuardAndStore_footprints {plan : Ops
     · rw [if_neg heq]
       exact blocked_footprintSound actor
 
-/-- UNSIGNED (#2596). On any cursor whose local prefix `p.code` contains no `swizzle_2d` statement,
+/-- On any cursor whose local prefix `p.code` contains no `swizzle_2d` statement,
 `Nested.walkWithSwizzle2dAndUint32GuardAndStore` equals `Nested.walkWithUint32GuardAndStore`
 identically. -/
 theorem walkWithSwizzle2dAndUint32GuardAndStore_of_not_hasSwizzle2d (ctx : Worker)
@@ -1704,7 +1704,7 @@ theorem walkWithSwizzle2dAndUint32GuardAndStore_of_not_hasSwizzle2d (ctx : Worke
       walkWithUint32GuardAndStore ctx layout p lib := by
   simp [walkWithSwizzle2dAndUint32GuardAndStore, h]
 
-/-- UNSIGNED (#2596). On any cursor whose local prefix `p.code` contains no `swizzle_2d` statement,
+/-- On any cursor whose local prefix `p.code` contains no `swizzle_2d` statement,
 `Nested.programWithSwizzle2dAndUint32GuardAndStore` agrees identically with
 `Nested.programWithUint32GuardAndStore`. -/
 theorem programWithSwizzle2dAndUint32GuardAndStore_of_not_hasSwizzle2d (ctx : Worker)
@@ -1729,7 +1729,7 @@ theorem programWithSwizzle2dAndUint32GuardAndStore_of_not_hasSwizzle2d (ctx : Wo
           fr.1).toOption.getD .finish
     rw [hw]
 
-/-- UNSIGNED (#2596). On any cursor with no `swizzle_2d`, no explicit `uint32 → int32` cast guard,
+/-- On any cursor with no `swizzle_2d`, no explicit `uint32 → int32` cast guard,
 and no `T.st`, `Nested.programWithSwizzle2dAndUint32GuardAndStore` agrees identically with frozen
 `Nested.program`. -/
 theorem programWithSwizzle2dAndUint32GuardAndStore_of_not_swizzle_guard_st (ctx : Worker)

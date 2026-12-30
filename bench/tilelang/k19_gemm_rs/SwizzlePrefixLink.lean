@@ -5,7 +5,7 @@ import VeriTile.TileLang.Ops.GemmSupportConservative
 import VeriTile.Meta.StatementAudit
 import VeriTile.Dist.Meta.PrintTrustAssumptions
 
-/-! UNSIGNED (#2596). Verbatim `[0..11]` prefix execution and `[0..11] ++ [16..19]` launch link
+/-! TileScale (#2596): Verbatim `[0..11]` prefix execution and `[0..11] ++ [16..19]` launch link
 for TileScale K19 (`gemm_kernel.main`, `bench/tilelang/k19_gemm_rs/References.lean`), using the
 additive `VeriTile.TileLang.Scale.Swizzle2dCut` module so statement `[8]`
 (`pid_m_, pid_n = swizzle_2d(bid, num_pid_m, num_pid_n)`) executes verbatim with zero
@@ -72,7 +72,7 @@ open VeriTile.Triton (MemCell TileDType)
 
 /-! ## Section 1: Concrete Specialization & Verbatim AST Extraction -/
 
-/-- UNSIGNED (#2596). Hand-written concrete factory bindings for `References.program`:
+/-- Hand-written concrete factory bindings for `References.program`:
 `M = 512, N = 256, K = 256, num_local_rank = 2, block_M = 128, block_N = 128, block_K = 64,
 threads = 128` (yielding `num_pid_m = 4, num_pid_n = 2, M_per_rank = 256, grid = [8]`, 2 segments
 with `K = 4` tiles per segment). -/
@@ -86,46 +86,46 @@ def k19Bindings : Bindings :=
    (`block_K, .integer 64),
    (`threads, .integer 128)]
 
-/-- UNSIGNED (#2596). Hand-written 2-rank initial `DistState` matching `num_local_rank = 2`. -/
+/-- Hand-written 2-rank initial `DistState` matching `num_local_rank = 2`. -/
 def k19InitState : DistState :=
   { DistState.single default with numRanks := 2 }
 
-/-- UNSIGNED (#2596). Bound `References.program` under `k19Bindings`. -/
+/-- Bound `References.program` under `k19Bindings`. -/
 def k19BoundProg : Except String Program :=
   program.bind k19Bindings
 
-/-- UNSIGNED (#2596). Verbatim 20-statement kernel body extracted from `References.program.bind k19Bindings`. -/
+/-- Verbatim 20-statement kernel body extracted from `References.program.bind k19Bindings`. -/
 def k19BoundBody : List Statement :=
   match k19BoundProg with
   | .ok p => (extractMainKernelBody p).getD []
   | .error _ => []
 
-/-- UNSIGNED (#2596). Verbatim 5 kernel allocations extracted from `k19BoundProg.allocations`. -/
+/-- Verbatim 5 kernel allocations extracted from `k19BoundProg.allocations`. -/
 def k19BoundAllocs : List Allocation :=
   match k19BoundProg.bind Program.allocations with
   | .ok xs => xs
   | .error _ => []
 
-/-- UNSIGNED (#2596). Contiguous verbatim `[0..11]` prefix (`k19BoundBody.take 12`). -/
+/-- Contiguous verbatim `[0..11]` prefix (`k19BoundBody.take 12`). -/
 def k19PrefixBody : List Statement :=
   k19BoundBody.take 12
 
-/-- UNSIGNED (#2596). Contiguous verbatim `[0..11] ++ [16..19]` body (omitting `[12..15]` GEMM
+/-- Contiguous verbatim `[0..11] ++ [16..19]` body (omitting `[12..15]` GEMM
 compute and `C` tile write; zero hand-supplied `pid_m_` or `val`). -/
 def k19PrefixPlusSyncBody : List Statement :=
   k19BoundBody.take 12 ++ k19BoundBody.drop 16
 
-/-- UNSIGNED (#2596). Declared `T.uint32` (`.nat`) signal buffer names. -/
+/-- Declared `T.uint32` (`.nat`) signal buffer names. -/
 def k19Signals : List Name :=
   [`counter_signal_buf, `scatter_signal_buf]
 
-/-- UNSIGNED (#2596). Signal layout (`none`, matching declared `.nat` `T.uint32` buffers). -/
+/-- Signal layout (`none`, matching declared `.nat` `T.uint32` buffers). -/
 def k19Layout : Addr → Option Frontend.SignalRegion.Reading := fun _ => none
 
-/-- UNSIGNED (#2596). Trivial fill plan for `Ops.threadLibraryAt`. -/
+/-- Trivial fill plan for `Ops.threadLibraryAt`. -/
 def k19Plan : Ops.FillPlan := fun _ => (0, 1, 1)
 
-/-- UNSIGNED (#2596). Hand-written `ScaleArgs` for rank `r`, CTA `bid`, thread `tx` in K19
+/-- Hand-written `ScaleArgs` for rank `r`, CTA `bid`, thread `tx` in K19
 (`512 × 256 × 256`, 2 local ranks, `grid = [8]`, `threads = [128, 1, 1]`). Binds the 5 global
 kernel tensor parameters (`A`, `B`, `C`, and `.nat` `counter_signal_buf` / `scatter_signal_buf`
 at `Proofs.counterAddr r 0` / `Proofs.scatterAddr r 0`); `val` is NOT hand-bound in `tensors`
@@ -148,7 +148,7 @@ def mkK19Args (r : Rank) (bid tx : Nat) : ScaleArgs where
   signalRegion := k19Layout
   support := Ops.supportConservative
 
-/-- UNSIGNED (#2596). Verbatim AST shape theorem: `k19BoundBody` has 20 statements, `[8]` is
+/-- Verbatim AST shape theorem: `k19BoundBody` has 20 statements, `[8]` is
 verbatim `pid_m_, pid_n = swizzle_2d(bid, num_pid_m, num_pid_n)`, `[12]` is verbatim
 `T.clear(C_local)`, `[0..11]` has 12 statements, `[0..11] ++ [16..19]` has 16 statements, and
 `k19BoundAllocs` has 5 allocations. -/
@@ -168,7 +168,7 @@ private def scalarInt? : Option Expr.Scalar → Option Int
   | some (.integer i) => some i
   | _ => none
 
-/-- UNSIGNED (#2596). Execute a body from `Nested.generatedStart` through
+/-- Execute a body from `Nested.generatedStart` through
 `Nested.walkWithSwizzle2dAndUint32GuardAndStore` with `Ops.threadLibraryAt`. -/
 private noncomputable def runWalkSwizzle (a : ScaleArgs) (body : List Statement) :
     Except String (Expr.Frame × List Statement) := do
@@ -177,7 +177,7 @@ private noncomputable def runWalkSwizzle (a : ScaleArgs) (body : List Statement)
   (Nested.walkWithSwizzle2dAndUint32GuardAndStore a.worker k19Layout p lib).run
     (p.frame k19InitState)
 
-/-- UNSIGNED (#2596). Execute a body from `Nested.generatedStart` through frozen
+/-- Execute a body from `Nested.generatedStart` through frozen
 `Nested.walkWithUint32GuardAndStore` (without `Swizzle2dCut`). -/
 private noncomputable def runWalkNoSwizzle (a : ScaleArgs) (body : List Statement) :
     Except String (Expr.Frame × List Statement) := do
@@ -186,7 +186,7 @@ private noncomputable def runWalkNoSwizzle (a : ScaleArgs) (body : List Statemen
   (Nested.walkWithUint32GuardAndStore a.worker k19Layout p lib).run
     (p.frame k19InitState)
 
-/-- UNSIGNED (#2596). Check that verbatim `[0..11]` finishes (`rest = []`) and derives exact
+/-- Check that verbatim `[0..11]` finishes (`rest = []`) and derives exact
 `local_rank`, `num_pid_m = 4`, `num_pid_n = 2`, `pid_m_`, `pid_n`, `pid_m_offset`, `pid_m`,
 `tid`, and `.local` `.nat` `val` matching `Proofs.swizzle2d` and `Proofs.k19TileCoords`. -/
 private noncomputable def checkPrefixAt (r : Rank) (bid tx : Nat) : Bool :=
@@ -213,20 +213,20 @@ private noncomputable def checkPrefixAt (r : Rank) (bid tx : Nat) : Bool :=
     (scalarInt? (f.names.lookup `tid) == some (tx : Int)) &&
     valOk
 
-/-- UNSIGNED (#2596). Every CTA `bid ∈ {0..7}` on both ranks `r ∈ {0, 1}` executes all 12
+/-- Every CTA `bid ∈ {0..7}` on both ranks `r ∈ {0, 1}` executes all 12
 contiguous verbatim prefix statements `[0..11]` cleanly with zero hand-supplied `pid_m_`,
 deriving exact coordinates agreeing with `Proofs.swizzle2d` and `Proofs.k19TileCoords`. -/
 theorem k19_prefix_0_11_all_ctas_both_ranks :
     ([0, 1].all fun r => (List.range 8).all fun bid => checkPrefixAt r bid 0) = Bool.true := by
   rfl'
 
-/-- UNSIGNED (#2596). Non-zero thread witness (`r = 1, bid = 5, tx = 7`) on verbatim `[0..11]`:
+/-- Non-zero thread witness (`r = 1, bid = 5, tx = 7`) on verbatim `[0..11]`:
 verifies exact `tid = 7` and thread-private `.local (prodCta 1 5) 7` `val` allocation. -/
 theorem k19_prefix_0_11_nonzero_tid :
     checkPrefixAt 1 5 7 = Bool.true := by
   rfl'
 
-/-- UNSIGNED (#2596). Negative control on verbatim `[0..11]`: without `Swizzle2dCut`,
+/-- Negative control on verbatim `[0..11]`: without `Swizzle2dCut`,
 `Nested.walkWithUint32GuardAndStore` fails on verbatim `[0..11]` at statement `[8]` with
 `.error "unsupported scalar expression"`. -/
 theorem neg_k19_prefix_0_11_without_swizzle2d :
@@ -238,7 +238,7 @@ theorem neg_k19_prefix_0_11_without_swizzle2d :
 
 /-! ## Section 3: Exact First Blocker on Full 20-Statement `k19BoundBody` Advances `[8] → [12]` -/
 
-/-- UNSIGNED (#2596). On the full 20-statement verbatim `k19BoundBody`, adding `Swizzle2dCut`
+/-- On the full 20-statement verbatim `k19BoundBody`, adding `Swizzle2dCut`
 advances the exact first blocker from `[8]` (`"unsupported scalar expression"`) to `[12]`
 (`T.clear(C_local)`, exact `.error Ops.fillPartitionFragmentRefusal`). -/
 theorem k19_full_body_first_blocker_advances_to_12 :
@@ -252,7 +252,7 @@ theorem k19_full_body_first_blocker_advances_to_12 :
 
 /-! ## Section 4: Contiguous Verbatim `[0..11] ++ [16..19]` Launch Witnesses & `FootprintSound` -/
 
-/-- UNSIGNED (#2596). Single-step helper advancing one emitted event with result `res`. -/
+/-- Single-step helper advancing one emitted event with result `res`. -/
 private noncomputable def stepProg (prog : AgentProgram (Except String Cursor))
     (pc : Except String Cursor) (σ : DistState) (res : List (Option MemCell)) :
     Option (Event × AccessValue × Except String Cursor) :=
@@ -261,7 +261,7 @@ private noncomputable def stepProg (prog : AgentProgram (Except String Cursor))
   | .emitGroup m [] k => some (m.event, m.data, k res)
   | .emitGroup _ (_ :: _) _ => none
 
-/-- UNSIGNED (#2596). Two-step runner for the `[0..11] ++ [16..19]` slice: runs `[0..11]` +
+/-- Two-step runner for the `[0..11] ++ [16..19]` slice: runs `[0..11]` +
 `[16..19]` up to `T.atom_add`, supplies `oldVal`, runs Step 2 writeback + verbatim
 `T.Cast(T.int32, val[0]) == num_pid_n * tiled_m_size - 1` guard + conditional `T.st`, and checks
 termination. -/
@@ -289,7 +289,7 @@ private noncomputable def runPrefixPlusSync (a : ScaleArgs) (env : Dist.Launch U
           some (e1, τ1.cell valAddr, some (m.event, m.data), doneAfter)
         | .emitGroup _ (_ :: _) _ => none
 
-/-- UNSIGNED (#2596). Concrete launch witness (rank `0`, CTA `bid = 0`, thread `0`, last arriver
+/-- Concrete launch witness (rank `0`, CTA `bid = 0`, thread `0`, last arriver
 `old = 3 = 2 * 2 - 1`) driving verbatim `k19PrefixPlusSyncBody` (`[0..11] ++ [16..19]`, zero
 hand-supplied `pid_m_` or `val`, omitting `[12..15]` GEMM compute/C-write, with hand-written
 `mkK19Args` and `.nat` signal buffers):
@@ -306,7 +306,7 @@ theorem k19_prefix_plus_sync_r0_bid0_last_arriver (env : Dist.Launch Unit) :
         Bool.true) := by
   rfl'
 
-/-- UNSIGNED (#2596). Concrete launch witness (rank `0`, CTA `bid = 0`, thread `0`, non-last
+/-- Concrete launch witness (rank `0`, CTA `bid = 0`, thread `0`, non-last
 arriver `old = 2 ≠ 3`) driving verbatim `k19PrefixPlusSyncBody` (`[0..11] ++ [16..19]`): emits
 exact `(Proofs.prodAddEmit 0 1 0 .release).event`, writes back `val[0] = .of .nat 2`, and
 terminates with no `T.st`. -/
@@ -318,7 +318,7 @@ theorem k19_prefix_plus_sync_r0_bid0_non_last (env : Dist.Launch Unit) :
         Bool.true) := by
   rfl'
 
-/-- UNSIGNED (#2596). Concrete launch witness (rank `1`, CTA `bid = 5`, thread `0`, last arriver
+/-- Concrete launch witness (rank `1`, CTA `bid = 5`, thread `0`, last arriver
 `old = 3`) driving verbatim `k19PrefixPlusSyncBody` (`[0..11] ++ [16..19]`):
 - `[0..11]` derives `pid_m_ = 1, pid_n = 1, pid_m_offset = 4, pid_m = 1, tid = 0`;
 - `[16..19]` derives `segment = 0, tiled_m_size = 2`;
@@ -333,7 +333,7 @@ theorem k19_prefix_plus_sync_r1_bid5_last_arriver (env : Dist.Launch Unit) :
         Bool.true) := by
   rfl'
 
-/-- UNSIGNED (#2596). Non-zero thread witness (`r = 0, bid = 0, tx = 1`) on verbatim
+/-- Non-zero thread witness (`r = 0, bid = 0, tx = 1`) on verbatim
 `k19PrefixPlusSyncBody` (`[0..11] ++ [16..19]`): `segment_start = 1, segment_end = 1, segment = 2`,
 so `if segment <= segment_end:` takes the false branch, the segment succeeds with unchanged memory,
 and `next` is `.finish` (zero distributed events emitted). -/
@@ -349,7 +349,7 @@ theorem k19_prefix_plus_sync_r0_bid0_tid1_silent (env : Dist.Launch Unit) :
         | _ => Bool.false) = some Bool.true := by
   rfl'
 
-/-- UNSIGNED (#2596). Closed `FootprintSound` (zero open `Expr.Scoped` premise) at the start cursor
+/-- Closed `FootprintSound` (zero open `Expr.Scoped` premise) at the start cursor
 of `Nested.threadLaunchAtWithSwizzle2dAndUint32GuardAndStore` on verbatim `k19PrefixPlusSyncBody`
 (`r = 0, bid = 0, tx = 0`, hand-written `mkK19Args`). -/
 theorem k19_prefix_plus_sync_footprintSound (env : Dist.Launch Unit) :
