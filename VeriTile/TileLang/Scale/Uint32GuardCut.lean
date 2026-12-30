@@ -6,10 +6,12 @@ TileScale cursors, nested-branch walks, and per-thread launches, leaving `Cursor
 `CursorNested.lean`, `CursorLoop.lean`, `DSL/Expr.lean`, `ResolverProgram.lean`, and every frozen
 definition untouched.
 
-Closes the `T.atom_add` → explicit `int32` cast guard gap in K19 (`gemm_rs_producer.py:64`:
-`if T.Cast(T.int32, val[0]) == num_pid_n * tiled_m_size - 1:`) and D4/D5
-(`D4Gather.lean:45`, `D5Gather.lean:44`: `if T.cast(old_cnt[0], "int32") == tiles_per_group - 1:`),
-plus explicit-cast guards on global `uint32` signal words:
+Closes the `T.atom_add` → explicit `int32` cast guard gap on thread-private indexed `uint32`
+cells in K19 (`gemm_rs_producer.py:64`:
+`if T.Cast(T.int32, val[0]) == num_pid_n * tiled_m_size - 1:`), plus explicit-cast guards on
+global `uint32` signal words (the pinned D4/D5 scalar-variable shape
+`old_cnt = T.atom_add(...); if T.cast(old_cnt, "int32") == ...` binds `.integer` via frozen
+`Cursor.atomCut` and belongs to the scalar `CastRewrite` pass rather than this module):
 
 1. **Syntactic recognition (`Uint32GuardCut.uint32CastGuard?`)**: matches comparisons
    `cmp ∈ {.eq, .ne, .lt, .le, .gt, .ge}` where one side is `T.Cast(T.int32, n[cs])`,

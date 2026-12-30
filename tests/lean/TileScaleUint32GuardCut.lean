@@ -2,8 +2,9 @@ import VeriTile.TileLang.Ops.GemmSupportConservative
 import VeriTile.TileLang.Scale.Uint32GuardCut
 import VeriTile.Meta.StatementAudit
 
-/-! UNSIGNED (#2596). Tests, end-to-end K19 / D4 / D5 witnesses, negative controls, and axiom/trust
-audits for `VeriTile.TileLang.Scale.Uint32GuardCut`:
+/-! UNSIGNED (#2596). Tests, end-to-end K19 and indexed-cell `T.cast` witnesses, boundary and
+overflow controls, negative controls, and axiom/trust audits for
+`VeriTile.TileLang.Scale.Uint32GuardCut`:
 
 - **Positive witnesses**:
   1. End-to-end K19 producer sequence (`gemm_rs_producer.py:64`):
@@ -12,14 +13,18 @@ audits for `VeriTile.TileLang.Scale.Uint32GuardCut`:
      through `Nested.programWithUint32Guard` and `Nested.threadLaunchAtWithUint32Guard`, both for
      the last arriver (`old = 3`, emitting `.access .store scatter_signal_buf[0] (.atomic .gpu .release)`
      with value `1`) and a non-last arriver (`old = 2`, finishing with no `T.st`).
-  2. End-to-end D4/D5 gather sequence (`D4Gather.lean:45`, `D5Gather.lean:44`):
-     `old_cnt[0] = T.atom_add(gemm_counter[0], 1, scope="gpu", sem="acq_rel")` followed by
-     `if T.cast(old_cnt[0], "int32") == tiles_per_group - 1: T.st(gemm_done_flag[0], 1, scope="gpu", sem="release")`,
+  2. Indexed-cell `T.cast(local_cnt[0], "int32")` spelling variant (not the pinned D4/D5
+     scalar-variable shape, which binds `.integer` via `Cursor.atomCut` and belongs to
+     `CastRewrite`):
+     `local_cnt[0] = T.atom_add(acq_rel_counter[0], 1, scope="gpu", sem="acq_rel")` followed by
+     `if T.cast(local_cnt[0], "int32") == threshold - 1: T.st(done_flag[0], 1, scope="gpu", sem="release")`,
      both `yes` and `no` arms.
   3. Global `uint32` signal-word explicit-cast guard cut (`if T.cast(sig[0], "int32") >= 2: T.st(...)`,
      flipped right-hand cast `if 2 <= T.Cast(T.int32, sig[0]): ...`, and `while T.cast(sig[0], "int32") < 2: ...`),
      emitting `.access .load sig[0] .plain` and taking the exact arm on `.of .nat 2` vs `.of .nat 1`.
-  4. Agreement with frozen `Cursor.program` / `Nested.program` / `Nested.threadLaunchAt` on bodies
+  4. Positive signed `int32` upper boundary `2^31 - 1` (`2147483647`) in both local and global
+     explicit-cast guards.
+  5. Agreement with frozen `Cursor.program` / `Nested.program` / `Nested.threadLaunchAt` on bodies
      without `uint32` cast guards, and `FootprintSound` on the K19 program.
 - **Negative controls (exact error strings)**:
   1. Upper-half `uint32` value `2^31` (`2147483648`) in both local `Nested.walkWithUint32Guard`
@@ -30,7 +35,10 @@ audits for `VeriTile.TileLang.Scale.Uint32GuardCut`:
   3. Non-`.nat` cell in `val[0]` and in global `sig[0]` -> `"expected a uint32 cell value"`.
   4. Unsupported cast target `T.cast(val[0], "float16") == 3` -> unmatched, fails closed.
   5. Local guard on a global non-signal `uint32` buffer -> `"uint32 local guard requires a thread-private uint32 cell"`.
-  6. Global `uint32` signal guard with a signed layout -> `"uint32 conflicts with a signed signal layout"`. -/
+  6. Global `uint32` signal guard with a signed layout -> `"uint32 conflicts with a signed signal layout"`.
+  7. Refused `int32`-overflowing right-hand sides: overflowing scalar arithmetic (`num_pid_n * tiled_m_size - 1`
+     with `tiled_m_size = 2147483647`) -> `"signed int32 overflow"`, and out-of-range `.int64 (2^31)` RHS ->
+     `"rhs int64 value outside signed int32 range"` (both local and global). -/
 
 namespace VeriTile.Tests.TileScaleUint32GuardCut
 open Lean VeriTile.Dist VeriTile.TileLang VeriTile.TileLang.Exec VeriTile.TileLang.Scale
@@ -46,9 +54,9 @@ private def worker0 : Worker :=
 private def counterAddr : Addr := ⟨.global 0, ⟨"counter_signal_buf"⟩, 0⟩
 private def scatterAddr : Addr := ⟨.global 0, ⟨"scatter_signal_buf"⟩, 0⟩
 private def valAddr : Addr := ⟨.local cta 0, ⟨"val"⟩, 0⟩
-private def gemmCounterAddr : Addr := ⟨.global 0, ⟨"gemm_counter"⟩, 0⟩
-private def gemmDoneAddr : Addr := ⟨.global 0, ⟨"gemm_done_flag"⟩, 0⟩
-private def oldCntAddr : Addr := ⟨.local cta 0, ⟨"old_cnt"⟩, 0⟩
+private def acqRelCounterAddr : Addr := ⟨.global 0, ⟨"acq_rel_counter"⟩, 0⟩
+private def doneFlagAddr : Addr := ⟨.global 0, ⟨"done_flag"⟩, 0⟩
+private def localCntAddr : Addr := ⟨.local cta 0, ⟨"local_cnt"⟩, 0⟩
 private def sigAddr : Addr := ⟨.global 0, ⟨"sig"⟩, 0⟩
 
 private def u32Reg (addr : Addr) : Expr.Scalar :=
@@ -96,39 +104,39 @@ private def k19Frame (σ : DistState := .single default) : Expr.Frame :=
 private def k19Cursor : Cursor :=
   Cursor.start (k19Frame) k19Body [`counter_signal_buf]
 
-private def d5Names : List (Name × Expr.Scalar) :=
-  [(`gemm_counter, u32Reg gemmCounterAddr),
-   (`gemm_done_flag, i32Reg gemmDoneAddr),
-   (`old_cnt, u32Reg oldCntAddr),
-   (`group_id, .integer 0),
-   (`tiles_per_group, .integer 4)]
+private def indexedCastNames : List (Name × Expr.Scalar) :=
+  [(`acq_rel_counter, u32Reg acqRelCounterAddr),
+   (`done_flag, i32Reg doneFlagAddr),
+   (`local_cnt, u32Reg localCntAddr),
+   (`slot_id, .integer 0),
+   (`threshold, .integer 4)]
 
-private def d5AtomStmt : Statement :=
-  .assign (.index `old_cnt [.atIndex (.integer 0)])
+private def indexedCastAtomStmt : Statement :=
+  .assign (.index `local_cnt [.atIndex (.integer 0)])
     (.call `T.atom_add
-      [.pos (.index `gemm_counter [.atIndex (.ident `group_id)]),
+      [.pos (.index `acq_rel_counter [.atIndex (.ident `slot_id)]),
        .pos (.integer 1),
        .keyword `scope (.string "gpu"),
        .keyword `sem (.string "acq_rel")])
 
-private def d5StStmt : Statement :=
+private def indexedCastStStmt : Statement :=
   .invoke `T.st
-    [.pos (.index `gemm_done_flag [.atIndex (.ident `group_id)]),
+    [.pos (.index `done_flag [.atIndex (.ident `slot_id)]),
      .pos (.integer 1),
      .keyword `scope (.string "gpu"),
      .keyword `sem (.string "release")]
 
-private def d5Cond : Value :=
+private def indexedCastCond : Value :=
   .binary .eq
-    (.call `T.cast [.pos (.index `old_cnt [.atIndex (.integer 0)]), .pos (.string "int32")])
-    (.binary .sub (.ident `tiles_per_group) (.integer 1))
+    (.call `T.cast [.pos (.index `local_cnt [.atIndex (.integer 0)]), .pos (.string "int32")])
+    (.binary .sub (.ident `threshold) (.integer 1))
 
-private def d5Body : List Statement :=
-  [d5AtomStmt, .branch d5Cond [d5StStmt] []]
+private def indexedCastBody : List Statement :=
+  [indexedCastAtomStmt, .branch indexedCastCond [indexedCastStStmt] []]
 
-private def d5Cursor : Cursor :=
-  Cursor.start ⟨.single default, d5Names, [`gemm_counter, `gemm_done_flag, `old_cnt], none⟩
-    d5Body [`gemm_counter]
+private def indexedCastCursor : Cursor :=
+  Cursor.start ⟨.single default, indexedCastNames, [`acq_rel_counter, `done_flag, `local_cnt], none⟩
+    indexedCastBody [`acq_rel_counter]
 
 /-- Helper: execute one step of `Nested.programWithUint32Guard` and feed `res` to the emitted
 event's continuation. -/
@@ -221,22 +229,24 @@ theorem k19_threadLaunchAt_last_arriver (env : Dist.Launch Unit) :
         Bool.true) := by
   rfl'
 
-/-! ## 2. Positive Witness: End-to-End D4/D5 Gather Sequence -/
+/-! ## 2. Positive Witness: Indexed-Cell `T.cast(local_cnt[0], "int32")` Spelling Variant -/
 
-/-- D4/D5 last arriver (`old_cnt[0] = T.atom_add(...); if T.cast(old_cnt[0], "int32") == tiles_per_group - 1: T.st(...)`):
-`old = 3 == 4 - 1` takes the `yes` arm and emits the release store to `gemm_done_flag[0]`. -/
-theorem d5_last_arriver_emits_st :
-    runTwoStep (Nested.programWithUint32Guard worker0 u32Layout) (.ok d5Cursor) oldCntAddr 3 =
-      some (.access .update gemmCounterAddr (.atomic .gpu .acqRel),
+/-- Indexed-cell `T.cast` spelling variant (not the pinned D4/D5 scalar-variable shape):
+`local_cnt[0] = T.atom_add(...); if T.cast(local_cnt[0], "int32") == threshold - 1: T.st(...)`.
+`old = 3 == 4 - 1` takes the `yes` arm and emits the release store to `done_flag[0]`. -/
+theorem indexedCell_cast_last_arriver_emits_st :
+    runTwoStep (Nested.programWithUint32Guard worker0 u32Layout) (.ok indexedCastCursor) localCntAddr 3 =
+      some (.access .update acqRelCounterAddr (.atomic .gpu .acqRel),
         .of .nat 3,
-        some (.access .store gemmDoneAddr (.atomic .gpu .release), .store (.of .int 1)),
+        some (.access .store doneFlagAddr (.atomic .gpu .release), .store (.of .int 1)),
         Bool.true) := by
   rfl'
 
-/-- D4/D5 non-last arriver (`old = 1 != 3`): takes the `no` arm and finishes with no `T.st`. -/
-theorem d5_non_last_arriver_skips_st :
-    runTwoStep (Nested.programWithUint32Guard worker0 u32Layout) (.ok d5Cursor) oldCntAddr 1 =
-      some (.access .update gemmCounterAddr (.atomic .gpu .acqRel),
+/-- Indexed-cell `T.cast` spelling variant (`old = 1 != 3`): takes the `no` arm and finishes with
+no `T.st`. -/
+theorem indexedCell_cast_non_last_arriver_skips_st :
+    runTwoStep (Nested.programWithUint32Guard worker0 u32Layout) (.ok indexedCastCursor) localCntAddr 1 =
+      some (.access .update acqRelCounterAddr (.atomic .gpu .acqRel),
         .of .nat 1,
         none,
         Bool.true) := by
@@ -328,9 +338,9 @@ theorem k19_program_footprintSound :
   simp only [k19Cursor, Cursor.start, k19Frame, k19Names, u32Reg, i32Reg, List.mem_cons,
     List.not_mem_nil, or_false, Prod.mk.injEq, Expr.Scalar.region.injEq] at hmem
   rcases hmem with ⟨-, rfl⟩ | ⟨-, rfl⟩ | ⟨-, rfl⟩ | ⟨-, h⟩ | ⟨-, h⟩ | ⟨-, h⟩
-  · rw [ViewName.visible_iff_accessible]; simp [Accessible, worker0, Worker.agent, counterAddr, cta]
-  · rw [ViewName.visible_iff_accessible]; simp [Accessible, worker0, Worker.agent, scatterAddr, cta]
-  · rw [ViewName.visible_iff_accessible]; simp [Accessible, worker0, Worker.agent, valAddr, cta]
+  · rw [ViewName.visible_iff_accessible]; simp [Accessible, Worker.agent, counterAddr, cta]
+  · rw [ViewName.visible_iff_accessible]; simp [Accessible, Worker.agent, scatterAddr, cta]
+  · rw [ViewName.visible_iff_accessible]; simp [Accessible, Worker.agent, valAddr, cta]
   · cases h
   · cases h
   · cases h
@@ -425,12 +435,103 @@ theorem neg_local_guard_on_global_buf :
       .error "uint32 local guard requires a thread-private uint32 cell" := by
   rfl'
 
+/-- Positive boundary control: maximum signed `int32` value `2^31 - 1` (`2147483647`) succeeds in
+both local `Nested.walkWithUint32Guard` and global `resolveCutWithUint32Guard`, taking the `yes`
+arm on exact equality (`== 2147483647`). -/
+theorem pos_uint32_max_signed_boundary :
+    let maxI32 : Nat := 2147483647
+    let localCond : Value :=
+      .binary .eq
+        (.call `T.Cast [.pos (.ident `T.int32), .pos (.index `val [.atIndex (.integer 0)])])
+        (.integer 2147483647)
+    let localCur : Cursor :=
+      { Cursor.start (k19Frame) [.branch localCond [k19StStmt] []] [`counter_signal_buf] with
+        pending := some ⟨valAddr, BitVec.ofNat 32 maxI32⟩ }
+    let globalStmt : Statement :=
+      .branch
+        (.binary .eq
+          (.call `T.cast [.pos (.index `sig [.atIndex (.integer 0)]), .pos (.string "int32")])
+          (.integer 2147483647))
+        [k19StStmt] []
+    (match (Nested.walkWithUint32Guard worker0 u32Layout localCur).run (localCur.frame (.single default)) with
+     | .ok (_, rest) => rest = [k19StStmt]
+     | .error _ => False) ∧
+    (match (sigCursor []).resolveCutWithUint32Guard globalStmt thread0 u32Layout with
+     | .ok (.emitGroup _ [] k) =>
+       match k [some (.of .nat maxI32)] with
+       | .ok q' => q'.todo = [k19StStmt]
+       | .error _ => False
+     | _ => False) := by
+  refine ⟨?_, ?_⟩ <;> rfl'
+
 /-- Negative control 6: global `uint32` signal guard whose layout declares a signed reading fails
 closed with `"uint32 conflicts with a signed signal layout"`. -/
 theorem neg_global_sig_signed_layout_conflict :
     (sigCursor []).resolveCutWithUint32Guard sigBranchGe thread0 (fun _ => some .int32) =
       .error "uint32 conflicts with a signed signal layout" := by
   rfl'
+
+/-- Negative control 7a: overflowing `int32` right-hand side (`num_pid_n = 2`,
+`tiled_m_size = 2147483647` -> `num_pid_n * tiled_m_size - 1` overflows signed `int32` in
+`Expr.eval`) fails closed with `"signed int32 overflow"` in both local and global guards. -/
+theorem neg_rhs_int32_overflow :
+    let bigNames : List (Name × Expr.Scalar) :=
+      [(`counter_signal_buf, u32Reg counterAddr),
+       (`scatter_signal_buf, i32Reg scatterAddr),
+       (`val, u32Reg valAddr),
+       (`sig, u32Reg sigAddr),
+       (`segment, .integer 0),
+       (`num_pid_n, .integer 2),
+       (`tiled_m_size, .integer 2147483647)]
+    let localCur : Cursor :=
+      { Cursor.start ⟨.single default, bigNames, [`counter_signal_buf, `scatter_signal_buf, `val], none⟩
+          [.branch k19Cond [k19StStmt] []] [`counter_signal_buf] with
+        pending := some ⟨valAddr, BitVec.ofNat 32 3⟩ }
+    let globalStmt : Statement :=
+      .branch
+        (.binary .eq
+          (.call `T.cast [.pos (.index `sig [.atIndex (.integer 0)]), .pos (.string "int32")])
+          (.binary .sub (.binary .mul (.ident `num_pid_n) (.ident `tiled_m_size)) (.integer 1)))
+        [k19StStmt] []
+    let globalCur : Cursor :=
+      Cursor.start ⟨.single default, bigNames, [`sig, `scatter_signal_buf], none⟩ [] [`sig]
+    (Nested.walkWithUint32Guard worker0 u32Layout localCur).run (localCur.frame (.single default)) =
+      .error "signed int32 overflow" ∧
+    globalCur.resolveCutWithUint32Guard globalStmt thread0 u32Layout =
+      .error "signed int32 overflow" := by
+  refine ⟨?_, ?_⟩ <;> rfl'
+
+/-- Negative control 7b: out-of-range `.int64 (2^31)` right-hand side fails closed with
+`"rhs int64 value outside signed int32 range"` in both local and global guards. -/
+theorem neg_rhs_int64_out_of_range :
+    let i64Names : List (Name × Expr.Scalar) :=
+      [(`val, u32Reg valAddr),
+       (`sig, u32Reg sigAddr),
+       (`scatter_signal_buf, i32Reg scatterAddr),
+       (`segment, .integer 0),
+       (`big64, .int64 2147483648)]
+    let localStmt : Statement :=
+      .branch
+        (.binary .eq
+          (.call `T.Cast [.pos (.ident `T.int32), .pos (.index `val [.atIndex (.integer 0)])])
+          (.ident `big64))
+        [k19StStmt] []
+    let localCur : Cursor :=
+      { Cursor.start ⟨.single default, i64Names, [`val, `scatter_signal_buf], none⟩ [localStmt] [] with
+        pending := some ⟨valAddr, BitVec.ofNat 32 3⟩ }
+    let globalStmt : Statement :=
+      .branch
+        (.binary .eq
+          (.call `T.cast [.pos (.index `sig [.atIndex (.integer 0)]), .pos (.string "int32")])
+          (.ident `big64))
+        [k19StStmt] []
+    let globalCur : Cursor :=
+      Cursor.start ⟨.single default, i64Names, [`sig, `scatter_signal_buf], none⟩ [] [`sig]
+    (Nested.walkWithUint32Guard worker0 u32Layout localCur).run (localCur.frame (.single default)) =
+      .error "rhs int64 value outside signed int32 range" ∧
+    globalCur.resolveCutWithUint32Guard globalStmt thread0 u32Layout =
+      .error "rhs int64 value outside signed int32 range" := by
+  refine ⟨?_, ?_⟩ <;> rfl'
 
 /-! ## 6. Axiom & Trust-Assumption Audits -/
 
@@ -463,13 +564,14 @@ theorem neg_global_sig_signed_layout_conflict :
 #axiomsClean VeriTile.Tests.TileScaleUint32GuardCut.k19_last_arriver_emits_st
 #axiomsClean VeriTile.Tests.TileScaleUint32GuardCut.k19_non_last_arriver_skips_st
 #axiomsClean VeriTile.Tests.TileScaleUint32GuardCut.k19_threadLaunchAt_last_arriver
-#axiomsClean VeriTile.Tests.TileScaleUint32GuardCut.d5_last_arriver_emits_st
-#axiomsClean VeriTile.Tests.TileScaleUint32GuardCut.d5_non_last_arriver_skips_st
+#axiomsClean VeriTile.Tests.TileScaleUint32GuardCut.indexedCell_cast_last_arriver_emits_st
+#axiomsClean VeriTile.Tests.TileScaleUint32GuardCut.indexedCell_cast_non_last_arriver_skips_st
 #axiomsClean VeriTile.Tests.TileScaleUint32GuardCut.global_sig_guard_yes_and_no
 #axiomsClean VeriTile.Tests.TileScaleUint32GuardCut.global_sig_guard_flipped
 #axiomsClean VeriTile.Tests.TileScaleUint32GuardCut.global_sig_while_guard
 #axiomsClean VeriTile.Tests.TileScaleUint32GuardCut.plain_cursor_agrees_with_frozen_nested
 #axiomsClean VeriTile.Tests.TileScaleUint32GuardCut.k19_program_footprintSound
+#axiomsClean VeriTile.Tests.TileScaleUint32GuardCut.pos_uint32_max_signed_boundary
 #axiomsClean VeriTile.Tests.TileScaleUint32GuardCut.neg_local_uint32_upper_half
 #axiomsClean VeriTile.Tests.TileScaleUint32GuardCut.neg_global_uint32_upper_half
 #axiomsClean VeriTile.Tests.TileScaleUint32GuardCut.neg_bare_global_uint32_guard
@@ -479,6 +581,8 @@ theorem neg_global_sig_signed_layout_conflict :
 #axiomsClean VeriTile.Tests.TileScaleUint32GuardCut.neg_unsupported_cast_target
 #axiomsClean VeriTile.Tests.TileScaleUint32GuardCut.neg_local_guard_on_global_buf
 #axiomsClean VeriTile.Tests.TileScaleUint32GuardCut.neg_global_sig_signed_layout_conflict
+#axiomsClean VeriTile.Tests.TileScaleUint32GuardCut.neg_rhs_int32_overflow
+#axiomsClean VeriTile.Tests.TileScaleUint32GuardCut.neg_rhs_int64_out_of_range
 
 /--
 info: Trust assumptions used by VeriTile.TileLang.Scale.Uint32GuardCut.evalUint32CastCond_sound:
