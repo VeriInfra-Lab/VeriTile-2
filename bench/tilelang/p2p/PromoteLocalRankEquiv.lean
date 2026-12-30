@@ -11,9 +11,12 @@ which `ScaleArgs.Valid` guarantees via `rank < numRanks < Scale.int32Limit = 2^3
 kernel body without nested branches/loops), the rewritten body `promotedBody` and the verbatim
 body `verbatimBody` **agree identically on every observable S4 event** across every schedule.
 
-Concretely, this module defines a strictly local, faithful thread-local 1-element `uint64` cell
+Concretely, this module defines a bench-local thread-private 1-element `uint64` cell
 semantics (`VerbatimCursor`, `programVerbatim`, `p2pVerbatimLaunch`) inside `bench/tilelang/p2p/`
-without modifying `VeriTile/` or any existing file:
+without modifying `VeriTile/` or any existing file. The equivalence holds relative to these
+trusted bench-local `uint64` definitions: `u64Cell`, `readU64Cell`, `evalU64`,
+`VerbatimCursor.peArgU64`, `getBlockPlanVerbatim`, and the two extra `uint64`-cell cases in
+`verbatimStmtFx`:
 1. `rank = T.alloc_local([1], "uint64")` binds a 1-element thread-private `uint64` cell at
    `rankLocalAddr cta t = ⟨.local cta t, ⟨"rank"⟩, 0⟩` (`Space.local cta t`, lifetime `.thread`,
    accessible only by `.thread cta _ t`), emitting zero `Dist.Event`s and touching zero memory.
@@ -271,7 +274,7 @@ theorem u64_xor_eq_int32_xor_of_lt {a b : Nat} (ha : a < 2 ^ 31) (hb : b < 2 ^ 3
     simp [hlt2]
   exact ⟨hu64, hlt, hi32⟩
 
-/-! ## 2. Faithful verbatim thread-local `uint64` operational semantics (`p2pVerbatimLaunch`) -/
+/-! ## 2. Bench-local verbatim thread-local `uint64` operational semantics (`p2pVerbatimLaunch`) -/
 
 /-- Cursor extended with thread-local 1-element `uint64` cell bindings `(nm, addr)` allocated by
 `nm = T.alloc_local([1], "uint64")`. -/
@@ -425,8 +428,9 @@ theorem peArgU64_congr (q : VerbatimCursor) {σ₁ σ₂ : DistState} (o : Optio
         (do let val ← evalU64 q.u64Cells (q.toCursor.frame σ₁) v; return some val.toInt)
       rw [hev]
 
-/-- Local helper replicating `Accepted.scaleArg?` lookup by keyword or positional index using
-only the public API. -/
+/-- Local helper replicating private `GetBlockCut.scaleArg?` lookup by keyword or positional index
+using only the public API; `kwOrPosArg?` and `scaleArg?` agree whenever `TileSignature.binds`
+succeeds (including the keyword-only `T.get_block` arguments used here). -/
 def kwOrPosArg? (args : List Argument) (key : Name) (posIdx : Nat) : Option Value :=
   let kw := args.findSome? fun
     | .keyword k v => if k == key then some v else none
