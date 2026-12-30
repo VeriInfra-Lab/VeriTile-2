@@ -29,23 +29,43 @@ At `tile-ai/tilescale@71e7145` (`src/cuda/op/copy.cc:977-1031`, `src/op/copy.cc:
      - Per-thread (`threadLocalNormalCopyBuilder` / `threadLibraryWithLocalNormalCopy`): delegates
        to `Ops.threadCopyContract` (each thread's exact `PlanLoopPartition` share from
        `CopyPartition.lean`).
-   - **Regime B (`global`/`shared`/`local -> .local c t`, NOT `.fragment _`):**
-     At `src/op/copy.cc:40-63`, `IsLocalBuffer(op.dst)` (`dst.scope() == "local"`, not
-     `"local.fragment"`) skips `InferLayout` and runs `VectorizeLoop(fused_loop)` whole per thread.
-     `localDstCopyContract` models this whole per-thread copy into the calling thread's own
-     `.local c t` buffer with `Ops.copyCell` (register semantics via `Expr.storeCell`).
-     `.fragment _` sources are refused fail-closed (`threadLocalFragmentSrcRefusal`).
+   - **Regime B (`global`/`shared`/`local -> .local c t`, scope `local` (`T.alloc_local`,
+     non-singleton squeezed extents), NOT `.fragment _` and NOT `local.var`):**
+     At `src/op/copy.cc:40-63`, `IsLocalBuffer(op.dst)` (`src/op/utils.h:104-112`, called with
+     default `allow_var = false`) matches scope `"local"` (`T.alloc_local`) and excludes both
+     `"local.fragment"` and `"local.var"` (`T.alloc_var`). When `IsLocalBuffer(op.dst)` holds,
+     `LowerNormalCopy` skips `InferLayout` and runs `VectorizeLoop(fused_loop)` whole per thread.
+     Because `Expr.Region` stores both `T.alloc_local` and `T.alloc_var` in `.local c t` without
+     a separate scope tag, `localDstCopyAdmits` and `threadLocalNormalCopyBuilder` fail closed on
+     every one-element `.local` destination (`(Expr.squeeze dst.extents).isEmpty`, covering every
+     `T.alloc_var` / `local.var` cell) with `threadLocalSingletonDstRefusal`.
+     `localDstCopyContract` models the admitted non-singleton whole per-thread copy into the
+     calling thread's own `.local c t` buffer with `Ops.copyCell` (register semantics via
+     `Expr.storeCell`). `.fragment _` sources are refused fail-closed
+     (`threadLocalFragmentSrcRefusal`).
 
 3. **Explicit fail-closed refusals:**
    - Remote or symbolic `src_pe`/`dst_pe` -> `remotePeRefusal`.
    - Non-`kNormal` instruction or layout hints -> `nonNormalHintRefusal`.
    - `global <-> shared` (plain or with `src_pe=-1`/`dst_pe=-1`, DL-131 TMA / `cp.async`
-     selection at `copy_analysis.cc:618-704`) -> `Ops.threadCopyRefusal`.
+     selection at `copy_analysis.cc:618-704`) -> `Ops.threadCopyRefusal` on the per-thread
+     builder and `ctaLocalNormalCopyRefusal` on the CTA builder.
    - Destination in `.fragment _` (DL-133) -> `Ops.threadCopyFragmentRefusal`.
    - Source in `.fragment _` -> `threadLocalFragmentSrcRefusal`.
+   - One-element `.local` destination (`(Expr.squeeze dst.extents).isEmpty`, covering every
+     `T.alloc_var` / `local.var` cell) -> `threadLocalSingletonDstRefusal` (and
+     `localDstCopyAdmits = false`).
    - `.local -> .global` and `.local -> .shared` (`src/op/copy.cc:40-63` runs `VectorizeLoop`
      unpartitioned per thread) -> `threadLocalToSharedGlobalRefusal`.
-   - `.barrier` or `.tmem` spaces -> `localNormalUnsupportedSpaceRefusal`. -/
+   - `.barrier` or `.tmem` spaces -> `localNormalUnsupportedSpaceRefusal`.
+
+4. **Known coverage gaps (intentional, fail-closed):**
+   - Bodies mixing remote `src_pe`/`dst_pe` copies and literal `-1` copies are not jointly
+     covered by `LocalNormalCopy` alone: remote/symbolic PE copies remain communication cut sites
+     (`PeerCopyCut`) and are refused by `LocalNormalCopy` builders with `remotePeRefusal`.
+   - CTA-level `global <-> shared` is refused here (`ctaLocalNormalCopyRefusal`), making
+     `localNormalCopyBuilder` / `libraryWithLocalNormalCopy` strictly narrower than
+     `Ops.libraryAt` (A5). -/
 
 namespace VeriTile.TileLang.Scale.LocalNormalCopy
 open Lean VeriTile.Dist VeriTile.TileLang VeriTile.TileLang.Exec
@@ -70,10 +90,23 @@ def threadLocalToSharedGlobalRefusal : String :=
   "per-thread LowerNormal T.copy refuses local -> shared/global " ++
     "(src/op/copy.cc runs VectorizeLoop unpartitioned per thread)"
 
+/-- Exact refusal for a one-element `.local` destination on the per-thread `LowerNormal` path
+(covers `T.alloc_var` / `local.var`, which skips `IsLocalBuffer(dst)` at `src/op/copy.cc:40`). -/
+def threadLocalSingletonDstRefusal : String :=
+  "per-thread LowerNormal T.copy refuses one-element local destination " ++
+    "(covers T.alloc_var / local.var, which skips IsLocalBuffer)"
+
 /-- Exact refusal for a thread-private `.local` destination on the CTA-level builder. -/
 def ctaLocalNormalLocalRefusal : String :=
   "CTA LowerNormal T.copy refuses thread-private local destination " ++
     "(use threadLocalNormalCopyBuilder)"
+
+/-- Exact refusal for cross-space or non-partitionable copies (`global <-> shared`) on the
+CTA-level `LowerNormal` path (narrower than `Ops.libraryAt` / A5, since TileScale may select TMA,
+`cp.async`, or matrix copy). -/
+def ctaLocalNormalCopyRefusal : String :=
+  "CTA LowerNormal T.copy refuses cross-space or non-partitionable copy " ++
+    "(may select TMA, cp.async, or matrix copy; narrower than A5)"
 
 /-- Exact refusal for `.barrier` or `.tmem` spaces on the local `LowerNormal` path. -/
 def localNormalUnsupportedSpaceRefusal : String :=
@@ -358,10 +391,13 @@ def localDstSrcSpace (c : Cta) (t : Nat) : Space → Bool
   | _ => Bool.false
 
 /-- Decidable precondition for a per-thread whole copy into a thread-private `.local c t` buffer
-(`src/op/copy.cc:40-63`, `IsLocalBuffer(dst)` -> `VectorizeLoop(fused_loop)`):
+(scope `local` / `T.alloc_local`, non-singleton squeezed extents; `src/op/copy.cc:40-63`,
+`IsLocalBuffer(dst)` -> `VectorizeLoop(fused_loop)`):
 - `agent` is `.thread c g t` and `dst.base.space = .local c t`;
 - `src.base.space` satisfies `localDstSrcSpace c t` (never `.fragment`, `.barrier`, `.tmem`, or
   a foreign rank/CTA/thread);
+- `(Expr.squeeze dst.extents).isEmpty = false` (`local.var` / `T.alloc_var`, and any one-element
+  `.local` destination, is refused fail-closed);
 - dtypes satisfy `Ops.copyDTypes src dst`;
 - shapes satisfy the A5.2 extent/squeeze check;
 - source and destination cells are disjoint;
@@ -371,6 +407,7 @@ def localDstCopyAdmits (agent : Agent) (src dst : Expr.Region) : Bool :=
     | .thread c _ t =>
       (dst.base.space == .local c t) && localDstSrcSpace c t src.base.space
     | _ => Bool.false) &&
+  !(Expr.squeeze dst.extents).isEmpty &&
   Ops.copyDTypes src dst &&
   (src.extents == dst.extents ||
     (src.axes.length != dst.axes.length && Expr.squeeze src.extents == Expr.squeeze dst.extents)) &&
@@ -378,7 +415,9 @@ def localDstCopyAdmits (agent : Agent) (src dst : Expr.Region) : Bool :=
   decide ((Ops.copyIndices dst).map (fun j => dst.addrAt (Expr.expand dst.extents j))).Nodup
 
 /-- Per-thread whole copy contract into a thread-private `.local c t` buffer
-(`src/op/copy.cc:40-63`, `LowerNormalCopy` when `IsLocalBuffer(dst)`).
+(scope `local` / `T.alloc_local`, non-singleton squeezed extents; `src/op/copy.cc:40-63`,
+`LowerNormalCopy` when `IsLocalBuffer(dst)`). `local.var` (`T.alloc_var`) and any one-element
+`.local` destination are refused fail-closed by `localDstCopyAdmits`.
 Uses `Ops.copyCell` so `Expr.storeCell` applies register semantics on `.local c t` (keeps `⊥`,
 rounds only on floating dtype conversion). -/
 def localDstCopyContract (R : RoundingModel) (agent : Agent) (src dst : Expr.Region) :
@@ -401,7 +440,7 @@ private theorem localDstCopyAdmits_parts {agent : Agent} {src dst : Expr.Region}
     ((Ops.copyIndices dst).map (fun j => dst.addrAt (Expr.expand dst.extents j))).Nodup := by
   unfold localDstCopyAdmits at h
   simp only [Bool.and_eq_true] at h
-  obtain ⟨⟨⟨⟨hsp, hty⟩, hsh⟩, hdis⟩, hnd⟩ := h
+  obtain ⟨⟨⟨⟨⟨hsp, -⟩, hty⟩, hsh⟩, hdis⟩, hnd⟩ := h
   refine ⟨?_, by simpa using hty, by simpa using hsh, fun p hp hq => ?_, by simpa using hnd⟩
   · cases agent with
     | thread c g t =>
@@ -507,13 +546,21 @@ theorem localDstCopyAdmits_fragment_src_false {c c' : Cta} {g t : Nat}
     localDstCopyAdmits (.thread c g t) src dst = Bool.false := by
   simp [localDstCopyAdmits, localDstSrcSpace, hsrc]
 
+/-- Any one-element `.local` destination (`(Expr.squeeze dst.extents).isEmpty = true`, covering
+every `T.alloc_var` / `local.var` cell) is refused fail-closed by `localDstCopyAdmits`. -/
+theorem localDstCopyAdmits_singleton_false (agent : Agent) {src dst : Expr.Region}
+    (hsq : (Expr.squeeze dst.extents).isEmpty = Bool.true) :
+    localDstCopyAdmits agent src dst = Bool.false := by
+  simp [localDstCopyAdmits, hsq]
+
 /-! ## Builders and additive libraries -/
 
-/-- CTA-level `LowerNormal` `T.copy` builder.
+/-- CTA-level `LowerNormal` `T.copy` builder (narrower than `Ops.libraryAt` / A5).
 Admits `global -> global` and `shared -> shared` (Regime A) with absent or literal `-1`
 `src_pe`/`dst_pe`, delegating to `Ops.copyBuilder` (`Ops.copyContract`). Refuses remote/symbolic
-PEs, non-`kNormal` hints, `global <-> shared`, `.fragment`, `.local`, `.barrier`, and `.tmem`
-fail-closed with exact refusal strings. -/
+PEs, non-`kNormal` hints, `global <-> shared` (`ctaLocalNormalCopyRefusal`, narrower than A5
+because TileScale may select TMA, `cp.async`, or matrix copy), `.fragment`, `.local`, `.barrier`,
+and `.tmem` fail-closed with exact refusal strings. -/
 def localNormalCopyBuilder (mode : Mode) (R : RoundingModel) : Ops.Builder :=
     fun agent names c => do
   validateLocalNormalCopyCall c
@@ -531,7 +578,7 @@ def localNormalCopyBuilder (mode : Mode) (R : RoundingModel) : Ops.Builder :=
   else if src.base.space matches .local _ _ then
     .error threadLocalToSharedGlobalRefusal
   else if Ops.partitionSpace dst.base.space then
-    .error Ops.threadCopyRefusal
+    .error ctaLocalNormalCopyRefusal
   else
     .error localNormalUnsupportedSpaceRefusal
 
@@ -539,10 +586,13 @@ def localNormalCopyBuilder (mode : Mode) (R : RoundingModel) : Ops.Builder :=
 - Regime A (`global -> global` and `shared -> shared`): `Ops.threadCopyContract` (each thread's
   `PlanLoopPartition` share from `CopyPartition.lean`), after running `Ops.copyBuilder`'s operand
   and TileScale scalar-dtype checks.
-- Regime B (`global`/`shared`/`local -> .local c t`): `localDstCopyContract` (whole per-thread
-  copy into the calling thread's private local buffer, `src/op/copy.cc:40-63`).
+- Regime B (`global`/`shared`/`local -> .local c t`, scope `local` (`T.alloc_local`,
+  non-singleton squeezed extents); `local.var` (`T.alloc_var`, and any one-element `.local`
+  destination) refused fail-closed with `threadLocalSingletonDstRefusal`): `localDstCopyContract`
+  (whole per-thread copy into the calling thread's private local buffer, `src/op/copy.cc:40-63`).
 - Refuses remote/symbolic `src_pe`/`dst_pe`, non-`kNormal` hints, `global <-> shared`,
-  `.fragment` dst/src, `.local -> .shared`/`.global`, `.barrier`, and `.tmem` fail-closed. -/
+  `.fragment` dst/src, one-element `.local` dst, `.local -> .shared`/`.global`, `.barrier`, and
+  `.tmem` fail-closed. -/
 def threadLocalNormalCopyBuilder (plan : Ops.FillPlan) (mode : Mode) (R : RoundingModel) :
     Ops.Builder := fun agent names c => do
   validateLocalNormalCopyCall c
@@ -559,9 +609,8 @@ def threadLocalNormalCopyBuilder (plan : Ops.FillPlan) (mode : Mode) (R : Roundi
   else if dst.base.space matches .local _ _ then
     if src.base.space matches .barrier _ | .tmem _ then
       .error localNormalUnsupportedSpaceRefusal
-    else if mode == .tileScale && src.axes.isEmpty && dst.axes.isEmpty &&
-        (src.dtype != dst.dtype || src.int64 != dst.int64) then
-      .error "T.copy: TileScale scalar copy requires the same dtype"
+    else if (Expr.squeeze dst.extents).isEmpty then
+      .error threadLocalSingletonDstRefusal
     else
       .ok (localDstCopyContract R agent src dst)
   else if Ops.partitionSpace dst.base.space then
@@ -829,7 +878,8 @@ theorem threadLocalNormalCopyBuilder_shared_global_refused (plan : Ops.FillPlan)
   simp [threadLocalNormalCopyBuilder, hv, bind, Except.bind, stripLocalPeOperands_src,
     stripLocalPeOperands_dst, hsrc, hdst, hs, hd, Ops.copyPartitionSpaces, Ops.partitionSpace]
 
-/-- Universal refusal of `global -> shared` on the CTA-level `LowerNormal` path (DL-131). -/
+/-- Universal refusal of `global -> shared` on the CTA-level `LowerNormal` path (narrower than
+`Ops.libraryAt` / A5, DL-131). -/
 theorem localNormalCopyBuilder_global_shared_refused (mode : Mode) (R : RoundingModel)
     (agent : Agent) (names : List (Name × Expr.Scalar)) {c : TileOpCall}
     (hv : validateLocalNormalCopyCall c = .ok ())
@@ -837,7 +887,20 @@ theorem localNormalCopyBuilder_global_shared_refused (mode : Mode) (R : Rounding
     (hsrc : Ops.copySide mode names (c.operand? `src) (c.operand? `dst) = .ok src)
     (hdst : Ops.copySide mode names (c.operand? `dst) (c.operand? `src) = .ok dst)
     (hs : src.base.space = .global r) (hd : dst.base.space = .shared cta) :
-    localNormalCopyBuilder mode R agent names c = .error Ops.threadCopyRefusal := by
+    localNormalCopyBuilder mode R agent names c = .error ctaLocalNormalCopyRefusal := by
+  simp [localNormalCopyBuilder, hv, bind, Except.bind, stripLocalPeOperands_src,
+    stripLocalPeOperands_dst, hsrc, hdst, hs, hd, Ops.copyPartitionSpaces, Ops.partitionSpace]
+
+/-- Universal refusal of `shared -> global` on the CTA-level `LowerNormal` path (narrower than
+`Ops.libraryAt` / A5, DL-131). -/
+theorem localNormalCopyBuilder_shared_global_refused (mode : Mode) (R : RoundingModel)
+    (agent : Agent) (names : List (Name × Expr.Scalar)) {c : TileOpCall}
+    (hv : validateLocalNormalCopyCall c = .ok ())
+    {src dst : Expr.Region} {cta : Cta} {r : Rank}
+    (hsrc : Ops.copySide mode names (c.operand? `src) (c.operand? `dst) = .ok src)
+    (hdst : Ops.copySide mode names (c.operand? `dst) (c.operand? `src) = .ok dst)
+    (hs : src.base.space = .shared cta) (hd : dst.base.space = .global r) :
+    localNormalCopyBuilder mode R agent names c = .error ctaLocalNormalCopyRefusal := by
   simp [localNormalCopyBuilder, hv, bind, Except.bind, stripLocalPeOperands_src,
     stripLocalPeOperands_dst, hsrc, hdst, hs, hd, Ops.copyPartitionSpaces, Ops.partitionSpace]
 
@@ -900,6 +963,27 @@ theorem threadLocalNormalCopyBuilder_local_to_shared_refused (plan : Ops.FillPla
       .error threadLocalToSharedGlobalRefusal := by
   simp [threadLocalNormalCopyBuilder, hv, bind, Except.bind, stripLocalPeOperands_src,
     stripLocalPeOperands_dst, hsrc, hdst, hs, hd, Ops.copyPartitionSpaces, Ops.partitionSpace]
+
+/-- Universal refusal of any one-element `.local` destination (`(Expr.squeeze dst.extents).isEmpty`,
+covering every `T.alloc_var` / `local.var` cell, which skips `IsLocalBuffer(dst)` at
+`src/op/copy.cc:40`) on the per-thread `LowerNormal` path, for any non-fragment, non-barrier,
+non-tmem source. -/
+theorem threadLocalNormalCopyBuilder_local_singleton_refused (plan : Ops.FillPlan) (mode : Mode)
+    (R : RoundingModel) (agent : Agent) (names : List (Name × Expr.Scalar)) {c : TileOpCall}
+    (hv : validateLocalNormalCopyCall c = .ok ())
+    {src dst : Expr.Region} {cta : Cta} {t : Nat}
+    (hsrc : Ops.copySide mode names (c.operand? `src) (c.operand? `dst) = .ok src)
+    (hdst : Ops.copySide mode names (c.operand? `dst) (c.operand? `src) = .ok dst)
+    (hs : (src.base.space matches .fragment _ | .barrier _ | .tmem _) = Bool.false)
+    (hd : dst.base.space = .local cta t)
+    (hsq : (Expr.squeeze dst.extents).isEmpty = Bool.true) :
+    threadLocalNormalCopyBuilder plan mode R agent names c =
+      .error threadLocalSingletonDstRefusal := by
+  have hpart : Ops.copyPartitionSpaces src.base.space (.local cta t) = Bool.false := by
+    cases src.base.space <;> rfl
+  cases hss : src.base.space <;>
+    simp_all [threadLocalNormalCopyBuilder, bind, Except.bind, stripLocalPeOperands_src,
+      stripLocalPeOperands_dst]
 
 /-! ## Statement / Cursor / Nested / Launch integration -/
 

@@ -12,9 +12,10 @@ and frame witnesses, and axiom/trust audits for `VeriTile.TileLang.Scale.LocalNo
      (`Ops.threadCopy_all`).
   2. `global -> global` with `dst_pe=-1` on `.cta` via `libraryWithLocalNormalCopy`.
   3. `shared -> shared` with `dst_pe=-1` on `.thread` (2 threads), with disjoint writes proved.
-  4. `global -> local` and `shared -> local` (`dst` in `.local cta 0`) with `dst_pe=-1` and plain
-     `T.copy` on `.thread`, executing `localDstCopyContract` with exact cell readback and frame
-     preservation, plus foreign-thread precondition refusal.
+  4. `global -> local` and `shared -> local` (scope `local` / `T.alloc_local`, non-singleton
+     squeezed extents; `dst` in `.local cta 0`) with `dst_pe=-1` and plain `T.copy` on `.thread`,
+     executing `localDstCopyContract` with exact cell readback and frame preservation, plus
+     foreign-thread precondition refusal.
   5. Multi-step `cursorProgram`, `Nested.program`, and `threadLaunchWithLocalNormalCopy` execution
      witnesses (`T.copy(..., dst_pe=-1)` followed by `T.copy(..., src_pe=-1, dst_pe=-1)` and
      `T.sync_threads()`) with `FootprintSound`, `program_frame`, and exact post-state cell values.
@@ -22,14 +23,18 @@ and frame witnesses, and axiom/trust audits for `VeriTile.TileLang.Scale.LocalNo
   1. Remote/symbolic PEs (`dst_pe=peer_rank`, `src_pe=1`, `dst_pe=0`, both remote) ->
      `remotePeRefusal`, and `siteWithLocalNormalCopy = true` (disjoint from `LocalNormalCopy`).
   2. `global -> shared` with `dst_pe=-1` (`T.copy(src[0:8], sh_dst[0:8], dst_pe=-1)`) ->
-     `Ops.threadCopyRefusal` (both thread and CTA builders, plus `cursorProgram` segment refusal).
-  3. `shared -> global` with `dst_pe=-1` -> `Ops.threadCopyRefusal`.
+     `Ops.threadCopyRefusal` on thread builder and `ctaLocalNormalCopyRefusal` on CTA builder,
+     plus `cursorProgram` segment refusal.
+  3. `shared -> global` with `dst_pe=-1` -> `Ops.threadCopyRefusal` on thread builder and
+     `ctaLocalNormalCopyRefusal` on CTA builder.
   4. `-> .fragment` -> `Ops.threadCopyFragmentRefusal`; `.fragment -> .local` ->
      `threadLocalFragmentSrcRefusal`.
   5. `.local -> .global` and `.local -> .shared` -> `threadLocalToSharedGlobalRefusal`.
   6. Non-`kNormal` hints (`prefer_instruction="tma"`, `prefer_instruction="cp_async"`,
      `loop_layout=...`, `annotations=...`, `dst_block=...`, `coalesced_width=4`) ->
-     `nonNormalHintRefusal` (with `prefer_instruction="sync"` positive control). -/
+     `nonNormalHintRefusal` (with `prefer_instruction="sync"` positive control).
+  7. `local.var` (`T.alloc_var`, and any one-element `.local` destination, shapes `[1]` and `[]`)
+     -> `threadLocalSingletonDstRefusal` AND `localDstCopyAdmits ... = false`. -/
 
 namespace VeriTile.Tests.TileScaleLocalNormalCopy
 open Lean VeriTile.Dist VeriTile.TileLang VeriTile.TileLang.Exec VeriTile.TileLang.Scale
@@ -89,6 +94,18 @@ private def fragSrcReg : Expr.Region :=
 private def fragDstReg : Expr.Region :=
   ⟨⟨.fragment cta0, ⟨"frag_dst"⟩, 0⟩, Expr.denseAxes [4], .int, Bool.false⟩
 
+private def gSrc1 : Expr.Region :=
+  ⟨⟨.global 0, ⟨"src1"⟩, 0⟩, Expr.denseAxes [1], .int, Bool.false⟩
+
+private def gSrc0 : Expr.Region :=
+  ⟨⟨.global 0, ⟨"src0"⟩, 0⟩, Expr.denseAxes [], .int, Bool.false⟩
+
+private def locVar1 : Expr.Region :=
+  ⟨⟨.local cta0 0, ⟨"var0"⟩, 0⟩, Expr.denseAxes [1], .int, Bool.false⟩
+
+private def locVar0 : Expr.Region :=
+  ⟨⟨.local cta0 0, ⟨"var0_scalar"⟩, 0⟩, Expr.denseAxes [], .int, Bool.false⟩
+
 private def otherAddr : Addr := ⟨.global 0, ⟨"untouched"⟩, 0⟩
 
 private def baseNames : List (Name × Expr.Scalar) :=
@@ -101,6 +118,10 @@ private def baseNames : List (Name × Expr.Scalar) :=
    (`loc_dst, .region locDstReg),
    (`frag_src, .region fragSrcReg),
    (`frag_dst, .region fragDstReg),
+   (`src1, .region gSrc1),
+   (`src0, .region gSrc0),
+   (`var0, .region locVar1),
+   (`var0_scalar, .region locVar0),
    (`peer_rank, .integer 1),
    (SyncCut.threadsName, .integer 2),
    (SyncCut.phaseName, .integer 0)]
@@ -447,8 +468,8 @@ theorem neg_remote_pe_refused (f : Expr.Frame) (hf : f.names = baseNames) :
   exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- N2: `global -> shared` with `dst_pe=-1` (`T.copy(src[0:8], sh_dst[0:8], dst_pe=-1)`, the
-exact `#3131` probe) is refused fail-closed with `Ops.threadCopyRefusal` on both per-thread and
-CTA builders, and fails in `cursorProgram`. -/
+exact `#3131` probe) is refused fail-closed with `Ops.threadCopyRefusal` on the per-thread
+builder and `ctaLocalNormalCopyRefusal` on the CTA builder, and fails in `cursorProgram`. -/
 theorem neg_global_to_shared_neg1_refused (f : Expr.Frame) (hf : f.names = baseNames)
     (σ : DistState) :
     contractFor worker0.toContext f
@@ -456,7 +477,7 @@ theorem neg_global_to_shared_neg1_refused (f : Expr.Frame) (hf : f.names = baseN
         thread0 threadLib = .error Ops.threadCopyRefusal ∧
     contractFor workerCta.toContext f
         (copyStmt (slice08 `src) (slice08 `sh_dst) [.keyword `dst_pe negOne])
-        ctaAgent ctaLib = .error Ops.threadCopyRefusal ∧
+        ctaAgent ctaLib = .error ctaLocalNormalCopyRefusal ∧
     ((cursorProgram worker0 emptyLayout threadLib).segment
       (.ok (Cursor.start (mkFrame σ) [copyStmt (slice08 `src) (slice08 `sh_dst) [.keyword `dst_pe negOne]] []))).run σ =
       none := by
@@ -482,14 +503,15 @@ theorem neg_global_to_shared_neg1_refused (f : Expr.Frame) (hf : f.names = baseN
     LocalWord.writeback, stmtsFx, hstmt, invokeFx, bind, Except.bind,
     show worker0.agent = thread0 from rfl, hcf, Except.toOption, Option.map]
 
-/-- N3: `shared -> global` with `dst_pe=-1` is refused fail-closed with `Ops.threadCopyRefusal`. -/
+/-- N3: `shared -> global` with `dst_pe=-1` is refused fail-closed with `Ops.threadCopyRefusal`
+on the per-thread builder and `ctaLocalNormalCopyRefusal` on the CTA builder. -/
 theorem neg_shared_to_global_neg1_refused (f : Expr.Frame) (hf : f.names = baseNames) :
     contractFor worker0.toContext f
         (copyStmt (slice08 `sh_src) (slice08 `dst) [.keyword `dst_pe negOne])
         thread0 threadLib = .error Ops.threadCopyRefusal ∧
     contractFor workerCta.toContext f
         (copyStmt (slice08 `sh_src) (slice08 `dst) [.keyword `dst_pe negOne])
-        ctaAgent ctaLib = .error Ops.threadCopyRefusal := by
+        ctaAgent ctaLib = .error ctaLocalNormalCopyRefusal := by
   simp only [contractFor, hf]
   exact ⟨rfl, rfl⟩
 
@@ -543,9 +565,29 @@ theorem neg_non_normal_hints_refused :
       .error nonNormalHintRefusal :=
   ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
 
+/-- N7: `T.alloc_var` / `local.var` probe (one-element `.local cta0 0` destination, both shape
+`[1]` and scalar shape `[]`, plain `T.copy(src1, var0)` and with `dst_pe=-1`) is refused
+fail-closed with `threadLocalSingletonDstRefusal`, and `localDstCopyAdmits` evaluates directly
+to `false`. -/
+theorem neg_local_alloc_var_refused :
+    threadLocalNormalCopyBuilder (fun _ => (0, 2, 1)) .tileScale .triv thread0 baseNames
+        ⟨`T.copy, [(`src, some (.ident `src1)), (`dst, some (.ident `var0))]⟩ =
+      .error threadLocalSingletonDstRefusal ∧
+    threadLocalNormalCopyBuilder (fun _ => (0, 2, 1)) .tileScale .triv thread0 baseNames
+        ⟨`T.copy, [(`src, some (.ident `src1)), (`dst, some (.ident `var0)),
+          (`dst_pe, some negOne)]⟩ =
+      .error threadLocalSingletonDstRefusal ∧
+    threadLocalNormalCopyBuilder (fun _ => (0, 2, 1)) .tileScale .triv thread0 baseNames
+        ⟨`T.copy, [(`src, some (.ident `src0)), (`dst, some (.ident `var0_scalar))]⟩ =
+      .error threadLocalSingletonDstRefusal ∧
+    localDstCopyAdmits thread0 gSrc1 locVar1 = Bool.false ∧
+    localDstCopyAdmits thread0 gSrc0 locVar0 = Bool.false :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
+
 /-! ## Axiom and trust audits -/
 
 #axiomsClean VeriTile.TileLang.Scale.LocalNormalCopy.localDstCopyContract_sound
+#axiomsClean VeriTile.TileLang.Scale.LocalNormalCopy.localDstCopyAdmits_singleton_false
 #axiomsClean VeriTile.TileLang.Scale.LocalNormalCopy.localNormalCopyBuilder_sound
 #axiomsClean VeriTile.TileLang.Scale.LocalNormalCopy.threadLocalNormalCopyBuilder_sound
 #axiomsClean VeriTile.TileLang.Scale.LocalNormalCopy.libraryWithLocalNormalCopy_sound
@@ -557,12 +599,15 @@ theorem neg_non_normal_hints_refused :
 #axiomsClean VeriTile.TileLang.Scale.LocalNormalCopy.threadLocalNormalCopyBuilder_eq_threadCopyBuilder_partition
 #axiomsClean VeriTile.TileLang.Scale.LocalNormalCopy.threadLocalNormalCopyBuilder_remote_pe_refused
 #axiomsClean VeriTile.TileLang.Scale.LocalNormalCopy.threadLocalNormalCopyBuilder_hint_refused
+#axiomsClean VeriTile.TileLang.Scale.LocalNormalCopy.localNormalCopyBuilder_global_shared_refused
+#axiomsClean VeriTile.TileLang.Scale.LocalNormalCopy.localNormalCopyBuilder_shared_global_refused
 #axiomsClean VeriTile.TileLang.Scale.LocalNormalCopy.threadLocalNormalCopyBuilder_global_shared_refused
 #axiomsClean VeriTile.TileLang.Scale.LocalNormalCopy.threadLocalNormalCopyBuilder_shared_global_refused
 #axiomsClean VeriTile.TileLang.Scale.LocalNormalCopy.threadLocalNormalCopyBuilder_fragment_dst_refused
 #axiomsClean VeriTile.TileLang.Scale.LocalNormalCopy.threadLocalNormalCopyBuilder_fragment_src_refused
 #axiomsClean VeriTile.TileLang.Scale.LocalNormalCopy.threadLocalNormalCopyBuilder_local_to_global_refused
 #axiomsClean VeriTile.TileLang.Scale.LocalNormalCopy.threadLocalNormalCopyBuilder_local_to_shared_refused
+#axiomsClean VeriTile.TileLang.Scale.LocalNormalCopy.threadLocalNormalCopyBuilder_local_singleton_refused
 #axiomsClean VeriTile.TileLang.Scale.LocalNormalCopy.cursor_site_normalizeLocalNormalCopyStmt
 #axiomsClean VeriTile.TileLang.Scale.LocalNormalCopy.cursorProgram_sound
 #axiomsClean VeriTile.TileLang.Scale.LocalNormalCopy.cursorProgram_frame
@@ -585,6 +630,7 @@ theorem neg_non_normal_hints_refused :
 #axiomsClean VeriTile.Tests.TileScaleLocalNormalCopy.neg_fragment_dst_and_src_refused
 #axiomsClean VeriTile.Tests.TileScaleLocalNormalCopy.neg_local_to_global_and_shared_refused
 #axiomsClean VeriTile.Tests.TileScaleLocalNormalCopy.neg_non_normal_hints_refused
+#axiomsClean VeriTile.Tests.TileScaleLocalNormalCopy.neg_local_alloc_var_refused
 
 /--
 info: Trust assumptions used by VeriTile.TileLang.Scale.LocalNormalCopy.threadLibraryWithLocalNormalCopy_sound:
@@ -602,6 +648,11 @@ info: Trust assumptions used by VeriTile.TileLang.Scale.LocalNormalCopy.threadLo
 -/
 #guard_msgs in #print_trust_assumptions VeriTile.TileLang.Scale.LocalNormalCopy.threadLocalNormalCopyBuilder_remote_pe_refused
 /--
+info: Trust assumptions used by VeriTile.TileLang.Scale.LocalNormalCopy.threadLocalNormalCopyBuilder_local_singleton_refused:
+  none
+-/
+#guard_msgs in #print_trust_assumptions VeriTile.TileLang.Scale.LocalNormalCopy.threadLocalNormalCopyBuilder_local_singleton_refused
+/--
 info: Trust assumptions used by VeriTile.TileLang.Scale.LocalNormalCopy.cursorProgram_sound:
   none
 -/
@@ -616,5 +667,10 @@ info: Trust assumptions used by VeriTile.Tests.TileScaleLocalNormalCopy.pos_curs
   none
 -/
 #guard_msgs in #print_trust_assumptions VeriTile.Tests.TileScaleLocalNormalCopy.pos_cursorProgram_multistep_witness
+/--
+info: Trust assumptions used by VeriTile.Tests.TileScaleLocalNormalCopy.neg_local_alloc_var_refused:
+  none
+-/
+#guard_msgs in #print_trust_assumptions VeriTile.Tests.TileScaleLocalNormalCopy.neg_local_alloc_var_refused
 
 end VeriTile.Tests.TileScaleLocalNormalCopy
