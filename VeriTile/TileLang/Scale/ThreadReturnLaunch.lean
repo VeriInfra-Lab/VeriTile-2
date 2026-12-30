@@ -2,21 +2,29 @@ import VeriTile.TileLang.Scale.ThreadReturn
 import VeriTile.TileLang.Scale.LaunchRewrite
 import VeriTile.TileLang.Scale.CursorMetaWorker
 
-/-! UNSIGNED (#2596, DL-154). Composition of `F11` `T.thread_return()` elimination
-(`ThreadReturn.elim`) into `Nested.rewrittenLaunchAt` (`LaunchRewrite.lean`) and
+/-! UNSIGNED (#2596, DL-154). Launch-boundary composition of `F11` `T.thread_return()` elimination
+(`ThreadReturn.elim`) with `Nested.rewrittenLaunchAt` (`LaunchRewrite.lean`) and
 `Unroll.threadLaunchLib` / `Unroll.threadLaunch` (`CursorLoop.lean`).
+
+`Nested.rewrittenLaunchAt` and `Unroll.threadLaunchLib` already run `ThreadReturn.elim` when a
+thread starts (`Nested.threadLaunchAt` via `ThreadReturn.uniformCheck` and
+`WarpShuffle.generatedStart`); here `rewrittenLaunchAtWithReturn` moves `elim` ahead of
+`Nested.launchBody`'s hoists, `unrollThreadLaunchLibWithReturn` lifts `elim` to the launch
+boundary, and `unrollThreadLaunchWithReturn` adds return handling to `Unroll.threadLaunch`
+(whose underlying `Nested.threadLaunch` start does not run `elim`).
 
 `ThreadReturn.elim` runs before front-end hoisting (`Nested.launchBody`) and loop unrolling
 (`Unroll.threadLaunch` / `Unroll.threadLaunchLib`):
 - Any `T.thread_return()` inside a loop, `while`, or role is refused fail-closed with
   `ThreadReturn.loopRefusal` before hoisting or lowering runs (DL-154).
-- Statements after `T.thread_return()` are dropped before hoisting/lowering so trailing
-  communication, synchronization, or loop sites are never emitted on the early-return path.
+- Statements after `T.thread_return()` are dropped from the eliminated body before
+  hoisting/lowering (backed syntactically by `elim_early_return_drops_tail` and verified
+  end-to-end on the concrete `tx = 0` launch instances in `TileScaleThreadReturnLaunch.lean`).
 - A CTA-wide collective site after a thread-dependent early return remains refused by
   `Nested.uniformCheck` with `Nested.divergentRefusal` (DL-154).
 - On return-free bodies (`ThreadReturn.hasReturn body = Bool.false`), each composed launch is
-  definitionally equal to the underlying `Nested.rewrittenLaunchAt`, `Unroll.threadLaunchLib`,
-  or `Unroll.threadLaunch`.
+  equal to the underlying `Nested.rewrittenLaunchAt`, `Unroll.threadLaunchLib`,
+  or `Unroll.threadLaunch` (propositionally via `elim_of_not_hasReturn`).
 - Footprint soundness and `Unroll.program_frame` lift cleanly from `Nested.rewrittenLaunchAt`,
   `Unroll.threadLaunchLib`, and `CursorMetaWorker`. -/
 
@@ -462,7 +470,7 @@ noncomputable def rewrittenLaunchAtWithReturn (plan : Ops.FillPlan) (env : Dist.
     { Nested.threadLaunchAt plan env σ threads [] signals floats with
       start := fun actor => (threads actor).map fun _ => .error e }
 
-/-- On a return-free body, `rewrittenLaunchAtWithReturn` is identically `Nested.rewrittenLaunchAt`. -/
+/-- On a return-free body, `rewrittenLaunchAtWithReturn` equals `Nested.rewrittenLaunchAt`. -/
 theorem rewrittenLaunchAtWithReturn_of_not_hasReturn {plan : Ops.FillPlan} {env : Dist.Launch Unit}
     {σ : DistState} {threads : Agent → Option ScaleArgs} {outer : List Name}
     {body : List Statement} {signals : List Name} {floats : Option Expr.Floats}
@@ -717,7 +725,7 @@ noncomputable def unrollThreadLaunchLibWithReturn (env : Dist.Launch Unit) (σ :
     { Unroll.threadLaunchLib env σ threads [] signals floats lib with
       start := fun actor => (threads actor).map fun _ => .error e }
 
-/-- On a return-free body, `unrollThreadLaunchLibWithReturn` is identically
+/-- On a return-free body, `unrollThreadLaunchLibWithReturn` equals
 `Unroll.threadLaunchLib`. -/
 theorem unrollThreadLaunchLibWithReturn_of_not_hasReturn {env : Dist.Launch Unit} {σ : DistState}
     {threads : Agent → Option ScaleArgs} {body : List Statement} {signals : List Name}
@@ -880,7 +888,7 @@ noncomputable def unrollThreadLaunchWithReturn (env : Dist.Launch Unit) (σ : Di
     { Unroll.threadLaunch env σ threads [] signals floats with
       start := fun actor => (threads actor).map fun _ => .error e }
 
-/-- On a return-free body, `unrollThreadLaunchWithReturn` is identically `Unroll.threadLaunch`. -/
+/-- On a return-free body, `unrollThreadLaunchWithReturn` equals `Unroll.threadLaunch`. -/
 theorem unrollThreadLaunchWithReturn_of_not_hasReturn {env : Dist.Launch Unit} {σ : DistState}
     {threads : Agent → Option ScaleArgs} {body : List Statement} {signals : List Name}
     {floats : Option Expr.Floats} (h : hasReturn body = Bool.false) :
