@@ -4,10 +4,11 @@ import VeriTile.TileLang.Scale.GetWarpCutMeta
 import VeriTile.TileLang.Scale.FenceSysCut
 import VeriTile.TileLang.Scale.CastRewrite
 import VeriTile.TileLang.Scale.Uint32GuardCut
+import VeriTile.TileLang.Scale.PeerCopyCut
 import VeriTile.TileLang.Scale.LaunchRewrite
 
 /-! UNSIGNED (#2596). Unified extensible TileScale launch and cut-table layer (`ScaleCutTable`)
-composing the 7 cuts already landed on `fork/main`:
+composing the 8 cuts already landed on `fork/main`:
 
 1. `PutBlockCut` (`#3087`): `T.put_block`
 2. `GetBlockCut` (`#3109`): `T.get_block`
@@ -19,6 +20,9 @@ composing the 7 cuts already landed on `fork/main`:
    thread-private local cells and global `uint32` signal words)
 7. `CastRewrite` (`#3118`): `CastRewrite.rewriteCastL` composed at the `rewrittenLaunchAtWithTable`
    / `rewrittenLaunchAtWithScale` launch boundary
+8. `PeerCopyCut` (`#3131`): peer-keyword `T.copy` (`src_pe` / `dst_pe` with exactly one remote PE;
+   non-peer local `T.copy` is NOT intercepted and remains refused fail-closed via frozen
+   `Cursor.resolveCut`)
 
 **Strictly additive:** leaves `Cursor.lean`, `CursorNested.lean`, `CursorLoop.lean`,
 `ResolverProgram.lean`, `NestedLaunchAt.lean`, `LaunchRewrite.lean`, every cut module, and every
@@ -27,7 +31,7 @@ frozen definition completely untouched.
 **Weakening & Scope Notes (UNSIGNED #2596):**
 - `T.fence_sys()` and `T.fence_gpu()` lower to `.fence .plain` (W6, no standalone `SyncEdge` on
   either side), which is strictly weaker than the pin's `acq_rel` system/device fence.
-- Unmerged cuts (`PeerCopyCut`, `MultimemCut`, `Uint32StoreCut`, `LocalNormalCopy`) are
+- Unmerged cuts (`#3128` `MultimemCut`, `#3139` `Uint32StoreCut`, `#3143` `LocalNormalCopy`) are
   intentionally NOT included in `landedScaleTable` and remain refused fail-closed by frozen
   `Cursor.resolveCut` until they land on `main`; they will plug into `ScaleCutTable` cleanly
   without duplicating the `Cursor` / `Nested` / `Unroll` execution stack. -/
@@ -1965,18 +1969,22 @@ theorem rewrittenLaunchAtWithTable_frame (table : ScaleCutTable) {plan : Ops.Fil
 
 end UnifiedScaleLaunch
 
-/-! ## Part B: Concrete `landedScaleTable` (7 Landed Cuts on `fork/main`) -/
+/-! ## Part B: Concrete `landedScaleTable` (8 Landed Cuts on `fork/main`) -/
 
 namespace Cursor
 
 /-- UNSIGNED (#2596). Site classifier extending frozen `Cursor.site` with the landed cuts:
-`T.put_block`, `T.get_block`, `T.get_warp`, `T.fence_sys`, and `T.fence_gpu`. -/
+`T.put_block`, `T.get_block`, `T.get_warp`, `T.fence_sys`, `T.fence_gpu`, and peer-keyword
+`T.copy` (`src_pe` / `dst_pe`). Non-peer local `T.copy` delegates unchanged to frozen `Cursor.site`. -/
 def siteWithScale (signals : List Name) : Statement → Bool
   | .invoke `T.put_block _ => Bool.true
   | .invoke `T.get_block _ => Bool.true
   | .invoke `T.get_warp _ => Bool.true
   | .invoke `T.fence_sys _ => Bool.true
   | .invoke `T.fence_gpu _ => Bool.true
+  | .invoke `T.copy args =>
+    if PeerCopyCut.isPeerCopyArgs args then Bool.true
+    else Cursor.site signals (.invoke `T.copy args)
   | s => Cursor.site signals s
 
 theorem siteWithScale_putBlock (signals : List Name) (args : List Argument) :
@@ -1994,6 +2002,11 @@ theorem siteWithScale_fenceSys (signals : List Name) (args : List Argument) :
 theorem siteWithScale_fenceGpu (signals : List Name) (args : List Argument) :
     siteWithScale signals (.invoke `T.fence_gpu args) = Bool.true := rfl
 
+theorem siteWithScale_peerCopy (signals : List Name) {args : List Argument}
+    (h : PeerCopyCut.isPeerCopyArgs args = Bool.true) :
+    siteWithScale signals (.invoke `T.copy args) = Bool.true := by
+  simp [siteWithScale, h]
+
 theorem siteWithScale_superset (signals : List Name) (s : Statement)
     (h : Cursor.site signals s = Bool.true) : siteWithScale signals s = Bool.true := by
   cases s with
@@ -2008,16 +2021,22 @@ theorem siteWithScale_superset (signals : List Name) (s : Statement)
           · subst h4; rfl
           · by_cases h5 : fn = `T.fence_gpu
             · subst h5; rfl
-            · simpa [siteWithScale, h1, h2, h3, h4, h5] using h
+            · by_cases h6 : fn = `T.copy
+              · subst h6
+                by_cases hp : PeerCopyCut.isPeerCopyArgs args = Bool.true <;>
+                  simp [siteWithScale, hp, h]
+              · simpa [siteWithScale, h1, h2, h3, h4, h5, h6] using h
   | _ => exact h
 
 theorem siteWithScale_loop_false (signals : List Name) (bs : List Name) (it : Name)
     (args : List Argument) (body : List Statement) :
     siteWithScale signals (.loop bs it args body) = Bool.false := rfl
 
-/-- UNSIGNED (#2596). Strictly-disjoint unified cut resolver composing the 7 cuts landed on
-`fork/main`: `PutBlockCut`, `GetBlockCut`, `GetWarpCut`, `FenceSysCut`, and
-`Uint32GuardCut` -> frozen `Cursor.resolveCut`. -/
+/-- UNSIGNED (#2596). Strictly-disjoint unified cut resolver composing the 8 cuts landed on
+`fork/main`: `PutBlockCut`, `GetBlockCut`, `GetWarpCut`, `FenceSysCut`, `PeerCopyCut` (strictly
+peer-keyword `T.copy` with `src_pe`/`dst_pe`), and `Uint32GuardCut` -> frozen `Cursor.resolveCut`.
+Non-peer local `T.copy` delegates to frozen `Cursor.resolveCut` (refused fail-closed until `#3143`
+`LocalNormalCopy` lands). -/
 noncomputable def resolveCutWithScale (q : Cursor) (s : Statement) (a : Agent)
     (layout : Addr → Option Frontend.SignalRegion.Reading) :
     Except String (Next (Except String Cursor)) :=
@@ -2027,6 +2046,9 @@ noncomputable def resolveCutWithScale (q : Cursor) (s : Statement) (a : Agent)
   | .invoke `T.get_warp args => q.resolveGetWarp s a args
   | .invoke `T.fence_sys args => q.resolveFenceSys `T.fence_sys a args
   | .invoke `T.fence_gpu args => q.resolveFenceSys `T.fence_gpu a args
+  | .invoke `T.copy args =>
+    if PeerCopyCut.isPeerCopyArgs args then q.resolvePeerCopy s a args
+    else q.resolveCutWithUint32Guard s a layout
   | _ => q.resolveCutWithUint32Guard s a layout
 
 end Cursor
@@ -2047,7 +2069,7 @@ end Unroll
 
 namespace UnifiedScaleLaunch
 
-/-- UNSIGNED (#2596). Concrete `ScaleCutTable` composing all 7 landed cuts on `fork/main`. -/
+/-- UNSIGNED (#2596). Concrete `ScaleCutTable` composing all 8 landed cuts on `fork/main`. -/
 noncomputable def landedScaleTable : ScaleCutTable where
   site := Cursor.siteWithScale
   site_superset := Cursor.siteWithScale_superset
@@ -2118,18 +2140,47 @@ theorem resolveCutWithScale_fenceGpu_error {q : Cursor} {args : List Argument} {
     (h : q.resolveFenceSys `T.fence_gpu a args = .error e) :
     q.resolveCutWithScale (.invoke `T.fence_gpu args) a layout = .error e := h
 
-/-- UNSIGNED (#2596). Predicate identifying the 5 direct invoke cut heads handled explicitly in
+/-- UNSIGNED (#2596). Exact dispatch for peer-keyword `T.copy` (`src_pe` / `dst_pe`) in
 `resolveCutWithScale`. -/
+theorem resolveCutWithScale_peerCopy (q : Cursor) {args : List Argument} (a : Agent)
+    (layout : Addr → Option Frontend.SignalRegion.Reading)
+    (h : PeerCopyCut.isPeerCopyArgs args = Bool.true) :
+    q.resolveCutWithScale (.invoke `T.copy args) a layout =
+      q.resolvePeerCopy (.invoke `T.copy args) a args := by
+  simp [Cursor.resolveCutWithScale, h]
+
+/-- UNSIGNED (#2596). Non-fallback exact refusal preservation for peer-keyword `T.copy`
+(preserving exact `PeerCopyCut` refusal strings, including `PeerCopyCut.noRemotePeRefusal`). -/
+theorem resolveCutWithScale_peerCopy_error {q : Cursor} {args : List Argument} {a : Agent}
+    {layout : Addr → Option Frontend.SignalRegion.Reading} {e : String}
+    (h : PeerCopyCut.isPeerCopyArgs args = Bool.true)
+    (herr : q.resolvePeerCopy (.invoke `T.copy args) a args = .error e) :
+    q.resolveCutWithScale (.invoke `T.copy args) a layout = .error e := by
+  rw [resolveCutWithScale_peerCopy q a layout h, herr]
+
+/-- UNSIGNED (#2596). Non-peer local `T.copy` (no `src_pe`/`dst_pe`) is NOT intercepted by
+`PeerCopyCut` and delegates directly to frozen `Cursor.resolveCut`. -/
+theorem resolveCutWithScale_localCopy_fallback (q : Cursor) {args : List Argument} (a : Agent)
+    (layout : Addr → Option Frontend.SignalRegion.Reading)
+    (h : PeerCopyCut.isPeerCopyArgs args = Bool.false) :
+    q.resolveCutWithScale (.invoke `T.copy args) a layout =
+      q.resolveCut (.invoke `T.copy args) a layout := by
+  simp [Cursor.resolveCutWithScale, Cursor.resolveCutWithUint32Guard, h]
+
+/-- UNSIGNED (#2596). Predicate identifying the 6 direct invoke cut heads handled explicitly in
+`resolveCutWithScale`: `T.put_block`, `T.get_block`, `T.get_warp`, `T.fence_sys`, `T.fence_gpu`,
+and peer-keyword `T.copy` (`src_pe` / `dst_pe`). -/
 def isLandedInvokeCut : Statement → Bool
   | .invoke `T.put_block _ => Bool.true
   | .invoke `T.get_block _ => Bool.true
   | .invoke `T.get_warp _ => Bool.true
   | .invoke `T.fence_sys _ => Bool.true
   | .invoke `T.fence_gpu _ => Bool.true
+  | .invoke `T.copy args => PeerCopyCut.isPeerCopyArgs args
   | _ => Bool.false
 
 /-- UNSIGNED (#2596). Exact fallback to `Cursor.resolveCutWithUint32Guard` on any statement whose
-head is none of `{T.put_block, T.get_block, T.get_warp, T.fence_sys, T.fence_gpu}`. -/
+head is none of `{T.put_block, T.get_block, T.get_warp, T.fence_sys, T.fence_gpu, peer T.copy}`. -/
 theorem resolveCutWithScale_uint32Guard_fallback (q : Cursor) (s : Statement) (a : Agent)
     (layout : Addr → Option Frontend.SignalRegion.Reading)
     (h : isLandedInvokeCut s = Bool.false) :
@@ -2146,7 +2197,12 @@ theorem resolveCutWithScale_uint32Guard_fallback (q : Cursor) (s : Statement) (a
           · subst h4; simp [isLandedInvokeCut] at h
           · by_cases h5 : fn = `T.fence_gpu
             · subst h5; simp [isLandedInvokeCut] at h
-            · unfold Cursor.resolveCutWithScale; simp [h1, h2, h3, h4, h5]
+            · by_cases h6 : fn = `T.copy
+              · subst h6
+                have hp : PeerCopyCut.isPeerCopyArgs args = Bool.false := by
+                  simpa [isLandedInvokeCut] using h
+                simp [Cursor.resolveCutWithScale, hp]
+              · unfold Cursor.resolveCutWithScale; simp [h1, h2, h3, h4, h5, h6]
   | _ => rfl
 
 /-- UNSIGNED (#2596). Non-fallback exact refusal preservation for `Uint32GuardCut` branch guards. -/
@@ -2179,8 +2235,8 @@ theorem resolveCutWithScale_frozen_fallback (q : Cursor) (s : Statement) (a : Ag
   exact q.resolveCutWithUint32Guard_of_not_hasUint32Guard s a layout hu32
 
 /-- UNSIGNED (#2596). Exact refusal preservation for frozen `Cursor.resolveCut` statements
-(including unmerged cuts such as `T.multimem_ld_reduce`, `T.multimem_st`, `T.atomic_add`, and
-peer `T.copy`). -/
+(including still-unmerged cuts such as `T.multimem_ld_reduce`, `T.multimem_st`, `T.atomic_add`,
+and non-peer local `T.copy`). -/
 theorem resolveCutWithScale_frozen_error {q : Cursor} {s : Statement} {a : Agent}
     {layout : Addr → Option Frontend.SignalRegion.Reading} {e : String}
     (hinv : isLandedInvokeCut s = Bool.false)
@@ -2248,8 +2304,23 @@ theorem resolveCutWithScale_fenceGpu_no_syncEdge {q : Cursor} {a : Agent}
         ¬ SyncEdge reach p x (hd.actor, hd.event) :=
   Cursor.resolveFenceSys_no_syncEdge h
 
-/-- UNSIGNED (#2596). Combined W1/W6 no-`SyncEdge` preservation across all 5 landed invoke cuts
-(`T.put_block`, `T.get_block`, `T.get_warp`, `T.fence_sys`, `T.fence_gpu`). -/
+/-- UNSIGNED (#2596). W1 no-`SyncEdge` preservation for peer-keyword `T.copy` in
+`resolveCutWithScale`. -/
+theorem resolveCutWithScale_peerCopy_no_syncEdge {q : Cursor} {a a' : Agent}
+    {args : List Argument} {layout : Addr → Option Frontend.SignalRegion.Reading}
+    {e : Event} {d : AccessValue} {ms : List Emission}
+    {cont : List (Option VeriTile.Triton.MemCell) → Except String Cursor}
+    (hp : PeerCopyCut.isPeerCopyArgs args = Bool.true)
+    (h : q.resolveCutWithScale (.invoke `T.copy args) a layout =
+      .ok (.emitGroup ⟨a', e, d⟩ ms cont)) :
+    ms = [] ∧ Dist.CASGroup ⟨a', e, d⟩ ms ∧ a' = a ∧
+      (∃ ak p, e = .access ak p .plain) ∧
+      ∀ reach p x, ¬ SyncEdge reach p (a', e) x ∧ ¬ SyncEdge reach p x (a', e) := by
+  rw [resolveCutWithScale_peerCopy q a layout hp] at h
+  exact Cursor.resolvePeerCopy_no_syncEdge h
+
+/-- UNSIGNED (#2596). Combined W1/W6 no-`SyncEdge` preservation across all 6 landed invoke cuts
+(`T.put_block`, `T.get_block`, `T.get_warp`, `T.fence_sys`, `T.fence_gpu`, and peer `T.copy`). -/
 theorem resolveCutWithScale_landed_no_syncEdge {q : Cursor} {s : Statement} {a : Agent}
     {layout : Addr → Option Frontend.SignalRegion.Reading}
     {hd : Emission} {ms : List Emission}
@@ -2283,7 +2354,13 @@ theorem resolveCutWithScale_landed_no_syncEdge {q : Cursor} {s : Statement} {a :
               · subst h5
                 obtain ⟨rfl, hcas, hhd, hns⟩ := resolveCutWithScale_fenceGpu_no_syncEdge h
                 cases hhd; exact ⟨rfl, rfl, hcas, hns⟩
-              · simp [isLandedInvokeCut, h1, h2, h3, h4, h5] at hinv
+              · by_cases h6 : fn = `T.copy
+                · subst h6
+                  have hp : PeerCopyCut.isPeerCopyArgs args = Bool.true := by
+                    simpa [isLandedInvokeCut] using hinv
+                  obtain ⟨rfl, hcas, rfl, -, hns⟩ := resolveCutWithScale_peerCopy_no_syncEdge hp h
+                  exact ⟨rfl, rfl, hcas, hns⟩
+                · simp [isLandedInvokeCut, h1, h2, h3, h4, h5, h6] at hinv
     | _ => simp [isLandedInvokeCut] at hinv
 
 private theorem resolveUint32GuardCut_scoped {q : Cursor} {s : Statement} {a : Agent}
@@ -2318,8 +2395,8 @@ private theorem resolveUint32GuardCut_scoped {q : Cursor} {s : Statement} {a : A
         exact hs
 
 /-- UNSIGNED (#2596). `landedScaleTable` satisfies the `ScaleCutTable.Sound` contract across all
-overridden and extended cuts (`PutBlock`, `GetBlock`, `GetWarp`, `FenceSys`, `FenceGpu`, and
-`Uint32GuardCut`). -/
+overridden and extended cuts (`PutBlock`, `GetBlock`, `GetWarp`, `FenceSys`, `FenceGpu`,
+`PeerCopy`, and `Uint32GuardCut`). -/
 theorem landedScaleTable_sound : landedScaleTable.Sound where
   casGroup_on_override := by
     intro q s a layout hd tl k hne hok
@@ -2372,7 +2449,14 @@ theorem landedScaleTable_sound : landedScaleTable.Sound where
               · subst h4; exact Cursor.resolveFenceSys_scoped hs hok
               · by_cases h5 : fn = `T.fence_gpu
                 · subst h5; exact Cursor.resolveFenceSys_scoped hs hok
-                · simp [isLandedInvokeCut, h1, h2, h3, h4, h5] at hinv
+                · by_cases h6 : fn = `T.copy
+                  · subst h6
+                    have hp : PeerCopyCut.isPeerCopyArgs args = Bool.true := by
+                      simpa [isLandedInvokeCut] using hinv
+                    change q.resolveCutWithScale (.invoke `T.copy args) a layout = .ok n at hok
+                    rw [resolveCutWithScale_peerCopy q a layout hp] at hok
+                    exact Cursor.resolvePeerCopy_scoped hs hok
+                  · simp [isLandedInvokeCut, h1, h2, h3, h4, h5, h6] at hinv
       | _ => simp [isLandedInvokeCut] at hinv
     · have hinvF : isLandedInvokeCut s = Bool.false := by
         cases hc : isLandedInvokeCut s <;> simp_all
@@ -2426,7 +2510,12 @@ private theorem siteWithScale_eq_site_of_noScaleExt (signals : List Name) {s : S
           · subst h4; simp [isLandedInvokeCut] at hinv
           · by_cases h5 : fn = `T.fence_gpu
             · subst h5; simp [isLandedInvokeCut] at hinv
-            · unfold Cursor.siteWithScale; simp [h1, h2, h3, h4, h5]
+            · by_cases h6 : fn = `T.copy
+              · subst h6
+                have hp : PeerCopyCut.isPeerCopyArgs args = Bool.false := by
+                  simpa [isLandedInvokeCut] using hinv
+                simp [Cursor.siteWithScale, hp]
+              · unfold Cursor.siteWithScale; simp [h1, h2, h3, h4, h5, h6]
   | _ => rfl
 
 /-! ### Concrete `Scale` Instantiations (`*WithScale`) -/
@@ -2467,9 +2556,9 @@ noncomputable abbrev threadLaunchAtWithScale (plan : Ops.FillPlan)
   Nested.threadLaunchAtWithTable landedScaleTable plan env σ threads body signals floats
 
 /-- UNSIGNED (#2596). `CastRewrite`-composed unified launch instantiated with `landedScaleTable`.
-Handles `T.put_block`, `T.get_block`, `T.get_warp`, `T.fence_sys`/`T.fence_gpu`,
-`T.cast(..., "int32")` / `T.cast(..., "int64")`, explicit `uint32 -> int32` cast guards, and all
-frozen `Cursor` operations through a single launch entry point. -/
+Handles `T.put_block`, `T.get_block`, `T.get_warp`, `T.fence_sys`/`T.fence_gpu`, peer-keyword
+`T.copy`, `T.cast(..., "int32")` / `T.cast(..., "int64")`, explicit `uint32 -> int32` cast guards,
+and all frozen `Cursor` operations through a single launch entry point. -/
 noncomputable abbrev rewrittenLaunchAtWithScale (plan : Ops.FillPlan)
     (env : Dist.Launch Unit) (σ : DistState) (threads : Agent → Option ScaleArgs)
     (outer : List Name) (body : List Statement) (signals : List Name)

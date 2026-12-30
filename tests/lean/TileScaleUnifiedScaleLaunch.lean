@@ -17,7 +17,9 @@ audits for `VeriTile.TileLang.Scale.UnifiedScaleLaunch`:
      `UnifiedScaleLaunch.rewrittenLaunchAtWithScale`.
   5. `T.serial` loop-nested `T.get_block` + `T.fence_sys()` through `unrollProgramWithScale` and
      `threadLaunchAtWithScale`.
-  6. Concrete `FootprintSound`, `programWithTable_frame`, `landedScaleTable_sound`, W1/W6
+  6. Peer-keyword `T.copy` (`PeerCopyCut`, `#3131`) + `T.fence_sys()` in one program &
+     `threadLaunchAtWithScale`.
+  7. Concrete `FootprintSound`, `programWithTable_frame`, `landedScaleTable_sound`, W1/W6
      no-`SyncEdge`, and exact frozen agreement (`cursorProgramWithScale_eq_program`,
      `nestedProgramWithScale_eq_program`).
 - **Per-cut fail-closed non-fallback negative controls (exact refusal strings checked)**:
@@ -29,9 +31,11 @@ audits for `VeriTile.TileLang.Scale.UnifiedScaleLaunch`:
      (`"fence_sys takes no arguments"` / `"fence_gpu takes no arguments"`).
   5. Bad `uint32` cast guard (`old = 2^31`) -> exact `Uint32GuardCut` refusal
      (`"uint32 value outside signed int32 range"`) in both local walk and global cut continuation.
-  6. Unmerged cuts (`T.multimem_ld_reduce`, `T.multimem_st`, `T.atomic_add`, peer `T.copy`) ->
-     refused fail-closed (not classified by `siteWithScale` and not accepted by
-     `resolveCutWithScale`). -/
+  6. Bad peer-keyword `T.copy` (`dst_pe=-1` / no remote PE -> `PeerCopyCut.noRemotePeRefusal`,
+     CTA agent -> `"peer copy needs a thread agent"`, unaligned offset ->
+     `"peer copy offset is not 16-byte aligned"`).
+  7. Still-unmerged cuts (`T.multimem_ld_reduce`, `T.multimem_st`, `T.atomic_add`, non-peer local
+     `T.copy`) -> refused fail-closed via frozen `Cursor.resolveCut`. -/
 
 namespace VeriTile.Tests.TileScaleUnifiedScaleLaunch
 open Lean VeriTile.Dist VeriTile.TileLang VeriTile.TileLang.Exec VeriTile.TileLang.Scale
@@ -98,6 +102,13 @@ private def getWarpStmt (src dst : Name) (s d n : Nat) : Statement :=
   .invoke `T.get_warp
     [.pos (addr1 src (.integer s)), .pos (addr1 dst (.integer d)),
      .pos (.integer n), .keyword `src_pe (.ident `peer_rank)]
+
+private def peerCopyDstStmt (src dst : Name) (s d n : Nat)
+    (dstPe : Value := .ident `peer_rank) : Statement :=
+  .invoke `T.copy
+    [.pos (.index src [.slice (some (.integer s)) (some (.integer (s + n)))]),
+     .pos (.index dst [.slice (some (.integer d)) (some (.integer (d + n)))]),
+     .keyword `dst_pe dstPe]
 
 private def fenceSysStmt : Statement := .invoke `T.fence_sys []
 private def fenceGpuStmt : Statement := .invoke `T.fence_gpu []
@@ -384,6 +395,62 @@ theorem pos_loop_getBlock_fenceSys_launch (env : Dist.Launch Unit) :
          (.thread cta1 0 0, .fence .plain, .noValue)] := by
   rfl'
 
+/-! ## 5b. Positive Witness: Peer-Keyword `T.copy` (`PeerCopyCut`, `#3131`) + `T.fence_sys()` -/
+
+private def peerCopyFenceBody : List Statement :=
+  [peerCopyDstStmt `a `b 0 0 4, fenceSysStmt, z1Stmt]
+
+private def peerCopyFenceLaunchBody : List Statement :=
+  [.assign (.variable SyncCut.threadsName) (.integer 1),
+   .assign (.variable MemCut.ranksName) (.integer 4),
+   .assign (.variable `peer_rank) (.integer 2)] ++ peerCopyFenceBody
+
+/-- Mixed peer-keyword `T.copy(a[0:4], b[0:4], dst_pe=peer_rank)` (16-byte chunk of 4 `.int`
+elements: rank 1 `a[0..3]` -> rank 2 `b[0..3]`) followed by `T.fence_sys()` (`.fence .plain`)
+and trailing `z = 1` in one `cursorProgramWithScale` and one `threadLaunchAtWithScale`. -/
+theorem pos_mixed_peerCopy_fenceSys :
+    let prog := UnifiedScaleLaunch.cursorProgramWithScale (threadWorker 0) int32Layout
+    let c0 := Cursor.start (baseFrame 1) peerCopyFenceBody [`signal_buf]
+    driveProg prog (.single default)
+        [[some (.of .int 11)], [],
+         [some (.of .int 12)], [],
+         [some (.of .int 13)], [],
+         [some (.of .int 14)], [],
+         []] (.ok c0) =
+      ([(.thread cta1 0 0, .access .load ⟨.global 1, ⟨"a"⟩, 0⟩ .plain, .noValue),
+        (.thread cta1 0 0, .access .store ⟨.global 2, ⟨"b"⟩, 0⟩ .plain, .store (.of .int 11)),
+        (.thread cta1 0 0, .access .load ⟨.global 1, ⟨"a"⟩, 1⟩ .plain, .noValue),
+        (.thread cta1 0 0, .access .store ⟨.global 2, ⟨"b"⟩, 1⟩ .plain, .store (.of .int 12)),
+        (.thread cta1 0 0, .access .load ⟨.global 1, ⟨"a"⟩, 2⟩ .plain, .noValue),
+        (.thread cta1 0 0, .access .store ⟨.global 2, ⟨"b"⟩, 2⟩ .plain, .store (.of .int 13)),
+        (.thread cta1 0 0, .access .load ⟨.global 1, ⟨"a"⟩, 3⟩ .plain, .noValue),
+        (.thread cta1 0 0, .access .store ⟨.global 2, ⟨"b"⟩, 3⟩ .plain, .store (.of .int 14)),
+        (.thread cta1 0 0, .fence .plain, .noValue)],
+       some [z1Stmt]) := by
+  rfl'
+
+theorem pos_mixed_peerCopy_fenceSys_launch (env : Dist.Launch Unit) :
+    let L := UnifiedScaleLaunch.threadLaunchAtWithScale unitPlan env state4 p2pThreads
+      peerCopyFenceLaunchBody [`signal_buf]
+    (L.start p2pScaleArgs.threadAgent).map
+        (driveProg (L.program p2pScaleArgs.threadAgent) state4
+          [[some (.of .int 31)], [],
+           [some (.of .int 32)], [],
+           [some (.of .int 33)], [],
+           [some (.of .int 34)], [],
+           []]) =
+      some ([(.thread cta1 0 0, .access .load ⟨.global 1, ⟨"a"⟩, 0⟩ .plain, .noValue),
+             (.thread cta1 0 0, .access .store ⟨.global 2, ⟨"b"⟩, 0⟩ .plain, .store (.of .int 31)),
+             (.thread cta1 0 0, .access .load ⟨.global 1, ⟨"a"⟩, 1⟩ .plain, .noValue),
+             (.thread cta1 0 0, .access .store ⟨.global 2, ⟨"b"⟩, 1⟩ .plain, .store (.of .int 32)),
+             (.thread cta1 0 0, .access .load ⟨.global 1, ⟨"a"⟩, 2⟩ .plain, .noValue),
+             (.thread cta1 0 0, .access .store ⟨.global 2, ⟨"b"⟩, 2⟩ .plain, .store (.of .int 33)),
+             (.thread cta1 0 0, .access .load ⟨.global 1, ⟨"a"⟩, 3⟩ .plain, .noValue),
+             (.thread cta1 0 0, .access .store ⟨.global 2, ⟨"b"⟩, 3⟩ .plain, .store (.of .int 34)),
+             (.thread cta1 0 0, .fence .plain, .noValue)],
+            some [z1Stmt]) := by
+  rfl'
+
 /-! ## 6. Concrete Metatheorem Witnesses (`FootprintSound`, `frame`, `Sound`, `no_syncEdge`, Frozen Agreement) -/
 
 private theorem scoped_baseFrame : Expr.Scoped (threadWorker 0).agent (baseFrame 1).names := by
@@ -526,10 +593,32 @@ theorem neg_uint32Guard_overflow_nonFallback :
     globalErr = .error "uint32 value outside signed int32 range" := by
   exact ⟨by rfl', by rfl'⟩
 
-/-- Neg 6 (Unmerged cuts intentionally excluded and refused fail-closed): `T.multimem_ld_reduce`,
-`T.multimem_st`, `T.atomic_add`, and peer `T.copy` are NOT handled by `isLandedInvokeCut`,
-remain recognized as communication sites by `siteWithScale` (so they never silently run as local
-no-ops), delegate directly to frozen `Cursor.resolveCut`, and are refused fail-closed. -/
+/-- Neg 6 (`PeerCopyCut`): peer-keyword `T.copy` with `dst_pe=-1` (no remote PE ->
+`PeerCopyCut.noRemotePeRefusal`), CTA agent (`"peer copy needs a thread agent"`), and unaligned
+start offset (`"peer copy offset is not 16-byte aligned"`) return exact `PeerCopyCut` refusals
+through `resolveCutWithScale` (never falling back). -/
+theorem neg_peerCopy_nonFallback :
+    let sNoRemote : Statement := peerCopyDstStmt `a `b 0 0 4 (.neg (.integer 1))
+    let sBothLocal : Statement :=
+      .invoke `T.copy
+        [.pos (.index `a [.slice (some (.integer 0)) (some (.integer 4))]),
+         .pos (.index `b [.slice (some (.integer 0)) (some (.integer 4))]),
+         .keyword `src_pe (.neg (.integer 1)),
+         .keyword `dst_pe (.neg (.integer 1))]
+    (emptyCursor 32).resolveCutWithScale sNoRemote (.thread cta1 0 0) int32Layout =
+      .error PeerCopyCut.noRemotePeRefusal ∧
+    (emptyCursor 32).resolveCutWithScale sBothLocal (.thread cta1 0 0) int32Layout =
+      .error PeerCopyCut.noRemotePeRefusal ∧
+    (emptyCursor 32).resolveCutWithScale (peerCopyDstStmt `a `b 0 0 4) (.cta cta1) int32Layout =
+      .error "peer copy needs a thread agent" ∧
+    (emptyCursor 32).resolveCutWithScale (peerCopyDstStmt `a `b 1 0 4) (.thread cta1 0 0) int32Layout =
+      .error "peer copy offset is not 16-byte aligned" := by
+  exact ⟨by rfl', by rfl', by rfl', by rfl'⟩
+
+/-- Neg 7 (Still-unmerged cuts intentionally excluded and refused fail-closed):
+`T.multimem_ld_reduce`, `T.multimem_st`, `T.atomic_add`, and non-peer local `T.copy` are NOT
+handled by `isLandedInvokeCut`, delegate directly to frozen `Cursor.resolveCut`, and are refused
+fail-closed. -/
 theorem neg_unmerged_cuts_refused :
     let sMultimemLd : Statement :=
       .invoke `T.multimem_ld_reduce [.pos (.ident `a), .pos (.ident `b)]
@@ -537,20 +626,20 @@ theorem neg_unmerged_cuts_refused :
       .invoke `T.multimem_st [.pos (.ident `a), .pos (.ident `b)]
     let sAtomicAdd : Statement :=
       .invoke `T.atomic_add [.pos (.index `sig_u32 [.atIndex (.integer 0)]), .pos (.integer 1)]
-    let sPeerCopy : Statement :=
-      .invoke `T.copy [.pos (.ident `a), .pos (.ident `b), .keyword `dst_pe (.ident `peer_rank)]
+    let sLocalCopy : Statement :=
+      .invoke `T.copy [.pos (.ident `a), .pos (.ident `b)]
     UnifiedScaleLaunch.isLandedInvokeCut sMultimemLd = Bool.false ∧
     UnifiedScaleLaunch.isLandedInvokeCut sMultimemSt = Bool.false ∧
     UnifiedScaleLaunch.isLandedInvokeCut sAtomicAdd = Bool.false ∧
-    UnifiedScaleLaunch.isLandedInvokeCut sPeerCopy = Bool.false ∧
+    UnifiedScaleLaunch.isLandedInvokeCut sLocalCopy = Bool.false ∧
     Cursor.siteWithScale [`signal_buf] sMultimemLd = Bool.true ∧
     Cursor.siteWithScale [`signal_buf] sMultimemSt = Bool.true ∧
     Cursor.siteWithScale [`signal_buf] sAtomicAdd = Bool.true ∧
-    Cursor.siteWithScale [`signal_buf] sPeerCopy = Bool.true ∧
+    Cursor.siteWithScale [`signal_buf] sLocalCopy = Bool.false ∧
     ((emptyCursor 32).resolveCutWithScale sMultimemLd (.thread cta1 0 0) int32Layout).isOk = Bool.false ∧
     ((emptyCursor 32).resolveCutWithScale sMultimemSt (.thread cta1 0 0) int32Layout).isOk = Bool.false ∧
     ((emptyCursor 32).resolveCutWithScale sAtomicAdd (.thread cta1 0 0) int32Layout).isOk = Bool.false ∧
-    ((emptyCursor 32).resolveCutWithScale sPeerCopy (.thread cta1 0 0) int32Layout).isOk = Bool.false := by
+    ((emptyCursor 32).resolveCutWithScale sLocalCopy (.thread cta1 0 0) int32Layout).isOk = Bool.false := by
   exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, by rfl', by rfl', by rfl', by rfl'⟩
 
 /-! ## 8. Axiom & Trust-Assumption Audits -/
@@ -581,6 +670,10 @@ theorem neg_unmerged_cuts_refused :
 #axiomsClean VeriTile.TileLang.Scale.UnifiedScaleLaunch.resolveCutWithScale_fenceSys_error
 #axiomsClean VeriTile.TileLang.Scale.UnifiedScaleLaunch.resolveCutWithScale_fenceGpu
 #axiomsClean VeriTile.TileLang.Scale.UnifiedScaleLaunch.resolveCutWithScale_fenceGpu_error
+#axiomsClean VeriTile.TileLang.Scale.UnifiedScaleLaunch.resolveCutWithScale_peerCopy
+#axiomsClean VeriTile.TileLang.Scale.UnifiedScaleLaunch.resolveCutWithScale_peerCopy_error
+#axiomsClean VeriTile.TileLang.Scale.UnifiedScaleLaunch.resolveCutWithScale_peerCopy_no_syncEdge
+#axiomsClean VeriTile.TileLang.Scale.UnifiedScaleLaunch.resolveCutWithScale_localCopy_fallback
 #axiomsClean VeriTile.TileLang.Scale.UnifiedScaleLaunch.resolveCutWithScale_uint32Guard_fallback
 #axiomsClean VeriTile.TileLang.Scale.UnifiedScaleLaunch.resolveCutWithScale_uint32Guard_branch_error
 #axiomsClean VeriTile.TileLang.Scale.UnifiedScaleLaunch.resolveCutWithScale_uint32Guard_while_error
@@ -600,6 +693,8 @@ theorem neg_unmerged_cuts_refused :
 #axiomsClean VeriTile.Tests.TileScaleUnifiedScaleLaunch.pos_mixed_uint32Guard_st_fenceSys_launch
 #axiomsClean VeriTile.Tests.TileScaleUnifiedScaleLaunch.pos_rewrittenLaunch_cast_getBlock_fenceSys
 #axiomsClean VeriTile.Tests.TileScaleUnifiedScaleLaunch.pos_loop_getBlock_fenceSys_launch
+#axiomsClean VeriTile.Tests.TileScaleUnifiedScaleLaunch.pos_mixed_peerCopy_fenceSys
+#axiomsClean VeriTile.Tests.TileScaleUnifiedScaleLaunch.pos_mixed_peerCopy_fenceSys_launch
 #axiomsClean VeriTile.Tests.TileScaleUnifiedScaleLaunch.meta_footprintSound_all_layers
 #axiomsClean VeriTile.Tests.TileScaleUnifiedScaleLaunch.meta_nested_program_frame_witness
 #axiomsClean VeriTile.Tests.TileScaleUnifiedScaleLaunch.meta_frozen_agreement_witness
@@ -608,7 +703,20 @@ theorem neg_unmerged_cuts_refused :
 #axiomsClean VeriTile.Tests.TileScaleUnifiedScaleLaunch.neg_getWarp_nonFallback
 #axiomsClean VeriTile.Tests.TileScaleUnifiedScaleLaunch.neg_fenceSys_nonFallback
 #axiomsClean VeriTile.Tests.TileScaleUnifiedScaleLaunch.neg_uint32Guard_overflow_nonFallback
+#axiomsClean VeriTile.Tests.TileScaleUnifiedScaleLaunch.neg_peerCopy_nonFallback
 #axiomsClean VeriTile.Tests.TileScaleUnifiedScaleLaunch.neg_unmerged_cuts_refused
+
+/--
+info: Trust assumptions used by VeriTile.TileLang.Scale.UnifiedScaleLaunch.resolveCutWithScale_peerCopy_no_syncEdge:
+  none
+-/
+#guard_msgs in #print_trust_assumptions VeriTile.TileLang.Scale.UnifiedScaleLaunch.resolveCutWithScale_peerCopy_no_syncEdge
+
+/--
+info: Trust assumptions used by VeriTile.Tests.TileScaleUnifiedScaleLaunch.pos_mixed_peerCopy_fenceSys:
+  none
+-/
+#guard_msgs in #print_trust_assumptions VeriTile.Tests.TileScaleUnifiedScaleLaunch.pos_mixed_peerCopy_fenceSys
 
 /--
 info: Trust assumptions used by VeriTile.TileLang.Scale.UnifiedScaleLaunch.landedScaleTable_sound:
