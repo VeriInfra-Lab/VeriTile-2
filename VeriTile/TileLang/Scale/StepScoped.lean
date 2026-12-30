@@ -425,11 +425,7 @@ theorem cutIn_regionsIn {ctx : Worker} {layout : Addr → Option Frontend.Signal
           | emitGroup e es k =>
             intro vs x hx
             obtain ⟨c, -, hx⟩ := bind_ok hx
-            unfold exitAt at hx
-            split at hx
-            · cases hx
-              exact RegionsIn.refl _
-            · cases hx
+            exact exitAt_regionsIn hx
         · cases h
     · exact Cursor.cutAfter_regionsIn h
   · exact Cursor.cutAfter_regionsIn h

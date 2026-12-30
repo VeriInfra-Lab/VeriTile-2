@@ -944,8 +944,11 @@ def collective : Statement → Bool
   | .invoke n _ => [`T.barrier_blocks, `T.sync_blocks].contains n
   | _ => Bool.false
 
-/-- Calls whose result depends only on their arguments. -/
-def pureCalls : List Name := [`T.min, `T.max, `T.ceildiv, `T.truncdiv, `T.if_then_else]
+/-- Calls whose result depends only on their arguments, plus CTA-uniform rank/world-size queries
+(`T.get_rank`, `T.get_num_ranks`; #2774 Q6). Thread-varying queries such as `T.get_thread_binding`
+are excluded. -/
+def pureCalls : List Name :=
+  [`T.min, `T.max, `T.ceildiv, `T.truncdiv, `T.if_then_else, `T.get_rank, `T.get_num_ranks]
 
 mutual
 /-- A value is uniform over a CTA if it reads no memory, calls only `pureCalls` and names
@@ -966,6 +969,17 @@ def uniformAs (u : List Name) : List Argument → Bool
   | [] => Bool.true
   | .pos v :: as | .keyword _ v :: as => uniformV u v && uniformAs u as
 end
+
+/-- `T.get_rank()` is CTA-uniform (#2774 Q6). -/
+theorem uniformV_get_rank (u : List Name) : uniformV u (.call `T.get_rank []) = Bool.true := rfl
+
+/-- `T.get_num_ranks()` is CTA-uniform (#2774 Q6). -/
+theorem uniformV_get_num_ranks (u : List Name) :
+    uniformV u (.call `T.get_num_ranks []) = Bool.true := rfl
+
+/-- `T.get_thread_binding` is never CTA-uniform (#2774 Q6). -/
+theorem uniformV_get_thread_binding (u : List Name) (args : List Argument) :
+    uniformV u (.call `T.get_thread_binding args) = Bool.false := rfl
 
 private def drop (u ns : List Name) : List Name := u.filter fun n => !ns.contains n
 
