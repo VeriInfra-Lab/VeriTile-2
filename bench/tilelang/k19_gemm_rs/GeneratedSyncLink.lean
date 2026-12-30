@@ -1427,7 +1427,7 @@ values (`-1` and `2^32`) into `.nat` (`T.uint32`) `scatter_signal_buf`, returnin
 `"uint32 T.st value outside [0, 2^32)"`. -/
 theorem neg_k19_uint32StoreCut_refuses_out_of_range_values :
     let w := k19Worker 0 0 0 0
-    let names := (`over_u32, Expr.Scalar.int64 (2 ^ 32)) :: k19Names 0 0 0 4 0 2 2
+    let names := (`over_u32, Expr.Scalar.integer (2 ^ 32)) :: k19Names 0 0 0 4 0 2 2
     let q := Cursor.start ⟨.single default, names, k19Fixed, none⟩ [] k19Signals
     let stNeg : Statement :=
       .invoke `T.st

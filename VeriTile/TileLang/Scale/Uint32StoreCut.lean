@@ -10,11 +10,21 @@ Admits `T.st(dst[idx], val, scope=..., sem=..., na=..., dst_pe=...)` when `dst` 
 single-cell global `uint32` (`.nat`, `!int64`) signal word without a signed signal-region layout:
 
 1. **Fail-closed `uint32` store value validation (`Uint32StoreCut.uint32StoreCell`)**: accepts
-   scalar integers (`.integer i` or `.int64 i`) strictly in `[0, 2^32)`, storing
-   `MemCell.of .nat i.toNat` (the counting-view representation already used by `MemCut.signalCell`,
-   agreeing identically with `MemCut.signalCell` on `[0, 2^31)`). Refuses `i < 0` and `i ≥ 2^32`
-   with `"uint32 T.st value outside [0, 2^32)"`, and non-integer scalars with
+   `.integer i` strictly in `[0, 2^32)`, storing `MemCell.of .nat i.toNat` (the counting-view
+   representation already used by `MemCut.signalCell`, agreeing identically with
+   `MemCut.signalCell` on `[0, 2^31)`). Refuses `.integer i` with `i < 0` or `i ≥ 2^32` with
+   `"uint32 T.st value outside [0, 2^32)"`, refuses every `.int64 _` fail-closed with
+   `"int64 T.st value lowers to a 64-bit store"`, and refuses non-integer scalars with
    `"expected an integer uint32 T.st value"`.
+   - **Why `.int64` is refused**: at TileScale pin `71e7145`
+     (`tilelang/language/distributed/comm.py:104-119`, `src/op/remote_copy.cc:240-266`,
+     `src/tl_templates/cuda/distributed/ldst.h:199-212`), `T.st` emits
+     `tl::st<sem, scope, na>(dst, value)` with `T` inferred from `value`, so an `int64` value
+     lowers to an 8-byte `.b64` store rather than one `uint32` cell.
+   - **Coverage gap (negative `int32` values)**: negative `.integer` values (`i < 0`) stay refused
+     fail-closed (`"uint32 T.st value outside [0, 2^32)"`), whereas at pin `71e7145` (`tl::st` /
+     two's-complement bit representation) negative values wrap modulo `2^32` (a wrap model can come
+     later).
 2. **Global `uint32` signal-word `T.st` cut (`Cursor.resolveUint32St`)**: checks the exact same
    `T.st` argument signature, literal `scope`/`sem`/`na`, lexical `value`, peer mapping
    (`MemCut.peer`), and `Mem.lower` order/scope rules as frozen `Cursor.resolveSt`, plus requires
@@ -44,26 +54,22 @@ def stArg? (args : List Argument) (key : Name) (index : Nat) : Option Value :=
     | _ => none
 
 /-- UNSIGNED (#2596). Validate a scalar integer for storage into a `uint32` (`.nat`) signal word.
-Accepts `[0, 2^32)` as `MemCell.of .nat i.toNat`; fails closed on negative values and values
-`≥ 2^32`. -/
+Accepts `.integer i` in `[0, 2^32)` as `MemCell.of .nat i.toNat`; fails closed on out-of-range
+`.integer` values (`i < 0` or `i ≥ 2^32`, keeping negative `int32` values refused as a documented
+coverage gap vs. modulo-`2^32` wrap at pin `71e7145`), refuses `.int64` values fail-closed because
+`tl::st` infers `T` from `value` and lowers `int64` to an 8-byte `.b64` store (`ldst.h:199-212`),
+and refuses non-integer scalars. -/
 def uint32StoreCell (v : Expr.Scalar) : Except String MemCell :=
   match v with
-  | .integer i | .int64 i =>
+  | .integer i =>
     if 0 ≤ i ∧ i < 2^32 then .ok (.of .nat i.toNat)
     else .error "uint32 T.st value outside [0, 2^32)"
+  | .int64 _ => .error "int64 T.st value lowers to a 64-bit store"
   | _ => .error "expected an integer uint32 T.st value"
 
 /-- UNSIGNED (#2596). On any `n < 2^32`, `uint32StoreCell (.integer n)` returns `.ok (.of .nat n)`. -/
 theorem uint32StoreCell_ok_nat {n : Nat} (hn : n < 2^32) :
     uint32StoreCell (.integer n) = .ok (.of .nat n) := by
-  have h : (0 : Int) ≤ (n : Int) ∧ (n : Int) < 2^32 := ⟨Int.natCast_nonneg n, Int.ofNat_lt.mpr hn⟩
-  unfold uint32StoreCell; dsimp only
-  rw [if_pos h]
-  rfl
-
-/-- UNSIGNED (#2596). On any `n < 2^32`, `uint32StoreCell (.int64 n)` returns `.ok (.of .nat n)`. -/
-theorem uint32StoreCell_int64_ok_nat {n : Nat} (hn : n < 2^32) :
-    uint32StoreCell (.int64 n) = .ok (.of .nat n) := by
   have h : (0 : Int) ≤ (n : Int) ∧ (n : Int) < 2^32 := ⟨Int.natCast_nonneg n, Int.ofNat_lt.mpr hn⟩
   unfold uint32StoreCell; dsimp only
   rw [if_pos h]
@@ -85,21 +91,11 @@ theorem uint32StoreCell_ge {i : Int} (hi : 2^32 ≤ i) :
   unfold uint32StoreCell; dsimp only
   rw [if_neg hnot]
 
-/-- UNSIGNED (#2596). Negative `.int64` values fail closed with
-`"uint32 T.st value outside [0, 2^32)"`. -/
-theorem uint32StoreCell_int64_neg {i : Int} (hi : i < 0) :
-    uint32StoreCell (.int64 i) = .error "uint32 T.st value outside [0, 2^32)" := by
-  have hnot : ¬ (0 ≤ i ∧ i < 2^32) := by omega
-  unfold uint32StoreCell; dsimp only
-  rw [if_neg hnot]
-
-/-- UNSIGNED (#2596). Values `≥ 2^32` (`.int64`) fail closed with
-`"uint32 T.st value outside [0, 2^32)"`. -/
-theorem uint32StoreCell_int64_ge {i : Int} (hi : 2^32 ≤ i) :
-    uint32StoreCell (.int64 i) = .error "uint32 T.st value outside [0, 2^32)" := by
-  have hnot : ¬ (0 ≤ i ∧ i < 2^32) := by omega
-  unfold uint32StoreCell; dsimp only
-  rw [if_neg hnot]
+/-- UNSIGNED (#2596). Every `.int64` value fails closed with
+`"int64 T.st value lowers to a 64-bit store"`, because `tl::st` (`ldst.h:199-212`) infers `T`
+from `value` and emits an 8-byte `.b64` store rather than one `uint32` cell. -/
+theorem uint32StoreCell_int64_refused (i : Int) :
+    uint32StoreCell (.int64 i) = .error "int64 T.st value lowers to a 64-bit store" := rfl
 
 /-- UNSIGNED (#2596). On `[0, 2^31)`, `uint32StoreCell` produces the exact same counting-view
 `MemCell.of .nat` word as `MemCut.signalCell`. -/
@@ -116,24 +112,26 @@ theorem uint32StoreCell_eq_signalCell {i : Int} (h0 : 0 ≤ i) (h1 : i < 2^31) :
   exact (Nat.mod_eq_of_lt (by omega)).symm
 
 /-- UNSIGNED (#2596). Complete characterization of `uint32StoreCell`:
-1. Exact `.of .nat i.toNat` on `0 ≤ i < 2^32` (both `.integer` and `.int64`).
-2. Fail-closed `"uint32 T.st value outside [0, 2^32)"` on `i < 0 ∨ 2^32 ≤ i`.
-3. Fail-closed `"expected an integer uint32 T.st value"` on non-integer scalars. -/
+1. Exact `.of .nat i.toNat` on `.integer i` with `0 ≤ i < 2^32`.
+2. Fail-closed `"uint32 T.st value outside [0, 2^32)"` on `.integer i` with `i < 0 ∨ 2^32 ≤ i`.
+3. Fail-closed `"int64 T.st value lowers to a 64-bit store"` on every `.int64 i`.
+4. Fail-closed `"expected an integer uint32 T.st value"` on non-integer scalars. -/
 theorem uint32StoreCell_sound :
     (∀ i : Int, 0 ≤ i → i < 2^32 →
-      uint32StoreCell (.integer i) = .ok (.of .nat i.toNat) ∧
-      uint32StoreCell (.int64 i) = .ok (.of .nat i.toNat)) ∧
+      uint32StoreCell (.integer i) = .ok (.of .nat i.toNat)) ∧
     (∀ i : Int, i < 0 ∨ 2^32 ≤ i →
-      uint32StoreCell (.integer i) = .error "uint32 T.st value outside [0, 2^32)" ∧
-      uint32StoreCell (.int64 i) = .error "uint32 T.st value outside [0, 2^32)") ∧
+      uint32StoreCell (.integer i) = .error "uint32 T.st value outside [0, 2^32)") ∧
+    (∀ i : Int,
+      uint32StoreCell (.int64 i) = .error "int64 T.st value lowers to a 64-bit store") ∧
     (∀ v : Expr.Scalar, (∀ i, v ≠ .integer i) → (∀ i, v ≠ .int64 i) →
       uint32StoreCell v = .error "expected an integer uint32 T.st value") := by
-  refine ⟨?_, ?_, ?_⟩
+  refine ⟨?_, ?_, ?_, ?_⟩
   · intro i h0 h1
-    refine ⟨?_, ?_⟩ <;> (unfold uint32StoreCell; dsimp only; rw [if_pos ⟨h0, h1⟩])
+    unfold uint32StoreCell; dsimp only; rw [if_pos ⟨h0, h1⟩]
   · intro i h
     have hnot : ¬ (0 ≤ i ∧ i < 2^32) := by omega
-    refine ⟨?_, ?_⟩ <;> (unfold uint32StoreCell; dsimp only; rw [if_neg hnot])
+    unfold uint32StoreCell; dsimp only; rw [if_neg hnot]
+  · intro i; rfl
   · intro v h1 h2
     cases v with
     | integer i => exact absurd rfl (h1 i)
@@ -143,7 +141,7 @@ theorem uint32StoreCell_sound :
 private theorem uint32StoreCell_ok_elim {v : Expr.Scalar} {cell : MemCell}
     (h : uint32StoreCell v = .ok cell) : ∃ k, k < 2^32 ∧ cell = .of .nat k := by
   cases v with
-  | integer i | int64 i =>
+  | integer i =>
     unfold uint32StoreCell at h; dsimp only at h
     split at h
     · rename_i hr

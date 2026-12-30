@@ -12,8 +12,8 @@ import VeriTile.Dist.Meta.PrintTrustAssumptions
      `T.uint32` (`.nat`) signal word through `Cursor.resolveCutWithUint32Store` and
      `Cursor.resolveCutWithUint32GuardAndStore`, emitting
      `.access .store scatterAddr (.atomic .gpu .release)` with `.store (.of .nat 1)`.
-  2. Unsigned boundary values `0` and `2^32 - 1` (`4294967295` via `.int64`), remote peer
-     `dst_pe=1`, and scope/order variants (`scope="sys", sem="release"`, default `gpu`/`weak`).
+  2. Boundary `.integer` values `0` and `2^31 - 1` (`2147483647`), remote peer `dst_pe=1`, and
+     scope/order variants (`scope="sys", sem="release"`, default `gpu`/`weak`).
   3. Combined K19 sync-tail producer sequence with BOTH `counter_signal_buf` and
      `scatter_signal_buf` at declared `T.uint32` (`.nat`) through
      `Nested.programWithUint32GuardAndStore` and `Nested.threadLaunchAtWithUint32GuardAndStore`
@@ -23,21 +23,28 @@ import VeriTile.Dist.Meta.PrintTrustAssumptions
      bodies without `T.st` or `uint32` guards.
   5. `FootprintSound` and `program_frame` witnesses on `Cursor.programWithUint32Store`,
      `Cursor.programWithUint32GuardAndStore`, and `Nested.programWithUint32GuardAndStore`.
-- **Negative controls (exact error strings)**:
-  1. Negative store value `-1` (`.neg (.integer 1)` and `.int64 (-1)`) ->
+- **Negative controls (exact error strings)** and documented **coverage gap**:
+  - **Coverage gap**: negative `int32` values (`i < 0`) stay refused fail-closed
+    (`"uint32 T.st value outside [0, 2^32)"`), whereas at TileScale pin `71e7145` (`tl::st` /
+    two's-complement bit representation) negative values wrap modulo `2^32` (a wrap model can come
+    later). `.int64` values are refused fail-closed because `tl::st` (`ldst.h:199-212`) infers `T`
+    from `value` and lowers `int64` to an 8-byte `.b64` store rather than one `uint32` cell.
+  1. Negative `.integer` store value `-1` (`.neg (.integer 1)`) ->
      `"uint32 T.st value outside [0, 2^32)"`.
-  2. Overflowing store value `2^32` (`.int64 4294967296`) ->
+  2. Overflowing `.integer` store value `2^32` (`.integer 4294967296`) ->
      `"uint32 T.st value outside [0, 2^32)"`.
-  3. Non-integer store value (`true`) -> `"expected an integer uint32 T.st value"`.
-  4. Signed signal layout conflict (`fun _ => some .int32`) ->
+  3. `.int64` store values (`.int64 7`, `.int64 4294967295` (`2^32 - 1`), `.int64 4294967296`
+     (`2^32`)) -> `"int64 T.st value lowers to a 64-bit store"` (and block the nested segment).
+  4. Non-integer store value (`true`) -> `"expected an integer uint32 T.st value"`.
+  5. Signed signal layout conflict (`fun _ => some .int32`) ->
      `"uint32 conflicts with a signed signal layout"`.
-  5. Non-global `.nat` signal word (`.local`) -> `"expected a global uint32 signal word"`.
-  6. Non-signal `.nat` buffer (delegates to frozen `Cursor.resolveSt`) ->
+  6. Non-global `.nat` signal word (`.local`) -> `"expected a global uint32 signal word"`.
+  7. Non-signal `.nat` buffer (delegates to frozen `Cursor.resolveSt`) ->
      `"expected one int32 cell"`.
-  7. Frozen `Cursor.resolveCut` and `Cursor.resolveCutWithUint32Guard` without `Uint32StoreCut`
+  8. Frozen `Cursor.resolveCut` and `Cursor.resolveCutWithUint32Guard` without `Uint32StoreCut`
      refuse `.nat` signal `T.st` -> `"expected one int32 cell"`.
-  8. Unsupported store order (`sem="acquire"`) -> `"unsupported st order or scope"`.
-  9. Memory-reading store value -> `"st value reads memory"`. -/
+  9. Unsupported store order (`sem="acquire"`) -> `"unsupported st order or scope"`.
+  10. Memory-reading store value -> `"st value reads memory"`. -/
 
 namespace VeriTile.Tests.TileScaleUint32StoreCut
 open Lean VeriTile.Dist VeriTile.TileLang VeriTile.TileLang.Exec VeriTile.TileLang.Scale
@@ -75,9 +82,10 @@ private def k19U32Names : List (Name × Expr.Scalar) :=
    (`segment, .integer 0),
    (`num_pid_n, .integer 2),
    (`tiled_m_size, .integer 2),
-   (`max_u32, .int64 4294967295),
-   (`over_u32, .int64 4294967296),
-   (`neg_i64, .int64 (-1))]
+   (`over_u32_int, .integer 4294967296),
+   (`i64_small, .int64 7),
+   (`i64_max_u32, .int64 4294967295),
+   (`i64_over_u32, .int64 4294967296)]
 
 private def k19AtomStmt : Statement :=
   .assign (.index `val [.atIndex (.integer 0)])
@@ -151,8 +159,8 @@ theorem uint32_st_release_direct :
      | _ => False) := by
   refine ⟨?_, ?_⟩ <;> rfl'
 
-/-- Boundary values `0` and `2^32 - 1` (`4294967295`) succeed and store `.of .nat 0` and
-`.of .nat 4294967295`. -/
+/-- Boundary `.integer` values `0` and `2^31 - 1` (`2147483647`) succeed and store `.of .nat 0`
+and `.of .nat 2147483647`. -/
 theorem uint32_st_boundaries :
     let st0 : Statement :=
       .invoke `T.st
@@ -160,19 +168,19 @@ theorem uint32_st_boundaries :
          .pos (.integer 0),
          .keyword `scope (.string "gpu"),
          .keyword `sem (.string "release")]
-    let stMax : Statement :=
+    let stMaxI32 : Statement :=
       .invoke `T.st
         [.pos (.index `scatter_signal_buf [.atIndex (.integer 0)]),
-         .pos (.ident `max_u32),
+         .pos (.integer 2147483647),
          .keyword `scope (.string "sys"),
          .keyword `sem (.string "release")]
     (match (baseCursor []).resolveCutWithUint32Store st0 thread0 u32Layout with
      | .ok (.emitGroup m [] _) =>
        m = ⟨thread0, .access .store scatterAddr (.atomic .gpu .release), .store (.of .nat 0)⟩
      | _ => False) ∧
-    (match (baseCursor []).resolveCutWithUint32Store stMax thread0 u32Layout with
+    (match (baseCursor []).resolveCutWithUint32Store stMaxI32 thread0 u32Layout with
      | .ok (.emitGroup m [] _) =>
-       m = ⟨thread0, .access .store scatterAddr (.atomic .sys .release), .store (.of .nat 4294967295)⟩
+       m = ⟨thread0, .access .store scatterAddr (.atomic .sys .release), .store (.of .nat 2147483647)⟩
      | _ => False) := by
   refine ⟨?_, ?_⟩ <;> rfl'
 
@@ -319,7 +327,7 @@ private theorem baseFrame_scoped : Expr.Scoped worker0.agent k19U32Names := by
   simp only [k19U32Names, u32Reg, i32Reg, List.mem_cons, List.not_mem_nil, or_false,
     Prod.mk.injEq, Expr.Scalar.region.injEq] at hmem
   rcases hmem with ⟨-, rfl⟩ | ⟨-, rfl⟩ | ⟨-, rfl⟩ | ⟨-, rfl⟩ | ⟨-, rfl⟩ |
-      ⟨-, h⟩ | ⟨-, h⟩ | ⟨-, h⟩ | ⟨-, h⟩ | ⟨-, h⟩ | ⟨-, h⟩ | ⟨-, h⟩
+      ⟨-, h⟩ | ⟨-, h⟩ | ⟨-, h⟩ | ⟨-, h⟩ | ⟨-, h⟩ | ⟨-, h⟩ | ⟨-, h⟩ | ⟨-, h⟩
   · rw [ViewName.visible_iff_accessible]; simp [Accessible, Worker.agent, worker0, counterAddr]
   · rw [ViewName.visible_iff_accessible]; simp [Accessible, Worker.agent, worker0, scatterAddr]
   · rw [ViewName.visible_iff_accessible]; simp [Accessible, Worker.agent, worker0, valAddr]
@@ -359,8 +367,9 @@ theorem u32Store_nested_frame_witness {σ τ σ' : DistState}
 
 /-! ## 4. Fail-Closed Negative Controls (Exact Error Strings) -/
 
-/-- Negative control 1: negative stored values (`-1` via `.neg (.integer 1)` and `.int64 (-1)`)
-fail closed with `"uint32 T.st value outside [0, 2^32)"`. -/
+/-- Negative control 1: negative `.integer` stored value (`-1` via `.neg (.integer 1)`) fails
+closed with `"uint32 T.st value outside [0, 2^32)"` (documented coverage gap: pin `71e7145` wraps
+negative `int32` values modulo `2^32`). -/
 theorem neg_uint32_st_negative_value :
     let stNegLit : Statement :=
       .invoke `T.st
@@ -368,25 +377,19 @@ theorem neg_uint32_st_negative_value :
          .pos (.neg (.integer 1)),
          .keyword `scope (.string "gpu"),
          .keyword `sem (.string "release")]
-    let stNeg64 : Statement :=
-      .invoke `T.st
-        [.pos (.index `scatter_signal_buf [.atIndex (.integer 0)]),
-         .pos (.ident `neg_i64),
-         .keyword `scope (.string "gpu"),
-         .keyword `sem (.string "release")]
     (baseCursor []).resolveCutWithUint32Store stNegLit thread0 u32Layout =
       .error "uint32 T.st value outside [0, 2^32)" ∧
-    (baseCursor []).resolveCutWithUint32GuardAndStore stNeg64 thread0 u32Layout =
+    (baseCursor []).resolveCutWithUint32GuardAndStore stNegLit thread0 u32Layout =
       .error "uint32 T.st value outside [0, 2^32)" := by
   refine ⟨?_, ?_⟩ <;> rfl'
 
-/-- Negative control 2: overflowing stored value `2^32` (`.int64 4294967296`) fails closed with
-`"uint32 T.st value outside [0, 2^32)"`. -/
+/-- Negative control 2: overflowing `.integer` stored value `2^32` (`.integer 4294967296`) fails
+closed with `"uint32 T.st value outside [0, 2^32)"`. -/
 theorem neg_uint32_st_overflow_value :
     let stOver : Statement :=
       .invoke `T.st
         [.pos (.index `scatter_signal_buf [.atIndex (.integer 0)]),
-         .pos (.ident `over_u32),
+         .pos (.ident `over_u32_int),
          .keyword `scope (.string "gpu"),
          .keyword `sem (.string "release")]
     (baseCursor []).resolveCutWithUint32Store stOver thread0 u32Layout =
@@ -395,7 +398,46 @@ theorem neg_uint32_st_overflow_value :
       .error "uint32 T.st value outside [0, 2^32)" := by
   refine ⟨?_, ?_⟩ <;> rfl'
 
-/-- Negative control 3: non-integer stored value (`true`) fails closed with
+/-- Negative control 3: `.int64` stored values (`.int64 7`, `.int64 4294967295` (`2^32 - 1`), and
+`.int64 4294967296` (`2^32`)) fail closed with `"int64 T.st value lowers to a 64-bit store"`
+through `resolveCutWithUint32GuardAndStore` and block the nested segment (`segment.run = none`,
+`next = .finish`), because `tl::st` (`ldst.h:199-212`) lowers `int64` to an 8-byte `.b64` store
+rather than one `uint32` cell. -/
+theorem neg_uint32_st_int64_refused :
+    let stI64Small : Statement :=
+      .invoke `T.st
+        [.pos (.index `scatter_signal_buf [.atIndex (.integer 0)]),
+         .pos (.ident `i64_small),
+         .keyword `scope (.string "gpu"),
+         .keyword `sem (.string "release")]
+    let stI64Max : Statement :=
+      .invoke `T.st
+        [.pos (.index `scatter_signal_buf [.atIndex (.integer 0)]),
+         .pos (.ident `i64_max_u32),
+         .keyword `scope (.string "sys"),
+         .keyword `sem (.string "release")]
+    let stI64Over : Statement :=
+      .invoke `T.st
+        [.pos (.index `scatter_signal_buf [.atIndex (.integer 0)]),
+         .pos (.ident `i64_over_u32),
+         .keyword `scope (.string "gpu"),
+         .keyword `sem (.string "release")]
+    let prog := Nested.programWithUint32GuardAndStore worker0 u32Layout
+    (baseCursor []).resolveCutWithUint32GuardAndStore stI64Small thread0 u32Layout =
+      .error "int64 T.st value lowers to a 64-bit store" ∧
+    (baseCursor []).resolveCutWithUint32GuardAndStore stI64Max thread0 u32Layout =
+      .error "int64 T.st value lowers to a 64-bit store" ∧
+    (baseCursor []).resolveCutWithUint32GuardAndStore stI64Over thread0 u32Layout =
+      .error "int64 T.st value lowers to a 64-bit store" ∧
+    (prog.segment (.ok (baseCursor [stI64Small]))).run (.single default) = none ∧
+    prog.next (.ok (baseCursor [stI64Small])) (.single default) = .finish ∧
+    (prog.segment (.ok (baseCursor [stI64Max]))).run (.single default) = none ∧
+    prog.next (.ok (baseCursor [stI64Max])) (.single default) = .finish ∧
+    (prog.segment (.ok (baseCursor [stI64Over]))).run (.single default) = none ∧
+    prog.next (.ok (baseCursor [stI64Over])) (.single default) = .finish := by
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> rfl'
+
+/-- Negative control 4: non-integer stored value (`true`) fails closed with
 `"expected an integer uint32 T.st value"`. -/
 theorem neg_uint32_st_non_integer_value :
     let stBool : Statement :=
@@ -408,14 +450,14 @@ theorem neg_uint32_st_non_integer_value :
       .error "expected an integer uint32 T.st value" := by
   rfl'
 
-/-- Negative control 4: signed signal-region layout conflict fails closed with
+/-- Negative control 5: signed signal-region layout conflict fails closed with
 `"uint32 conflicts with a signed signal layout"`. -/
 theorem neg_uint32_st_signed_layout_conflict :
     (baseCursor []).resolveCutWithUint32Store k19StStmt thread0 (fun _ => some .int32) =
       .error "uint32 conflicts with a signed signal layout" := by
   rfl'
 
-/-- Negative control 5: non-global `.nat` signal word (`.local`) fails closed with
+/-- Negative control 6: non-global `.nat` signal word (`.local`) fails closed with
 `"expected a global uint32 signal word"`. -/
 theorem neg_uint32_st_non_global :
     let stLocal : Statement :=
@@ -428,14 +470,14 @@ theorem neg_uint32_st_non_global :
       .error "expected a global uint32 signal word" := by
   rfl'
 
-/-- Negative control 6: non-signal `.nat` buffer delegates to frozen `Cursor.resolveSt` and fails
+/-- Negative control 7: non-signal `.nat` buffer delegates to frozen `Cursor.resolveSt` and fails
 closed with `"expected one int32 cell"`. -/
 theorem neg_uint32_st_non_signal_refused :
     (baseCursor [] [`counter_signal_buf]).resolveCutWithUint32Store k19StStmt thread0 u32Layout =
       .error "expected one int32 cell" := by
   rfl'
 
-/-- Negative control 7: frozen `Cursor.resolveCut` and `Cursor.resolveCutWithUint32Guard` WITHOUT
+/-- Negative control 8: frozen `Cursor.resolveCut` and `Cursor.resolveCutWithUint32Guard` WITHOUT
 `Uint32StoreCut` refuse `.nat` signal `T.st` with `"expected one int32 cell"`. -/
 theorem neg_without_uint32StoreCut_refuses_nat_st :
     (baseCursor []).resolveCut k19StStmt thread0 u32Layout =
@@ -444,7 +486,7 @@ theorem neg_without_uint32StoreCut_refuses_nat_st :
       .error "expected one int32 cell" := by
   refine ⟨?_, ?_⟩ <;> rfl'
 
-/-- Negative control 8: unsupported store order (`sem="acquire"`) fails closed with
+/-- Negative control 9: unsupported store order (`sem="acquire"`) fails closed with
 `"unsupported st order or scope"`. -/
 theorem neg_uint32_st_bad_order :
     let stBadOrder : Statement :=
@@ -457,7 +499,7 @@ theorem neg_uint32_st_bad_order :
       .error "unsupported st order or scope" := by
   rfl'
 
-/-- Negative control 9: memory-reading `T.st` value fails closed with `"st value reads memory"`. -/
+/-- Negative control 10: memory-reading `T.st` value fails closed with `"st value reads memory"`. -/
 theorem neg_uint32_st_reads_memory :
     let stMemVal : Statement :=
       .invoke `T.st
@@ -472,11 +514,9 @@ theorem neg_uint32_st_reads_memory :
 /-! ## 5. Axiom & Trust-Assumption Audits -/
 
 #axiomsClean VeriTile.TileLang.Scale.Uint32StoreCut.uint32StoreCell_ok_nat
-#axiomsClean VeriTile.TileLang.Scale.Uint32StoreCut.uint32StoreCell_int64_ok_nat
 #axiomsClean VeriTile.TileLang.Scale.Uint32StoreCut.uint32StoreCell_neg
 #axiomsClean VeriTile.TileLang.Scale.Uint32StoreCut.uint32StoreCell_ge
-#axiomsClean VeriTile.TileLang.Scale.Uint32StoreCut.uint32StoreCell_int64_neg
-#axiomsClean VeriTile.TileLang.Scale.Uint32StoreCut.uint32StoreCell_int64_ge
+#axiomsClean VeriTile.TileLang.Scale.Uint32StoreCut.uint32StoreCell_int64_refused
 #axiomsClean VeriTile.TileLang.Scale.Uint32StoreCut.uint32StoreCell_eq_signalCell
 #axiomsClean VeriTile.TileLang.Scale.Uint32StoreCut.uint32StoreCell_sound
 #axiomsClean VeriTile.TileLang.Scale.Uint32StoreCut.isUint32SignalSt_false_of_not_hasUint32Signal
@@ -525,6 +565,7 @@ theorem neg_uint32_st_reads_memory :
 #axiomsClean VeriTile.Tests.TileScaleUint32StoreCut.u32Store_nested_frame_witness
 #axiomsClean VeriTile.Tests.TileScaleUint32StoreCut.neg_uint32_st_negative_value
 #axiomsClean VeriTile.Tests.TileScaleUint32StoreCut.neg_uint32_st_overflow_value
+#axiomsClean VeriTile.Tests.TileScaleUint32StoreCut.neg_uint32_st_int64_refused
 #axiomsClean VeriTile.Tests.TileScaleUint32StoreCut.neg_uint32_st_non_integer_value
 #axiomsClean VeriTile.Tests.TileScaleUint32StoreCut.neg_uint32_st_signed_layout_conflict
 #axiomsClean VeriTile.Tests.TileScaleUint32StoreCut.neg_uint32_st_non_global
@@ -559,9 +600,19 @@ info: Trust assumptions used by VeriTile.TileLang.Scale.Nested.threadLaunchAtWit
 -/
 #guard_msgs in #print_trust_assumptions VeriTile.TileLang.Scale.Nested.threadLaunchAtWithUint32GuardAndStore_of_not_guard_and_st
 /--
+info: Trust assumptions used by VeriTile.TileLang.Scale.Uint32StoreCut.uint32StoreCell_int64_refused:
+  none
+-/
+#guard_msgs in #print_trust_assumptions VeriTile.TileLang.Scale.Uint32StoreCut.uint32StoreCell_int64_refused
+/--
 info: Trust assumptions used by VeriTile.Tests.TileScaleUint32StoreCut.k19_u32_last_arriver_emits_st:
   none
 -/
 #guard_msgs in #print_trust_assumptions VeriTile.Tests.TileScaleUint32StoreCut.k19_u32_last_arriver_emits_st
+/--
+info: Trust assumptions used by VeriTile.Tests.TileScaleUint32StoreCut.neg_uint32_st_int64_refused:
+  none
+-/
+#guard_msgs in #print_trust_assumptions VeriTile.Tests.TileScaleUint32StoreCut.neg_uint32_st_int64_refused
 
 end VeriTile.Tests.TileScaleUint32StoreCut
