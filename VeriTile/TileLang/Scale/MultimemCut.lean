@@ -6,22 +6,37 @@ import VeriTile.TileLang.Scale.ResolverProgram
 
 Scope and fail-closed boundaries (TileScale pin `71e71457`):
 - **`T.multimem_ld_reduce` is refused fail-closed for every call** until floating-point reduction
-  semantics land (owner lists 71/72). No exact-real floating-point reduction and no `int32`
-  reduction are modeled here; Part C1 (`one_shot` `bf16` pilot upgrade) waits on FP.
+  semantics land (`#1677`–`#1691`, zenan; owner lists 71/72). No exact-real floating-point
+  reduction and no `int32` reduction are modeled here; Part C1 (`one_shot` `bf16` pilot upgrade)
+  waits on FP.
 - **`T.multimem_st(src, dst)`** (`tilelang/language/distributed/multimem.py:54-83`,
-  `src/op/multimem.cc:35-43,311-341`) is modeled strictly as a typed bit-copy (zero arithmetic):
-  each owned element of the agent-local source region `src` is read via a plain load and broadcast
-  via `Scale.Mem.lowerMultimem .st` as W1 plain per-replica stores to every peer replica
-  `r ∈ 0 .. numRanks - 1` of the symmetric global slice `dst`.
+  `src/op/multimem.cc:35-43,228-244,311-341,475-477`) is modeled strictly as a typed bit-copy (zero
+  arithmetic): each owned element of the `local.fragment` source buffer `src` is read via a plain
+  load and broadcast via `Scale.Mem.lowerMultimem .st` as W1 plain per-replica stores to every peer
+  replica `r ∈ 0 .. numRanks - 1` of the symmetric global slice `dst`.
+- **Source buffer restrictions (`src/op/multimem.cc:228-244,475-477`):**
+  - `src` must reside in `local.fragment` of the issuing CTA (`Space.fragment c`); `.shared`,
+    `.global`, `.local`, `.barrier`, `.tmem`, and foreign-CTA `.fragment` sources are refused
+    fail-closed.
+  - `src` must cover the whole declared `local.fragment` buffer starting at offset `0`
+    (`src.base.offset = 0`, `src.base = baseView.base`, and `src.axes = baseView.axes`); partial
+    or offset subslices (such as `acc4[2:4]` or `acc4[0:2]`) are refused fail-closed.
+  - For packed 16-bit dtypes (`.fp16`, `.bf16`), the last extent of `src.axes` must be even
+    (`ax.extent % 2 = 0`, `src/op/multimem.cc:240-244`); odd last extents (including 2D shapes such
+    as `[2, 3]` with even total count) are refused fail-closed.
 - **Pin-admissible dtypes only (`src/op/multimem.cc:35-43`, `DTypeToTag`):** `T.multimem_st`
   accepts only `.fp32`, `.fp16`, and `.bf16`. Every other dtype (including `.int`, `.real`,
   `.nat`, `.bool`, `.f8e4`, `.f8e5`) is refused fail-closed.
 - **Thread ownership (`src/op/multimem.cc:311-341`):**
-  - `.cta c` executes as a whole-CTA operation over all `0 .. n - 1` elements (requiring `n` to be
-    a positive multiple of the 32-bit vector width: `1` for `.fp32`, `2` for `.fp16` / `.bf16`).
-  - `.thread c g t` requires `SyncCut.threadsOf q.names = .ok B` and `t < B`, assigns each 32-bit
-    vector unit `i / vec` uniquely to owner thread `(i / vec) % B` (`threadElems B vec n t`), and
-    refuses any thread with no owned element (`threadElems = []`) fail-closed.
+  - `.cta c` executes as a whole-CTA operation over all `0 .. n - 1` elements for `.fp32`, `.fp16`,
+    and `.bf16`.
+  - `.thread c g t` is admitted ONLY for packed 16-bit dtypes (`.fp16` and `.bf16`), requiring
+    `SyncCut.threadsOf q.names = .ok B` and `t < B`, and assigning each 32-bit packed pair `i / 2`
+    uniquely to owner thread `(i / 2) % B` (`threadElems B 2 n t`). `.thread` agents on `.fp32` are
+    refused fail-closed because `.fp32` thread ownership requires inferred fragment layout.
+  - **Fail-closed coverage gap (non-blocking):** threads with no owned pair (`threadElems = []`)
+    are refused fail-closed (`"multimem_st thread has no owned element"`), whereas at pin
+    `71e7145` (`src/op/multimem.cc:809`) those threads are predicated off as a no-op.
   - `.group` and `.rank` agents are refused fail-closed.
 - **Ordering boundary:** every emitted group is a singleton (`tail = []`, satisfying `CASGroup`
   and `SoundLaunch.groups`), and every emitted access has `.plain` mode (W1: zero `SyncEdge`).
@@ -37,9 +52,9 @@ open VeriTile.Triton (MemCell TileDType)
 /-! ## Fail-closed refusal message for `T.multimem_ld_reduce` -/
 
 /-- Exact fail-closed refusal message returned for every `T.multimem_ld_reduce` cut until
-floating-point reduction semantics land (owner lists 71/72). -/
+floating-point reduction semantics land (`#1677`–`#1691`, zenan; owner lists 71/72). -/
 def ldReduceRefusal : String :=
-  "T.multimem_ld_reduce is refused until floating-point reduction semantics land (owner lists 71/72)"
+  "T.multimem_ld_reduce is refused until floating-point reduction semantics land (#1677-#1691, zenan; owner lists 71/72)"
 
 /-! ## Reserved cursor state bindings -/
 
@@ -94,14 +109,29 @@ def arg? (args : List Argument) (key : Name) (index : Nat) : Option Value :=
     | .keyword k v => if k == key then some v else none
     | _ => none
 
-/-- Check whether `sp` is local to and accessible by agent `a` without peer remapping. -/
-def isLocalSpace (a : Agent) : Space → Bool
-  | .global r => r == a.rankOf
-  | .shared c | .fragment c | .barrier c | .tmem c => a.cta? == some c
-  | .local c t =>
-    match a with
-    | .thread c' _ t' => c == c' && t == t'
-    | _ => Bool.false
+/-- Check whether `sp` is a `local.fragment` buffer owned by agent `a`'s CTA
+(`src/op/multimem.cc:475-477`). Refuses `.shared`, `.global`, `.local`, `.barrier`, `.tmem`,
+and foreign-CTA `.fragment` fail-closed. -/
+def isLocalFragment (a : Agent) : Space → Bool
+  | .fragment c => a.cta? == some c
+  | _ => Bool.false
+
+/-- Check whether `src` covers the whole declared buffer `baseView` starting at offset `0`
+(`src/op/multimem.cc:228-244`). -/
+def isWholeZeroBased (baseView src : Expr.Region) : Bool :=
+  src.base.offset == 0 && src.base == baseView.base && src.axes == baseView.axes
+
+/-- Check whether `r` is a packed 16-bit dtype (`.fp16` or `.bf16`). -/
+def isPacked16 : TileDType → Bool
+  | .fp16 | .bf16 => Bool.true
+  | _ => Bool.false
+
+/-- Check whether the innermost (last) extent of `r.axes` is even
+(`src/op/multimem.cc:240-244`, packed 16-bit path). -/
+def hasEvenLastExtent (r : Expr.Region) : Bool :=
+  match r.axes.getLast? with
+  | some ax => ax.extent % 2 == 0
+  | none => Bool.false
 
 /-- Physical replica addresses of a global cell `p` across all ranks `0 .. numRanks - 1`. -/
 def replicaAddrs (p : Addr) (numRanks : Nat) : List Addr :=
@@ -182,14 +212,17 @@ def selectAddrs (addrs : List Addr) (idxs : List Nat) : List Addr :=
   idxs.filterMap fun i => addrs[i]?
 
 /-- Select the element indices in `0 .. n - 1` owned by agent `a` for a `T.multimem_st` of `n`
-elements with 32-bit vector width `vec`:
-- `.cta _`: owns every element `0 .. n - 1` (whole-CTA model);
-- `.thread _ _ t`: requires `SyncCut.threadsOf names = .ok B` and `t < B`, and owns only
-  `threadElems B vec n t` (each 32-bit vector unit has one owner `(i / vec) % B`; threads with no
-  owned element are refused fail-closed);
+elements with dtype `dtype`:
+- `.cta _`: owns every element `0 .. n - 1` (whole-CTA model, for `.fp32`, `.fp16`, `.bf16`);
+- `.thread _ _ t`: admitted ONLY for packed 16-bit dtypes (`.fp16`, `.bf16`), requiring
+  `SyncCut.threadsOf names = .ok B` and `t < B`, and owning only `threadElems B 2 n t` (each
+  32-bit packed pair has one owner `(i / 2) % B`; threads with no owned pair are refused
+  fail-closed). `.thread` on `.fp32` is refused fail-closed because `.fp32` thread ownership
+  requires inferred fragment layout;
 - `.group _ _` / `.rank _`: refused fail-closed. -/
-def ownedElems (names : List (Name × Expr.Scalar)) (a : Agent) (vec n : Nat) :
+def ownedElems (names : List (Name × Expr.Scalar)) (a : Agent) (dtype : TileDType) (n : Nat) :
     Except String (List Nat) := do
+  let vec := vecElems dtype
   unless 0 < vec && n % vec = 0 do
     throw "multimem_st element count must be a multiple of the 32-bit vector width"
   match a with
@@ -197,11 +230,17 @@ def ownedElems (names : List (Name × Expr.Scalar)) (a : Agent) (vec n : Nat) :
     if 0 < n then .ok (List.range n)
     else throw "multimem operand is empty"
   | .thread _ _ t =>
-    let B ← SyncCut.threadsOf names
-    unless t < B do throw "multimem_st thread index out of block bounds"
-    let idxs := threadElems B vec n t
-    if idxs.isEmpty then throw "multimem_st thread has no owned element"
-    else .ok idxs
+    match dtype with
+    | .fp16 | .bf16 =>
+      let B ← SyncCut.threadsOf names
+      unless t < B do throw "multimem_st thread index out of block bounds"
+      let idxs := threadElems B vec n t
+      if idxs.isEmpty then throw "multimem_st thread has no owned element"
+      else .ok idxs
+    | .fp32 =>
+      throw "multimem_st fp32 thread ownership requires inferred fragment layout"
+    | _ =>
+      throw "unsupported multimem_st dtype (expected fp32, fp16, or bf16)"
   | .group _ _ | .rank _ =>
     throw "multimem_st needs a CTA or thread agent"
 
@@ -421,6 +460,23 @@ end VeriTile.TileLang.Scale.MultimemCut
 namespace VeriTile.TileLang.Scale.Cursor
 open Lean VeriTile.Dist VeriTile.TileLang.Exec
 
+/-- Evaluate a whole-buffer (`buf`) or indexed/sliced (`buf[lo:hi, ...]`) multimem source operand
+from lexical cursor bindings only, returning both the underlying declared buffer view and the
+selected region. -/
+noncomputable def evalMultimemSrc (q : Cursor) : Value → Except String (Expr.Region × Expr.Region)
+  | .ident n =>
+    match q.names.lookup n with
+    | some (.region r) => .ok (r, r)
+    | _ => .error s!"unknown multimem buffer {n}"
+  | .index n cs => do
+    unless (Params.indicesNames cs).isEmpty do
+      throw "multimem operand indices must be lexical"
+    let some (.region view) := q.names.lookup n
+      | throw s!"unknown multimem buffer {n}"
+    let sel ← view.select (← Expr.subscripts (q.frame (.single default)) cs)
+    return (view, sel)
+  | _ => .error "expected a buffer or slice multimem operand"
+
 /-- Evaluate a whole-buffer (`buf`) or indexed/sliced (`buf[lo:hi, ...]`) multimem operand from
 lexical cursor bindings only (no `DistState` read). -/
 noncomputable def evalMultimemRegion (q : Cursor) : Value → Except String Expr.Region
@@ -437,7 +493,9 @@ noncomputable def evalMultimemRegion (q : Cursor) : Value → Except String Expr
   | _ => .error "expected a buffer or slice multimem operand"
 
 /-- Validate and plan `T.multimem_st(src, dst)` from lexical cursor bindings only, enforcing
-pin-admissible dtypes (`.fp32`, `.fp16`, `.bf16`) and single-owner element assignment. -/
+`local.fragment` whole-buffer zero-offset source, even last extent for packed 16-bit dtypes,
+pin-admissible dtypes (`.fp32`, `.fp16`, `.bf16`), and single-owner element assignment (with
+`.thread` restricted to packed `.fp16` / `.bf16`). -/
 noncomputable def multimemStPlan (q : Cursor) (a : Agent) (args : List Argument) :
     Except String MultimemCut.StPlan := do
   match a with
@@ -449,12 +507,14 @@ noncomputable def multimemStPlan (q : Cursor) (a : Agent) (args : List Argument)
   let some dstExpr := MultimemCut.arg? args `dst 1 | throw "missing multimem_st destination"
   let numRanks ← MemCut.ranksOf q.names
   unless a.rankOf < numRanks do throw "multimem actor rank outside world size"
-  let src ← q.evalMultimemRegion srcExpr
+  let (srcBase, src) ← q.evalMultimemSrc srcExpr
   let dst ← q.evalMultimemRegion dstExpr
-  unless MultimemCut.isLocalSpace a src.base.space do
-    throw "multimem_st source is not accessible to this agent"
+  unless MultimemCut.isLocalFragment a src.base.space do
+    throw "multimem_st source must be a local.fragment buffer"
   unless dst.base.space == .global a.rankOf do
     throw "multimem_st destination must be a global buffer on the local rank"
+  unless MultimemCut.isWholeZeroBased srcBase src do
+    throw "multimem_st source must cover the whole fragment buffer starting at offset 0"
   unless src.extents == dst.extents do
     throw "multimem source and destination shapes differ"
   unless decide (src.dtype = dst.dtype) && src.int64 == dst.int64 do
@@ -464,7 +524,9 @@ noncomputable def multimemStPlan (q : Cursor) (a : Agent) (args : List Argument)
   let allSrc := src.addrs
   let allDst := dst.addrs
   unless !allSrc.isEmpty do throw "multimem operand is empty"
-  let idxs ← MultimemCut.ownedElems q.names a (MultimemCut.vecElems src.dtype) allSrc.length
+  unless !MultimemCut.isPacked16 src.dtype || MultimemCut.hasEvenLastExtent src do
+    throw "multimem_st packed 16-bit source requires an even last extent"
+  let idxs ← MultimemCut.ownedElems q.names a src.dtype allSrc.length
   return ⟨MultimemCut.selectAddrs allSrc idxs, MultimemCut.selectAddrs allDst idxs,
     src.dtype, numRanks⟩
 
@@ -479,7 +541,7 @@ def multimemDone (q : Cursor) : Cursor :=
   { q with names := MultimemCut.clear q.names }
 
 /-- UNSIGNED (#2596). `T.multimem_ld_reduce` is refused fail-closed for every call until
-floating-point reduction semantics land (owner lists 71/72). -/
+floating-point reduction semantics land (`#1677`–`#1691`, zenan; owner lists 71/72). -/
 def resolveMultimemLdReduce (_q : Cursor) (_s : Statement) (_a : Agent)
     (_args : List Argument) : Except String (Next (Except String Cursor)) :=
   .error MultimemCut.ldReduceRefusal

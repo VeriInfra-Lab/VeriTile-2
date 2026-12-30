@@ -14,9 +14,9 @@ Coverage:
      arithmetic), proving exact local plain loads from `acc`, exact W1 plain broadcast stores to
      every replica `0 .. W - 1`, and clean resumption with reserved bindings cleared.
 - **Positive multi-thread ownership witnesses (`src/op/multimem.cc:311-341`):**
-  2. Disjoint per-thread element ownership across `B = 2` threads on a 4-element `.bf16` slice
-     (thread 0 owns `[0, 1]`, thread 1 owns `[2, 3]`) and a 4-element `.fp32` slice (thread 0 owns
-     `[0, 2]`, thread 1 owns `[1, 3]`).
+  2. Disjoint per-thread element ownership across `B = 2` threads on a whole 4-element `.bf16`
+     `local.fragment` (thread 0 owns `[0, 1]`, thread 1 owns `[2, 3]`) and `.fp16` whole fragment;
+     `.thread` on `.fp32` is refused fail-closed (`neg_st_thread_fp32_refused`, probe `p6`).
 - **Program-layer & metatheorem witnesses (concrete, zero open premises):**
   3. `Cursor.programWithMultimem` (local `T.alloc_fragment` prefix + `T.multimem_st` cut),
      `Nested.programWithMultimem` (branch-nested `T.multimem_st`), `Unroll.programWithMultimem`
@@ -25,13 +25,21 @@ Coverage:
      W1 no-`SyncEdge`.
 - **Fail-closed negative controls (exact refusal strings):**
   4. Universal refusal of `T.multimem_ld_reduce` (`.bf16` `oneShot` shape, `.int`, `.fp32`, and
-     non-`ADD` reduce ops);
+     non-`ADD` reduce ops) with exact FP-track refusal (`#1677`–`#1691`, zenan);
   5. Unsupported dtypes on `T.multimem_st` (`.int`, `.real`, `.bool`, `.f8e4`, `.f8e5`);
-  6. Thread-ownership controls including the thread-0 vs thread-5 probe on a 2-element `.bf16`
+  6. `.thread` on `.fp32` refused fail-closed (`neg_st_thread_fp32_refused`, probe `p6`);
+  7. Non-`local.fragment` source buffers refused fail-closed (`neg_st_non_fragment_src`: probes
+     `p3` shared source and `p4` local-rank global source, plus foreign-rank global and
+     foreign-CTA fragment sources);
+  8. Subslice / non-zero-offset sources and odd last extent on packed 16-bit sources refused
+     fail-closed (`neg_st_subslice_and_odd_extent`: probes `p5` CTA on `acc4[2:4]`, `p5t` thread 0
+     on `acc4[2:4]`, prefix subslice `acc4[0:2]`, and 2D `[2, 3]` fragment with even total count
+     `6` but odd last extent `3`);
+  9. Thread-ownership controls including the thread-0 vs thread-5 probe on a 2-element `.bf16`
      slice (`thread 0` succeeds with `load acc[0]`, `thread 5` is refused with no owned element),
-     missing `#block_threads`, `t ≥ B`, non-multiple vector count, and `.group`/`.rank` agents;
-  7. Non-global destination, foreign-rank operand, dtype/shape/arity mismatch, empty slice, and
-     zero/missing world size. -/
+     missing `#block_threads`, `t ≥ B`, odd 1D `[3]` `.bf16`, and `.group`/`.rank` agents;
+  10. Non-global destination, foreign-rank destination, dtype/shape/arity mismatch, empty fragment,
+      and zero/missing world size. -/
 
 namespace VeriTile.Tests.TileScaleCursorMultimem
 open Lean VeriTile.Dist VeriTile.TileLang VeriTile.TileLang.Exec VeriTile.TileLang.Scale
@@ -61,12 +69,13 @@ private def sharedBuf (r bx : Nat) (name : String) (shape : List Nat) (dtype : T
     Expr.Scalar :=
   .region ⟨⟨.shared (cta r bx), ⟨name⟩, 0⟩, Expr.denseAxes shape, dtype, Bool.false⟩
 
-/-- Frame for rank `r` of `W`, CTA `bx`, with `mcast_buf`, `result`, `acc`, `acc4`, `acc3`,
-`acc_f32`, `sh_buf`, `foreign_buf`, scalar `offset`, and optional `#block_threads`. -/
+/-- Frame for rank `r` of `W`, CTA `bx`, with `mcast_buf`, `mcast2x3`, `result`, `acc`, `acc4`,
+`acc3`, `acc0`, `acc2x3`, `acc_f32`, `sh_buf`, `foreign_buf`, `foreign_frag`, scalar `offset`,
+and optional `#block_threads`. -/
 def testFrame (W r bx : Nat) (dtype : TileDType) (offsetVal : Nat := 2)
     (includeRanks : Bool := Bool.true) (blockThreads : Option Nat := none) : Expr.Frame :=
   { memory := .single default
-    fixed := [`bx, `offset, `mcast_buf, `result, `acc, `acc4, `acc3]
+    fixed := [`bx, `offset, `mcast_buf, `mcast2x3, `result, `acc, `acc4, `acc3, `acc0, `acc2x3]
     floats := none
     names := (if includeRanks then [(MemCut.ranksName, Expr.Scalar.integer W)] else []) ++
       (match blockThreads with
@@ -75,12 +84,16 @@ def testFrame (W r bx : Nat) (dtype : TileDType) (offsetVal : Nat := 2)
       [(`bx, .integer bx),
        (`offset, .integer offsetVal),
        (`mcast_buf, globalBuf r "mcast_buf" [12] dtype),
+       (`mcast2x3, globalBuf r "mcast2x3" [2, 3] dtype),
        (`result, globalBuf r "result" [12] dtype),
        (`foreign_buf, globalBuf (r + 1) "mcast_buf" [12] dtype),
        (`acc, fragBuf r bx "acc" [2] dtype),
        (`acc4, fragBuf r bx "acc4" [4] dtype),
        (`acc3, fragBuf r bx "acc3" [3] dtype),
+       (`acc0, fragBuf r bx "acc0" [0] dtype),
+       (`acc2x3, fragBuf r bx "acc2x3" [2, 3] dtype),
        (`acc_f32, fragBuf r bx "acc_f32" [2] .fp32),
+       (`foreign_frag, fragBuf r (bx + 1) "foreign_frag" [2] dtype),
        (`sh_buf, sharedBuf r bx "sh_buf" [2] dtype)] }
 
 /-- Slice `bx * block_N : (bx + 1) * block_N` (modeled on `oneShot` in `Kernels.lean`). -/
@@ -232,27 +245,27 @@ theorem st_thread_bf16_disjoint (u0 u1 u2 u3 : ℝ) :
        some ([z1], Bool.false)) := by
   refine ⟨by rfl', by rfl'⟩
 
-/-- `W = 2`, `B = 2` threads, `4` `.fp32` elements (`vecElems = 1`): thread 0 owns `[0, 2]` and
-thread 1 owns `[1, 3]` (strictly disjoint, one owner per element). -/
-theorem st_thread_fp32_disjoint (u0 u1 u2 u3 : ℝ) :
-    let f := testFrame 2 0 0 .fp32 4 Bool.true (some 2)
-    trace (threadWorker 0 0 0) [[fp32Cell u0], [], [], [fp32Cell u2], [], []]
+/-- `W = 2`, `B = 2` threads, `4` `.fp16` elements (`2` `f16x2` pairs): thread 0 owns `[0, 1]`
+and thread 1 owns `[2, 3]` (strictly disjoint, one owner per element). -/
+theorem st_thread_fp16_disjoint (u0 u1 u2 u3 : ℝ) :
+    let f := testFrame 2 0 0 .fp16 4 Bool.true (some 2)
+    trace (threadWorker 0 0 0) [[fp16Cell u0], [], [], [fp16Cell u1], [], []]
         (Cursor.start f [twoShotSt 4 `acc4, z1]) =
       ([(.access .load ⟨.fragment (cta 0 0), ⟨"acc4"⟩, 0⟩ .plain, .noValue),
-        (.access .store ⟨.global 0, ⟨"mcast_buf"⟩, 4⟩ .plain, .store (.of .fp32 (some u0))),
-        (.access .store ⟨.global 1, ⟨"mcast_buf"⟩, 4⟩ .plain, .store (.of .fp32 (some u0))),
-        (.access .load ⟨.fragment (cta 0 0), ⟨"acc4"⟩, 2⟩ .plain, .noValue),
-        (.access .store ⟨.global 0, ⟨"mcast_buf"⟩, 6⟩ .plain, .store (.of .fp32 (some u2))),
-        (.access .store ⟨.global 1, ⟨"mcast_buf"⟩, 6⟩ .plain, .store (.of .fp32 (some u2)))],
+        (.access .store ⟨.global 0, ⟨"mcast_buf"⟩, 4⟩ .plain, .store (.of .fp16 (some u0))),
+        (.access .store ⟨.global 1, ⟨"mcast_buf"⟩, 4⟩ .plain, .store (.of .fp16 (some u0))),
+        (.access .load ⟨.fragment (cta 0 0), ⟨"acc4"⟩, 1⟩ .plain, .noValue),
+        (.access .store ⟨.global 0, ⟨"mcast_buf"⟩, 5⟩ .plain, .store (.of .fp16 (some u1))),
+        (.access .store ⟨.global 1, ⟨"mcast_buf"⟩, 5⟩ .plain, .store (.of .fp16 (some u1)))],
        some ([z1], Bool.false)) ∧
-    trace (threadWorker 0 0 1) [[fp32Cell u1], [], [], [fp32Cell u3], [], []]
+    trace (threadWorker 0 0 1) [[fp16Cell u2], [], [], [fp16Cell u3], [], []]
         (Cursor.start f [twoShotSt 4 `acc4, z1]) =
-      ([(.access .load ⟨.fragment (cta 0 0), ⟨"acc4"⟩, 1⟩ .plain, .noValue),
-        (.access .store ⟨.global 0, ⟨"mcast_buf"⟩, 5⟩ .plain, .store (.of .fp32 (some u1))),
-        (.access .store ⟨.global 1, ⟨"mcast_buf"⟩, 5⟩ .plain, .store (.of .fp32 (some u1))),
+      ([(.access .load ⟨.fragment (cta 0 0), ⟨"acc4"⟩, 2⟩ .plain, .noValue),
+        (.access .store ⟨.global 0, ⟨"mcast_buf"⟩, 6⟩ .plain, .store (.of .fp16 (some u2))),
+        (.access .store ⟨.global 1, ⟨"mcast_buf"⟩, 6⟩ .plain, .store (.of .fp16 (some u2))),
         (.access .load ⟨.fragment (cta 0 0), ⟨"acc4"⟩, 3⟩ .plain, .noValue),
-        (.access .store ⟨.global 0, ⟨"mcast_buf"⟩, 7⟩ .plain, .store (.of .fp32 (some u3))),
-        (.access .store ⟨.global 1, ⟨"mcast_buf"⟩, 7⟩ .plain, .store (.of .fp32 (some u3)))],
+        (.access .store ⟨.global 0, ⟨"mcast_buf"⟩, 7⟩ .plain, .store (.of .fp16 (some u3))),
+        (.access .store ⟨.global 1, ⟨"mcast_buf"⟩, 7⟩ .plain, .store (.of .fp16 (some u3)))],
        some ([z1], Bool.false)) := by
   refine ⟨by rfl', by rfl'⟩
 
@@ -436,11 +449,85 @@ theorem neg_st_int32_refused :
       .error "unsupported multimem_st dtype (expected fp32, fp16, or bf16)" := by
   refine ⟨by rfl', by rfl', by rfl', by rfl', by rfl'⟩
 
-/-- Negative 3 (Thread-ownership probe): on a 2-element `.bf16` slice (`1` `bf16x2` unit) in an
-8-thread CTA, thread 0 owns `[0, 1]` and starts with `load acc[0]`, whereas thread 5 owns NO
+/-- Negative 3 (`.thread` on `.fp32`, probe `p6`): `.thread` agents on `.fp32` `T.multimem_st`
+are refused fail-closed (both thread 0 and thread 1 of `B = 2` on `fp32` `acc4`), while whole-CTA
+`.cta` on `.fp32` remains admitted (`st_w2_fp32`). -/
+theorem neg_st_thread_fp32_refused :
+    let f := testFrame 2 0 0 .fp32 4 Bool.true (some 2)
+    cutResult f (twoShotSt 4 `acc4) (.thread (cta 0 0) 0 0) =
+      .error "multimem_st fp32 thread ownership requires inferred fragment layout" ∧
+    cutResult f (twoShotSt 4 `acc4) (.thread (cta 0 0) 0 1) =
+      .error "multimem_st fp32 thread ownership requires inferred fragment layout" := by
+  refine ⟨by rfl', by rfl'⟩
+
+/-- Negative 4 (Non-`local.fragment` sources, probes `p3` & `p4`, `src/op/multimem.cc:475-477`):
+shared source (`p3`), local-rank global source (`p4`), foreign-rank global source, and foreign-CTA
+fragment source are all refused fail-closed with the exact `local.fragment` refusal string. -/
+theorem neg_st_non_fragment_src :
+    let f := testFrame 2 0 0 .bf16 4
+    cutResult f
+      (.invoke `T.multimem_st [.pos (.ident `sh_buf), .pos (.index `mcast_buf [twoShotSlice 2])])
+      (.cta (cta 0 0)) =
+      .error "multimem_st source must be a local.fragment buffer" ∧
+    cutResult f
+      (.invoke `T.multimem_st
+        [.pos (.index `result [.slice (some (.integer 0)) (some (.integer 2))]),
+         .pos (.index `mcast_buf [twoShotSlice 2])])
+      (.cta (cta 0 0)) =
+      .error "multimem_st source must be a local.fragment buffer" ∧
+    cutResult (testFrame 3 0 1 .bf16)
+      (.invoke `T.multimem_st
+        [.pos (.index `foreign_buf [twoShotSlice 2]),
+         .pos (.index `mcast_buf [twoShotSlice 2])]) =
+      .error "multimem_st source must be a local.fragment buffer" ∧
+    cutResult f
+      (.invoke `T.multimem_st
+        [.pos (.ident `foreign_frag), .pos (.index `mcast_buf [twoShotSlice 2])])
+      (.cta (cta 0 0)) =
+      .error "multimem_st source must be a local.fragment buffer" := by
+  refine ⟨by rfl', by rfl', by rfl', by rfl'⟩
+
+/-- Negative 5 (Whole-fragment offset-0 & even last extent, probes `p5` & `p5t`,
+`src/op/multimem.cc:228-244`):
+- `p5`: CTA on `T.multimem_st(acc4[2:4], mcast_buf[4:6])` (`.bf16`) refused;
+- `p5t`: thread 0 (`B = 2`) on `T.multimem_st(acc4[2:4], mcast_buf[4:6])` (`.bf16`) refused
+  (never emits `load acc4[2]`);
+- prefix subslice `acc4[0:2]` (offset `0`, not whole buffer) refused;
+- 2D `[2, 3]` fragment (`total = 6` even, last extent `3` odd) on `.bf16` refused for both CTA
+  and thread agents. -/
+theorem neg_st_subslice_and_odd_extent :
+    let f := testFrame 2 0 0 .bf16 4 Bool.true (some 2)
+    let sub24 : Statement := .invoke `T.multimem_st [
+      .pos (.index `acc4 [.slice (some (.integer 2)) (some (.integer 4))]),
+      .pos (.index `mcast_buf [twoShotSlice 2])
+    ]
+    let sub02 : Statement := .invoke `T.multimem_st [
+      .pos (.index `acc4 [.slice (some (.integer 0)) (some (.integer 2))]),
+      .pos (.index `mcast_buf [twoShotSlice 2])
+    ]
+    let st2x3 : Statement := .invoke `T.multimem_st [
+      .pos (.ident `acc2x3),
+      .pos (.ident `mcast2x3)
+    ]
+    cutResult f sub24 (.cta (cta 0 0)) =
+      .error "multimem_st source must cover the whole fragment buffer starting at offset 0" ∧
+    cutResult f sub24 (.thread (cta 0 0) 0 0) =
+      .error "multimem_st source must cover the whole fragment buffer starting at offset 0" ∧
+    headEmission ((Cursor.programWithMultimem (threadWorker 0 0 0) layout).next
+        (.ok (Cursor.start f [sub24])) (.single default)) = none ∧
+    cutResult f sub02 (.cta (cta 0 0)) =
+      .error "multimem_st source must cover the whole fragment buffer starting at offset 0" ∧
+    cutResult f st2x3 (.cta (cta 0 0)) =
+      .error "multimem_st packed 16-bit source requires an even last extent" ∧
+    cutResult f st2x3 (.thread (cta 0 0) 0 0) =
+      .error "multimem_st packed 16-bit source requires an even last extent" := by
+  refine ⟨by rfl', by rfl', by rfl', by rfl', by rfl', by rfl'⟩
+
+/-- Negative 6 (Thread-ownership probe): on a 2-element `.bf16` whole fragment (`1` `bf16x2` unit)
+in an 8-thread CTA, thread 0 owns `[0, 1]` and starts with `load acc[0]`, whereas thread 5 owns NO
 element and is refused fail-closed (never emits `load acc[0]`). Also checks missing
-`#block_threads`, out-of-bounds thread index `t ≥ B`, non-multiple vector count (`3` `.bf16`),
-and `.group`/`.rank` agents. -/
+`#block_threads`, out-of-bounds thread index `t ≥ B`, odd 1D extent (`3` `.bf16`), and
+`.group`/`.rank` agents. -/
 theorem neg_st_thread5_no_element :
     let f8 := testFrame 2 0 0 .bf16 4 Bool.true (some 8)
     headEmission ((Cursor.programWithMultimem (threadWorker 0 0 0) layout).next
@@ -454,29 +541,24 @@ theorem neg_st_thread5_no_element :
     cutResult f8 (twoShotSt 2) (.thread (cta 0 0) 0 8) =
       .error "multimem_st thread index out of block bounds" ∧
     cutResult f8 (twoShotSt 3 `acc3) (.cta (cta 0 0)) =
-      .error "multimem_st element count must be a multiple of the 32-bit vector width" ∧
+      .error "multimem_st packed 16-bit source requires an even last extent" ∧
     cutResult f8 (twoShotSt 2) (.group (cta 0 0) 0) =
       .error "multimem_st needs a CTA or thread agent" ∧
     cutResult f8 (twoShotSt 2) (.rank 0) =
       .error "multimem_st needs a CTA or thread agent" := by
   refine ⟨by rfl', by rfl', by rfl', by rfl', by rfl', by rfl', by rfl'⟩
 
-/-- Negative 4: shared or foreign-rank destinations and foreign-rank sources are refused
-fail-closed on `T.multimem_st`. -/
+/-- Negative 7: shared or foreign-rank destinations are refused fail-closed on `T.multimem_st`. -/
 theorem neg_nonGlobal_multimem_st_refused :
     cutResult (testFrame 3 0 1 .bf16)
       (.invoke `T.multimem_st [.pos (.ident `acc), .pos (.ident `sh_buf)]) =
       .error "multimem_st destination must be a global buffer on the local rank" ∧
     cutResult (testFrame 3 0 1 .bf16)
       (.invoke `T.multimem_st [.pos (.ident `acc), .pos (.index `foreign_buf [twoShotSlice 2])]) =
-      .error "multimem_st destination must be a global buffer on the local rank" ∧
-    cutResult (testFrame 3 0 1 .bf16)
-      (.invoke `T.multimem_st [.pos (.index `foreign_buf [twoShotSlice 2]),
-        .pos (.index `mcast_buf [twoShotSlice 2])]) =
-      .error "multimem_st source is not accessible to this agent" := by
-  refine ⟨by rfl', by rfl', by rfl'⟩
+      .error "multimem_st destination must be a global buffer on the local rank" := by
+  refine ⟨by rfl', by rfl'⟩
 
-/-- Negative 5: dtype mismatch, shape mismatch, wrong arity, and empty slice are refused
+/-- Negative 8: dtype mismatch, shape mismatch, wrong arity, and empty fragment are refused
 fail-closed on `T.multimem_st`. -/
 theorem neg_dtype_shape_arity_refused :
     cutResult (testFrame 3 0 1 .bf16)
@@ -490,12 +572,12 @@ theorem neg_dtype_shape_arity_refused :
       .error "invalid multimem_st arguments" ∧
     cutResult (testFrame 3 0 1 .bf16)
       (.invoke `T.multimem_st
-        [.pos (.index `acc [.slice (some (.integer 0)) (some (.integer 0))]),
+        [.pos (.ident `acc0),
          .pos (.index `mcast_buf [.slice (some (.integer 2)) (some (.integer 2))])]) =
       .error "multimem operand is empty" := by
   refine ⟨by rfl', by rfl', by rfl', by rfl'⟩
 
-/-- Negative 6: `numRanks = 0` and missing `#num_ranks` are refused fail-closed on
+/-- Negative 9: `numRanks = 0` and missing `#num_ranks` are refused fail-closed on
 `T.multimem_st`. -/
 theorem neg_zero_numRanks_refused :
     cutResult (testFrame 0 0 1 .bf16 4) (twoShotSt 2) =
@@ -511,7 +593,7 @@ theorem neg_zero_numRanks_refused :
 #axiomsClean VeriTile.Tests.TileScaleCursorMultimem.st_w2_fp16
 #axiomsClean VeriTile.Tests.TileScaleCursorMultimem.st_w2_fp32
 #axiomsClean VeriTile.Tests.TileScaleCursorMultimem.st_thread_bf16_disjoint
-#axiomsClean VeriTile.Tests.TileScaleCursorMultimem.st_thread_fp32_disjoint
+#axiomsClean VeriTile.Tests.TileScaleCursorMultimem.st_thread_fp16_disjoint
 #axiomsClean VeriTile.Tests.TileScaleCursorMultimem.cursor_programWithMultimem_st
 #axiomsClean VeriTile.Tests.TileScaleCursorMultimem.nested_programWithMultimem_branch
 #axiomsClean VeriTile.Tests.TileScaleCursorMultimem.unroll_programWithMultimem_loop
@@ -520,6 +602,9 @@ theorem neg_zero_numRanks_refused :
 #axiomsClean VeriTile.Tests.TileScaleCursorMultimem.multimem_st_witness_no_syncEdge
 #axiomsClean VeriTile.Tests.TileScaleCursorMultimem.neg_ld_reduce_refused_all
 #axiomsClean VeriTile.Tests.TileScaleCursorMultimem.neg_st_int32_refused
+#axiomsClean VeriTile.Tests.TileScaleCursorMultimem.neg_st_thread_fp32_refused
+#axiomsClean VeriTile.Tests.TileScaleCursorMultimem.neg_st_non_fragment_src
+#axiomsClean VeriTile.Tests.TileScaleCursorMultimem.neg_st_subslice_and_odd_extent
 #axiomsClean VeriTile.Tests.TileScaleCursorMultimem.neg_st_thread5_no_element
 #axiomsClean VeriTile.Tests.TileScaleCursorMultimem.neg_nonGlobal_multimem_st_refused
 #axiomsClean VeriTile.Tests.TileScaleCursorMultimem.neg_dtype_shape_arity_refused
