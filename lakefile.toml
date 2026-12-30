@@ -1024,6 +1024,7 @@ globs = [
   "tests.lean.TileScaleGetBlockRaceAndLoop",
   "tests.lean.TileScaleCursorMultimem",
   "tests.lean.TileScaleUnifiedScaleLaunch",
+  "tests.lean.TileScaleUnifiedUnrollAgreement",
   "tests.lean.TileScaleThreadReturn",
   "tests.lean.TileScaleThreadReturnLaunch",
   "tests.lean.TileScaleScalarRewrite",
