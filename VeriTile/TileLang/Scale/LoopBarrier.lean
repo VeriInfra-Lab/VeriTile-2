@@ -27,17 +27,21 @@ untouched).
        across the barrier group (explicitly naming the group-uniformity obligation: read-only
        `is_token_in_rank` for K25/K26 sender loops, and broadcast `shared_channel_tail_idx` after
        `DD:461`/`DD:703` for K25/K26 receiver loops; empty `[]` for K28).
-   - **Divergence through `break`/`continue`/`return` and `.role` bodies (F1-b, R1a, R1b, R1d,
-     R1e):** `checkS`/`checkL` track `mayExit : Bool`, propagate inner `uniY`/`uniN` out of uniform
-     branches (`if u' then uniY && uniN else uni && !(exitY || exitN)` so nested
-     `if True: [if tx == 0: break]` flips `uni` to `false` for subsequent barriers, R1b), pre-scan
-     every `.loop` and `.whileLoop` body for a divergent `break` (`FlowOut.divBreak`, R1a) so a
-     thread-dependent `break` even AFTER a barrier forces the whole loop body to be checked at
-     `uni = false` and refuses any barrier inside it with `divergentBarrierRefusal`, refuse `.ret`
-     in a checked body with `returnInCheckedBodyRefusal` (R1d), refuse nested `.kernel` statements
-     with `nestedKernelInCheckedBodyRefusal` (#3098), and propagate any exit inside a
-     `.role` body (checked at `uni = false`) to the enclosing block and loop divergence check
-     (R1e).
+   - **Divergence through `break`/`continue`/`return`/`T.thread_return()` and `.role` bodies
+     (F1-b, R1a, R1b, R1d, R1e, #2596):** `checkS`/`checkL` track `mayExit : Bool`, propagate inner
+     `uniY`/`uniN` out of uniform branches (`if u' then uniY && uniN else uni && !(exitY || exitN)`
+     so nested `if True: [if tx == 0: break]` or `if True: [if tx == 0: T.thread_return()]` flips
+     `uni` to `false` for subsequent barriers, R1b), pre-scan every `.loop` and `.whileLoop` body
+     for a divergent `break` or `T.thread_return()` (`FlowOut.divBreak`, `FlowOut.divRet`, R1a) so
+     a thread-dependent `break` or `T.thread_return()` even AFTER a barrier forces the whole loop
+     body to be checked at `uni = false` and refuses any barrier inside it with
+     `divergentBarrierRefusal`, propagate thread-exiting `T.thread_return()` across enclosing loops
+     (`divRet := rBody.divRet || (rBody.divBreak && rBody.mayRet)`), refuse `.ret` unconditionally
+     in a checked body with `returnInCheckedBodyRefusal` (R1d) while admitting uniform
+     `T.thread_return()` and refusing divergent `T.thread_return()` before/around a barrier with
+     `divergentBarrierRefusal` (#2596), refuse nested `.kernel` statements with
+     `nestedKernelInCheckedBodyRefusal` (#3098), and propagate any exit inside a `.role` body
+     (checked at `uni = false`) to the enclosing block and loop divergence check (R1e).
    - **Named-barrier operand check (F1-b, R6b):** `T.sync_threads(id, count)` requires both
      positional operands: `count` must be group-uniform (refusing `lane_id`, `tx`, etc.). When
      `spec.groupId = some gid`, `id` MUST be `.ident gid` (refusing constant ids such as
@@ -80,7 +84,7 @@ open Lean VeriTile.TileLang VeriTile.TileLang.Exec
 namespace LoopBarrier
 
 /-- Refusal message when `T.sync_threads` occurs under a thread-dependent condition or after a
-thread-dependent `break`/`continue`. -/
+thread-dependent `break`/`continue`/`T.thread_return()`. -/
 def divergentBarrierRefusal : String :=
   "sync_threads under a thread-dependent condition"
 
@@ -196,13 +200,21 @@ def groupUniformAs (spec : BarrierGroupConfig) (u : List Name) : List Argument �
   | .keyword _ v :: xs => groupUniformV spec u v && groupUniformAs spec u xs
 end
 
-/-- Summary of a statement's effect on `(u, uni, mayExit, divBreak, contU)`:
+/-- Summary of a statement's effect on `(u, uni, mayExit, divBreak, mayRet, divRet, contU)`:
 - `u`: scalar names group-uniform on normal fallthrough;
 - `uni`: whether normal fallthrough is still group-uniform (flips to `false` after a non-uniform
-  branch that can `break` or `continue`, and propagates through enclosing uniform branches);
-- `mayExit`: whether a `break` or `continue` can exit the enclosing loop from this statement;
-- `divBreak`: whether a `break` targeting the immediately enclosing loop occurs under `uni = false`
-  (so some threads can exit the loop permanently before the next iteration's barrier, review R1a);
+  branch that can `break`, `continue`, or `T.thread_return()`, and propagates through enclosing
+  uniform branches);
+- `mayExit`: whether a `break`, `continue`, or `T.thread_return()` can exit the enclosing loop or
+  thread from this statement;
+- `divBreak`: whether a `break` or `T.thread_return()` targeting/exiting the immediately enclosing
+  loop occurs under `uni = false` (so some threads can leave the loop permanently before the next
+  iteration's barrier, review R1a / #2596);
+- `mayRet`: whether a thread-terminating `T.thread_return()` (or `.ret`) appears anywhere in this
+  statement, including inside nested loops;
+- `divRet`: whether a thread-terminating `T.thread_return()` (or `.ret`) can execute under
+  divergent control flow (propagates across enclosing loops because a returned thread never
+  reconverges after a loop);
 - `contU`: optional intersection of uniform scalar sets at every `continue` site exiting the
   immediately enclosing loop (used to compute sound fixed-point loop invariants). -/
 private structure FlowOut where
@@ -210,6 +222,8 @@ private structure FlowOut where
   uni : Bool
   mayExit : Bool
   divBreak : Bool
+  mayRet : Bool
+  divRet : Bool
   contU : Option (List Name)
 
 private def mergeOptU : Option (List Name) → Option (List Name) → Option (List Name)
@@ -234,48 +248,57 @@ private def fixWhileStep (step : List Name → FlowOut) (u : List Name) : Nat �
 
 mutual
 private def propS (spec : BarrierGroupConfig) (u : List Name) (uni : Bool) : Statement → FlowOut
-  | .breakLoop => ⟨u, uni, Bool.true, !uni, none⟩
-  | .continueLoop => ⟨u, uni, Bool.true, Bool.false, some (if uni then u else [])⟩
-  | .ret _ => ⟨u, uni, Bool.true, !uni, none⟩
+  | .breakLoop => ⟨u, uni, Bool.true, !uni, Bool.false, Bool.false, none⟩
+  | .continueLoop => ⟨u, uni, Bool.true, Bool.false, Bool.false, Bool.false, some (if uni then u else [])⟩
+  | .ret _ => ⟨u, uni, Bool.true, !uni, Bool.true, !uni, none⟩
+  | .invoke `T.thread_return _ => ⟨u, uni, Bool.true, !uni, Bool.true, !uni, none⟩
   | .assign (.variable n) v =>
-    ⟨if uni && spec.groupId != some n && groupUniformV spec u v then addName u n else dropNames u [n], uni, Bool.false, Bool.false, none⟩
+    ⟨if uni && spec.groupId != some n && groupUniformV spec u v then addName u n else dropNames u [n], uni, Bool.false, Bool.false, Bool.false, Bool.false, none⟩
   | .assign (.unpack ns) v =>
-    ⟨if uni && (match spec.groupId with | some g => !ns.contains g | none => Bool.true) && groupUniformV spec u v then ns ++ u else dropNames u ns, uni, Bool.false, Bool.false, none⟩
+    ⟨if uni && (match spec.groupId with | some g => !ns.contains g | none => Bool.true) && groupUniformV spec u v then ns ++ u else dropNames u ns, uni, Bool.false, Bool.false, Bool.false, Bool.false, none⟩
   | .update (.variable n) _ v =>
-    ⟨if uni && spec.groupId != some n && u.contains n && groupUniformV spec u v then u else dropNames u [n], uni, Bool.false, Bool.false, none⟩
-  | .annotate n _ _ => ⟨dropNames u [n], uni, Bool.false, Bool.false, none⟩
-  | .invoke `T.ld (.pos _ :: .pos (.ident n) :: _) => ⟨dropNames u [n], uni, Bool.false, Bool.false, none⟩
+    ⟨if uni && spec.groupId != some n && u.contains n && groupUniformV spec u v then u else dropNames u [n], uni, Bool.false, Bool.false, Bool.false, Bool.false, none⟩
+  | .annotate n _ _ => ⟨dropNames u [n], uni, Bool.false, Bool.false, Bool.false, Bool.false, none⟩
+  | .invoke `T.ld (.pos _ :: .pos (.ident n) :: _) => ⟨dropNames u [n], uni, Bool.false, Bool.false, Bool.false, Bool.false, none⟩
   | .branch c yes no =>
     let u' := uni && groupUniformV spec u c
     let ry := propL spec u u' yes
     let rn := propL spec u u' no
     let uAfter := intersectNames ry.u rn.u
     let uniAfter := if u' then ry.uni && rn.uni else uni && !(ry.mayExit || rn.mayExit)
-    ⟨uAfter, uniAfter, ry.mayExit || rn.mayExit, ry.divBreak || rn.divBreak, mergeOptU ry.contU rn.contU⟩
-  | .loop bs _ _ body =>
+    ⟨uAfter, uniAfter, ry.mayExit || rn.mayExit, ry.divBreak || rn.divBreak,
+      ry.mayRet || rn.mayRet, ry.divRet || rn.divRet, mergeOptU ry.contU rn.contU⟩
+  | .loop bs _ args body =>
     let w := bs ++ Params.writtenList body
     let uDrop := dropNames u w
-    ⟨uDrop, uni, Bool.false, Bool.false, none⟩
+    let uArgs := groupUniformAs spec uDrop args
+    let bsSafe := bs.filter (fun b => spec.groupId != some b)
+    let uBody := (if uArgs then bsSafe else []) ++ uDrop
+    let rBody := propL spec uBody (uni && uArgs) body
+    let divRet := rBody.divRet || (rBody.divBreak && rBody.mayRet)
+    ⟨uDrop, uni && !divRet, rBody.mayRet, divRet, rBody.mayRet, divRet, none⟩
   | .whileLoop c body =>
     let uFix := fixWhileStep (fun u' => propL spec u' Bool.true body) u (u.length + 1)
     let rBody := propL spec uFix (uni && groupUniformV spec uFix c) body
     let cUni := uni && groupUniformV spec uFix c && !rBody.divBreak
-    if cUni then ⟨uFix, uni, Bool.false, Bool.false, none⟩
-    else ⟨dropNames u (Params.writtenList body), uni, Bool.false, Bool.false, none⟩
+    let divRet := rBody.divRet || (rBody.divBreak && rBody.mayRet)
+    if cUni then ⟨uFix, uni && !divRet, rBody.mayRet, divRet, rBody.mayRet, divRet, none⟩
+    else ⟨dropNames u (Params.writtenList body), uni && !divRet, rBody.mayRet, divRet, rBody.mayRet, divRet, none⟩
   | .role _ body =>
     let w := Params.writtenList body
     let r := propL spec (dropNames u w) Bool.false body
-    ⟨dropNames u w, uni && !r.mayExit, r.mayExit, r.divBreak, r.contU⟩
+    ⟨dropNames u w, uni && !r.mayExit, r.mayExit, r.divBreak, r.mayRet, r.divRet, r.contU⟩
   | .kernel _ bs body =>
-    ⟨dropNames u (bs ++ Params.writtenList body), uni, Bool.false, Bool.false, none⟩
-  | _ => ⟨u, uni, Bool.false, Bool.false, none⟩
+    ⟨dropNames u (bs ++ Params.writtenList body), uni, Bool.false, Bool.false, Bool.false, Bool.false, none⟩
+  | _ => ⟨u, uni, Bool.false, Bool.false, Bool.false, Bool.false, none⟩
 
 private def propL (spec : BarrierGroupConfig) (u : List Name) (uni : Bool) : List Statement → FlowOut
-  | [] => ⟨u, uni, Bool.false, Bool.false, none⟩
+  | [] => ⟨u, uni, Bool.false, Bool.false, Bool.false, Bool.false, none⟩
   | s :: ss =>
     let r1 := propS spec u uni s
     let r2 := propL spec r1.u r1.uni ss
-    ⟨r2.u, r2.uni, r1.mayExit || r2.mayExit, r1.divBreak || r2.divBreak, mergeOptU r1.contU r2.contU⟩
+    ⟨r2.u, r2.uni, r1.mayExit || r2.mayExit, r1.divBreak || r2.divBreak,
+      r1.mayRet || r2.mayRet, r1.divRet || r2.divRet, mergeOptU r1.contU r2.contU⟩
 end
 
 private def fixWhileU (spec : BarrierGroupConfig) (u : List Name) (fuel : Nat) (body : List Statement) : List Name :=
@@ -304,7 +327,7 @@ def checkS (spec : BarrierGroupConfig) (u : List Name) (uni : Bool) :
           if idOk then .ok (u, uni, Bool.false)
           else .error invalidBarrierIdRefusal
       | _ => .error badBarrierArityRefusal
-  | .breakLoop | .continueLoop =>
+  | .breakLoop | .continueLoop | .invoke `T.thread_return _ =>
     .ok (u, uni, Bool.true)
   | .ret _ =>
     .error returnInCheckedBodyRefusal
@@ -330,14 +353,16 @@ def checkS (spec : BarrierGroupConfig) (u : List Name) (uni : Bool) :
     let uBody := (if uArgs then bsSafe else []) ++ uOuter
     let rBody := propL spec uBody (uni && uArgs) body
     let _ ← checkL spec uBody (uni && uArgs && !rBody.divBreak) body
-    return (uOuter, uni, Bool.false)
+    let divRet := rBody.divRet || (rBody.divBreak && rBody.mayRet)
+    return (uOuter, uni && !divRet, rBody.mayRet)
   | .whileLoop c body => do
     let uFix := fixWhileU spec u (u.length + 1) body
     let cUni := groupUniformV spec uFix c
     let rBody := propL spec uFix (uni && cUni) body
     let _ ← checkL spec uFix (uni && cUni && !rBody.divBreak) body
+    let divRet := rBody.divRet || (rBody.divBreak && rBody.mayRet)
     let uAfter := if uni && cUni && !rBody.divBreak then uFix else dropNames u (Params.writtenList body)
-    return (uAfter, uni, Bool.false)
+    return (uAfter, uni && !divRet, rBody.mayRet)
   | .role _ body => do
     let w := Params.writtenList body
     let (_, _, exitR) ← checkL spec (dropNames u w) Bool.false body
@@ -550,6 +575,27 @@ theorem checkLoopBarriers_nested_kernel_refused (spec : BarrierGroupConfig) (gri
     checkLoopBarriers spec (.kernel grid bs body :: rest) =
       .error nestedKernelInCheckedBodyRefusal := by
   simp [checkLoopBarriers, checkL, checkS, Bind.bind, Except.bind]
+
+/-- A non-uniform `if c: T.thread_return()` before a barrier fails `checkLoopBarriers` with
+`divergentBarrierRefusal` (#2596). -/
+theorem checkLoopBarriers_thread_return_before_sync_refused (spec : BarrierGroupConfig) (c : Value)
+    (retArgs syncArgs : List Argument) (rest : List Statement)
+    (hnu : groupUniformV spec spec.uniformScalars c = Bool.false) :
+    checkLoopBarriers spec
+        (.branch c [.invoke `T.thread_return retArgs] [] :: .invoke `T.sync_threads syncArgs :: rest) =
+      .error divergentBarrierRefusal := by
+  simp [checkLoopBarriers, checkL, checkS, hnu, Bind.bind, Except.bind, Pure.pure, Except.pure]
+
+/-- A uniform `if c: T.thread_return()` before a CTA-wide `T.sync_threads()` stays admitted under a
+CTA-wide spec (`spec.groupId = none`) (#2596 positive control). -/
+theorem checkLoopBarriers_uniform_thread_return_before_cta_sync_ok (spec : BarrierGroupConfig)
+    (c : Value) (retArgs : List Argument)
+    (hgid : spec.groupId = none)
+    (hu : groupUniformV spec spec.uniformScalars c = Bool.true) :
+    checkLoopBarriers spec
+        [.branch c [.invoke `T.thread_return retArgs] [], .invoke `T.sync_threads []] =
+      .ok () := by
+  simp [checkLoopBarriers, checkL, checkS, hu, hgid, Bind.bind, Except.bind, Pure.pure, Except.pure]
 
 end LoopBarrier
 end VeriTile.TileLang.Scale
