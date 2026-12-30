@@ -31,6 +31,12 @@ witness, fail-closed negative controls, and axiom/trust audits for
      `Nested.threadLaunchAtWithMixedCopy` (full per-thread launch on the mixed body, verifying
      `start`, `FootprintSound`, frame preservation, Segment 1 local update, and remote `next` cut).
   3. Exact frozen agreement on a body with neither `T.copy` nor `T.atomic_add`.
+  4. Exact single-cut agreement witnesses:
+     - `PeerCopyCut`-only body (flat + branch-nested) across `Cursor`, `Nested`, `Unroll`, and
+       `Nested.threadLaunchAtWithMixedCopy` vs `Nested.threadLaunchAtWithPeerCopy`.
+     - `LocalNormalCopy`-only body (plain + literal `-1`, flat + branch-nested + `T.atomic_add`)
+       across `Cursor` (`LocalNormalCopy.cursorProgram`), `Nested`, `Unroll`, and per-thread
+       launch (`LocalNormalCopy.threadLaunchWithLocalNormalCopy`).
 - **Fail-closed negative controls (exact refusal strings)**:
   - Remote `T.copy` errors (unaligned offset, CTA agent, two remote PEs, TMA shared) -> exact
     `PeerCopyCut` refusal strings.
@@ -41,7 +47,9 @@ witness, fail-closed negative controls, and axiom/trust audits for
   - Dynamic `dst_pe = m1` (runtime `m1 = -1`): syntactic literal `-1` routes to `LocalNormalCopy`,
     while dynamic `-1` routes to `PeerCopyCut` and fails closed with `"non-literal peer -1"`.
   - Direct cut-resolver call on local normal `T.copy` -> `MixedCopyDispatch.localCopyNotACutRefusal`.
-  - `T.atomic_add` (statement and assignment forms) -> exact `PeerCopyCut.atomicAddRefusal`. -/
+  - `T.atomic_add` (statement and assignment forms) -> exact `PeerCopyCut.atomicAddRefusal`.
+  - Mixed body (`mixedBody`): neither `PeerCopyCut`-only nor `LocalNormalCopy`-only; both
+    single-cut programs fail closed on `mixedBody` while `Cursor.programWithMixedCopy` succeeds. -/
 
 namespace VeriTile.Tests.TileScaleMixedCopy
 open Lean VeriTile.Dist VeriTile.TileLang VeriTile.TileLang.Exec VeriTile.TileLang.Scale
@@ -860,6 +868,135 @@ theorem pos_frozen_agreement_no_copy_or_atomic_add :
   exact ⟨(Cursor.programWithMixedCopy_eq_program_of_noCopyOrAtomicAdd worker0 emptyLayout _ hno).1,
          (Nested.programWithMixedCopy_eq_program_of_noCopyOrAtomicAdd worker0 emptyLayout _ hno).1⟩
 
+/-- **P4 (`PeerCopyCut`-only body agreement witness):**
+On a `PeerCopyCut`-only body (`[remotePushStmt, syncStmt]`) and a branch-nested `PeerCopyCut`-only
+body, `MixedCopyDispatch` agrees identically (`segment`, `next`, and launch `start`) with
+`PeerCopyCut` at `Cursor` (both CTA default and per-thread libraries), `Nested`, `Unroll`, and
+`Nested.threadLaunchAtWithMixedCopy` vs `Nested.threadLaunchAtWithPeerCopy`. -/
+theorem pos_peerCopy_only_agreement_witness (env : Dist.Launch Unit) (σ₀ σ : DistState) :
+    let peerOnlyBody : List Statement := [remotePushStmt, syncStmt]
+    let peerBranchBody : List Statement := [.branch (.boolean Bool.true) [remotePushStmt] [syncStmt]]
+    let pFlat := Cursor.start (mkFrame0 σ) peerOnlyBody []
+    let pBranch := Cursor.start (mkFrame0 σ) peerBranchBody []
+    let threads : Agent → Option ScaleArgs := fun a => if a = thread0 then some scaleArgs0 else none
+    let lMixed := Nested.threadLaunchAtWithMixedCopy plan2 env σ₀ threads peerOnlyBody []
+    let lPeer := Nested.threadLaunchAtWithPeerCopy plan2 env σ₀ threads peerOnlyBody []
+    Macro.anyNestedList isLocalNormalCopyStmt peerOnlyBody = Bool.false ∧
+    Macro.anyNestedList isLocalNormalCopyStmt peerBranchBody = Bool.false ∧
+    (Cursor.programWithMixedCopy worker0 emptyLayout).segment (.ok pFlat) =
+      (Cursor.programWithPeerCopy worker0 emptyLayout).segment (.ok pFlat) ∧
+    (Cursor.programWithMixedCopy worker0 emptyLayout).next (.ok pFlat) σ =
+      (Cursor.programWithPeerCopy worker0 emptyLayout).next (.ok pFlat) σ ∧
+    (Cursor.programWithMixedCopy worker0 emptyLayout threadLib).segment (.ok pFlat) =
+      (Cursor.programWithPeerCopy worker0 emptyLayout
+        (Ops.threadLibraryAt worker0.mode worker0.support worker0.rounding plan2)).segment (.ok pFlat) ∧
+    (Nested.programWithMixedCopy worker0 emptyLayout).segment (.ok pBranch) =
+      (Nested.programWithPeerCopy worker0 emptyLayout).segment (.ok pBranch) ∧
+    (Nested.programWithMixedCopy worker0 emptyLayout).next (.ok pBranch) σ =
+      (Nested.programWithPeerCopy worker0 emptyLayout).next (.ok pBranch) σ ∧
+    (Unroll.programWithMixedCopy worker0 emptyLayout).segment (.ok pBranch) =
+      (Unroll.programWithPeerCopy worker0 emptyLayout).segment (.ok pBranch) ∧
+    (Unroll.programWithMixedCopy worker0 emptyLayout).next (.ok pBranch) σ =
+      (Unroll.programWithPeerCopy worker0 emptyLayout).next (.ok pBranch) σ ∧
+    lMixed.start = lPeer.start ∧
+    (lMixed.program thread0).segment (.ok pFlat) = (lPeer.program thread0).segment (.ok pFlat) ∧
+    (lMixed.program thread0).next (.ok pFlat) σ = (lPeer.program thread0).next (.ok pFlat) σ := by
+  have hFlat : Macro.anyNestedList isLocalNormalCopyStmt [remotePushStmt, syncStmt] = Bool.false := by
+    decide
+  have hBranch : Macro.anyNestedList isLocalNormalCopyStmt
+      [.branch (.boolean Bool.true) [remotePushStmt] [syncStmt]] = Bool.false := by
+    decide
+  have hCur := Cursor.programWithMixedCopy_eq_peerCopy worker0 emptyLayout
+    (p := Cursor.start (mkFrame0 σ) [remotePushStmt, syncStmt] []) hFlat
+  have hCurTh := Cursor.programWithMixedCopy_eq_peerCopy_thread worker0 emptyLayout plan2
+    (p := Cursor.start (mkFrame0 σ) [remotePushStmt, syncStmt] []) hFlat
+  have hNest := Nested.programWithMixedCopy_eq_peerCopy worker0 emptyLayout
+    (p := Cursor.start (mkFrame0 σ) [.branch (.boolean Bool.true) [remotePushStmt] [syncStmt]] []) hBranch
+  have hUnr := Unroll.programWithMixedCopy_eq_peerCopy worker0 emptyLayout
+    (p := Cursor.start (mkFrame0 σ) [.branch (.boolean Bool.true) [remotePushStmt] [syncStmt]] []) hBranch
+  have hLaunch := Nested.threadLaunchAtWithMixedCopy_eq_peerCopy plan2 env σ₀
+    (fun a => if a = thread0 then some scaleArgs0 else none) [] none hFlat
+  have hLProg := hLaunch.2 thread0 (.ok (Cursor.start (mkFrame0 σ) [remotePushStmt, syncStmt] []))
+    (fun p hp => by cases hp; exact hFlat)
+  exact ⟨hFlat, hBranch, hCur.1, hCur.2 σ, hCurTh.1, hNest.1, hNest.2 σ, hUnr.1, hUnr.2 σ,
+    hLaunch.1, hLProg.1, hLProg.2 σ⟩
+
+/-- **P5 (`LocalNormalCopy`-only body agreement witness):**
+On a `LocalNormalCopy`-only body combining literal `-1` Regime A, literal `-1` Regime B, plain
+`T.copy`, and `T.sync_threads()`, plus a branch-nested `LocalNormalCopy`-only body (and a body
+containing `T.atomic_add`), `MixedCopyDispatch` agrees identically (`segment` and `next`) with
+`LocalNormalCopy` across `Cursor` (`LocalNormalCopy.cursorProgram`), `Nested`, `Unroll`, and
+per-thread launch (`LocalNormalCopy.threadLaunchWithLocalNormalCopy`). -/
+theorem pos_localNormalCopy_only_agreement_witness (env : Dist.Launch Unit) (σ₀ σ : DistState) :
+    let localOnlyBody : List Statement :=
+      [localDstNeg1Stmt, localBothNeg1ToLocalStmt, plainLocalCopyStmt, syncStmt]
+    let localBranchBody : List Statement :=
+      [.branch (.boolean Bool.true) [localDstNeg1Stmt, syncStmt] [plainLocalCopyStmt]]
+    let atomLocalBody : List Statement :=
+      [localDstNeg1Stmt, .invoke `T.atomic_add [.pos (elem1 `dst 0), .pos (.integer 1)]]
+    let pFlat := Cursor.start (mkFrame0 σ) localOnlyBody []
+    let pBranch := Cursor.start (mkFrame0 σ) localBranchBody []
+    let pAtom := Cursor.start (mkFrame0 σ) atomLocalBody []
+    let threads : Agent → Option ScaleArgs := fun a => if a = thread0 then some scaleArgs0 else none
+    let lMixed := Nested.threadLaunchAtWithMixedCopy plan2 env σ₀ threads localOnlyBody []
+    let lLocal := LocalNormalCopy.threadLaunchWithLocalNormalCopy plan2 env σ₀ threads localOnlyBody []
+    Macro.anyNestedList isRemotePeerCopyStmt localOnlyBody = Bool.false ∧
+    Macro.anyNestedList isRemotePeerCopyStmt localBranchBody = Bool.false ∧
+    Macro.anyNestedList isRemotePeerCopyStmt atomLocalBody = Bool.false ∧
+    (Cursor.programWithMixedCopy worker0 emptyLayout threadLib).segment (.ok pFlat) =
+      (LocalNormalCopy.cursorProgram worker0 emptyLayout threadLib).segment (.ok pFlat) ∧
+    (Cursor.programWithMixedCopy worker0 emptyLayout threadLib).next (.ok pFlat) σ =
+      (LocalNormalCopy.cursorProgram worker0 emptyLayout threadLib).next (.ok pFlat) σ ∧
+    (Cursor.programWithMixedCopy worker0 emptyLayout threadLib).segment (.ok pAtom) =
+      (LocalNormalCopy.cursorProgram worker0 emptyLayout threadLib).segment (.ok pAtom) ∧
+    (Cursor.programWithMixedCopy worker0 emptyLayout threadLib).next (.ok pAtom) σ =
+      (LocalNormalCopy.cursorProgram worker0 emptyLayout threadLib).next (.ok pAtom) σ ∧
+    (Nested.programWithMixedCopy worker0 emptyLayout threadLib).segment (.ok pBranch) =
+      (Nested.program worker0 emptyLayout threadLib).segment (.ok (LocalNormalCopy.normalizeCursor pBranch)) ∧
+    (Nested.programWithMixedCopy worker0 emptyLayout threadLib).next (.ok pBranch) σ =
+      (Nested.program worker0 emptyLayout threadLib).next (.ok (LocalNormalCopy.normalizeCursor pBranch)) σ ∧
+    (Unroll.programWithMixedCopy worker0 emptyLayout threadLib).segment (.ok pBranch) =
+      (Unroll.program worker0 emptyLayout threadLib).segment (.ok (LocalNormalCopy.normalizeCursor pBranch)) ∧
+    (Unroll.programWithMixedCopy worker0 emptyLayout threadLib).next (.ok pBranch) σ =
+      (Unroll.program worker0 emptyLayout threadLib).next (.ok (LocalNormalCopy.normalizeCursor pBranch)) σ ∧
+    (lMixed.program thread0).segment (.ok pFlat) =
+      (lLocal.program thread0).segment (.ok (LocalNormalCopy.normalizeCursor pFlat)) ∧
+    (lMixed.program thread0).next (.ok pFlat) σ =
+      (lLocal.program thread0).next (.ok (LocalNormalCopy.normalizeCursor pFlat)) σ := by
+  have hFlat : Macro.anyNestedList isRemotePeerCopyStmt
+      [localDstNeg1Stmt, localBothNeg1ToLocalStmt, plainLocalCopyStmt, syncStmt] = Bool.false := by
+    decide
+  have hBranch : Macro.anyNestedList isRemotePeerCopyStmt
+      [.branch (.boolean Bool.true) [localDstNeg1Stmt, syncStmt] [plainLocalCopyStmt]] = Bool.false := by
+    decide
+  have hAtom : Macro.anyNestedList isRemotePeerCopyStmt
+      [localDstNeg1Stmt, .invoke `T.atomic_add [.pos (elem1 `dst 0), .pos (.integer 1)]] = Bool.false := by
+    decide
+  have hCur := Cursor.programWithMixedCopy_eq_localNormalCopy worker0 emptyLayout threadLib
+    (p := Cursor.start (mkFrame0 σ)
+      [localDstNeg1Stmt, localBothNeg1ToLocalStmt, plainLocalCopyStmt, syncStmt] []) hFlat
+  have hCurAtom := Cursor.programWithMixedCopy_eq_localNormalCopy worker0 emptyLayout threadLib
+    (p := Cursor.start (mkFrame0 σ)
+      [localDstNeg1Stmt, .invoke `T.atomic_add [.pos (elem1 `dst 0), .pos (.integer 1)]] []) hAtom
+  have hNest := Nested.programWithMixedCopy_eq_localNormalCopy worker0 emptyLayout threadLib
+    (p := Cursor.start (mkFrame0 σ)
+      [.branch (.boolean Bool.true) [localDstNeg1Stmt, syncStmt] [plainLocalCopyStmt]] []) hBranch
+  have hUnr := Unroll.programWithMixedCopy_eq_localNormalCopy worker0 emptyLayout threadLib
+    (p := Cursor.start (mkFrame0 σ)
+      [.branch (.boolean Bool.true) [localDstNeg1Stmt, syncStmt] [plainLocalCopyStmt]] []) hBranch
+  have hNoLoop : Macro.anyNestedList (Unroll.loopHides [])
+      (LocalNormalCopy.normalizeLocalNormalCopyBody
+        [localDstNeg1Stmt, localBothNeg1ToLocalStmt, plainLocalCopyStmt, syncStmt]) = Bool.false := by
+    decide
+  have hLaunch := Nested.threadLaunchAtWithMixedCopy_program_eq_localNormalCopy plan2 env σ₀
+    (fun a => if a = thread0 then some scaleArgs0 else none)
+    [localDstNeg1Stmt, localBothNeg1ToLocalStmt, plainLocalCopyStmt, syncStmt] [] none thread0
+    (p := Cursor.start (mkFrame0 σ)
+      [localDstNeg1Stmt, localBothNeg1ToLocalStmt, plainLocalCopyStmt, syncStmt] [])
+    hFlat (.inl hNoLoop)
+  exact ⟨hFlat, hBranch, hAtom, hCur.1, hCur.2 σ, hCurAtom.1, hCurAtom.2 σ, hNest.1, hNest.2 σ,
+    hUnr.1, hUnr.2 σ, hLaunch.1, hLaunch.2 σ⟩
+
 /-! ## 4. Fail-Closed Negative Controls (Exact Refusal Strings) -/
 
 private noncomputable def cutOf (s : Statement) (a : Agent := thread0) : Except String Unit :=
@@ -953,6 +1090,79 @@ theorem neg_atomic_add_preserved :
       (.ok (Cursor.start (mkFrame0) [assignAtom] []))).run (.single default) = none :=
   ⟨rfl, rfl, by rfl', by rfl'⟩
 
+/-- **N6 (Tightness of single-cut predicates on `mixedBody`):**
+On `mixedBody` (which mixes `localDstNeg1Stmt` and `remotePushStmt`):
+- `isLocalNormalCopyStmt` holds somewhere in `mixedBody` (so `PeerCopyCut`-only agreement does not
+  apply), and `Cursor.programWithPeerCopy` fails closed (`segment.run = none`, refusing
+  `localDstNeg1Stmt` with `PeerCopyCut.noRemotePeRefusal`);
+- `isRemotePeerCopyStmt` holds somewhere in `mixedBody` (so `LocalNormalCopy`-only agreement does
+  not apply), and `LocalNormalCopy.cursorProgram` fails closed (`segment.run = none`, refusing
+  `remotePushStmt` at frozen `Cursor.resolveCut` with `"unsupported communication site"`);
+- Meanwhile `Cursor.programWithMixedCopy` succeeds on `mixedBody` (updates `tmp[0]`). -/
+theorem neg_mixed_body_neither_single_cut_only (σ : DistState) :
+    let p0 := Cursor.start (mkFrame0 σ) mixedBody []
+    Macro.anyNestedList isLocalNormalCopyStmt mixedBody = Bool.true ∧
+    Macro.anyNestedList isRemotePeerCopyStmt mixedBody = Bool.true ∧
+    ((Cursor.programWithPeerCopy worker0 emptyLayout
+      (Ops.threadLibraryAt worker0.mode worker0.support worker0.rounding plan2)).segment
+      (.ok p0)).run σ = none ∧
+    ((LocalNormalCopy.cursorProgram worker0 emptyLayout threadLib).segment (.ok p0)).run σ = none ∧
+    ∃ σ', ((Cursor.programWithMixedCopy worker0 emptyLayout threadLib).segment (.ok p0)).run σ =
+      some σ' := by
+  let p0 := Cursor.start (mkFrame0 σ) mixedBody []
+  have hhasLoc : Macro.anyNestedList isLocalNormalCopyStmt mixedBody = Bool.true := by decide
+  have hhasRem : Macro.anyNestedList isRemotePeerCopyStmt mixedBody = Bool.true := by decide
+  have hPeerNone : ((Cursor.programWithPeerCopy worker0 emptyLayout
+      (Ops.threadLibraryAt worker0.mode worker0.support worker0.rounding plan2)).segment
+      (.ok p0)).run σ = none := by
+    change ((p0.checkedEffectWithPeerCopy worker0 emptyLayout
+      (Ops.threadLibraryAt worker0.mode worker0.support worker0.rounding plan2)).run
+      (p0.frame σ)).toOption.map (·.memory) = none
+    have hpref : p0.localPrefix = .ok [] := rfl
+    have heff : (p0.effect worker0
+        (Ops.threadLibraryAt worker0.mode worker0.support worker0.rounding plan2)).run (p0.frame σ) =
+        .ok (p0.frame σ) := by
+      simp only [Cursor.effect, hpref, show p0.pending = none from rfl, LocalWord.writeback,
+        Fx.seq, Fx.ok, stmtsFx, bind, Except.bind]
+    have hcut : p0.cutAfterWithPeerCopy worker0 emptyLayout (p0.frame σ) =
+        .error PeerCopyCut.noRemotePeRefusal := by
+      show p0.cutAfterWith Cursor.resolveCutWithPeerCopy worker0 emptyLayout
+        { mkFrame0 with memory := σ } = .error PeerCopyCut.noRemotePeRefusal
+      rw [Cursor.cutAfterWith_memory]
+      rfl'
+    simp only [Cursor.checkedEffectWithPeerCopy, Cursor.checkedEffectWith, Fx.seq, Fx.cond, Fx.ok,
+      bind, Except.bind, heff,
+      show p0.cutAfterWith Cursor.resolveCutWithPeerCopy worker0 emptyLayout (p0.frame σ) =
+        p0.cutAfterWithPeerCopy worker0 emptyLayout (p0.frame σ) from rfl,
+      hcut, Except.toOption, Option.map]
+  have hLocNone : ((LocalNormalCopy.cursorProgram worker0 emptyLayout threadLib).segment
+      (.ok p0)).run σ = none := by
+    change ((LocalNormalCopy.cursorCheckedEffect worker0 p0 emptyLayout threadLib).run
+      (p0.frame σ)).toOption.map (·.memory) = none
+    have hpref : LocalNormalCopy.cursorLocalPrefix p0 = .ok [localDstNeg1Stmt] := rfl
+    have hc0 : ∀ f : Expr.Frame, f.names = scopedNames0 →
+        contractFor worker0.toContext f localDstNeg1Stmt thread0 threadLib =
+          .ok (Ops.threadCopyContract .triv thread0 gSrc gTmp 0 2 1) := by
+      intro f hf; simp only [contractFor, hf]; rfl
+    have hok0 : Ops.ThreadCopyOk thread0 gSrc gTmp 0 2 := ⟨by decide, rfl, rfl⟩
+    have hrun0 := Ops.Contract.run_eq_some_of_pre (σ := σ)
+      (Ops.threadCopyContract .triv thread0 gSrc gTmp 0 2 1) hok0
+    set σ₀' := (Ops.threadCopyContract .triv thread0 gSrc gTmp 0 2 1).effect σ
+    have hstmt0 : stmtFx worker0 localDstNeg1Stmt threadLib =
+        invokeFx worker0 localDstNeg1Stmt threadLib := rfl
+    have heff : (LocalNormalCopy.cursorEffect worker0 p0 threadLib).run (p0.frame σ) =
+        .ok { p0.frame σ with memory := σ₀' } := by
+      simp only [LocalNormalCopy.cursorEffect, hpref, show p0.pending = none from rfl,
+        LocalWord.writeback, Fx.seq, Fx.ok, stmtsFx, hstmt0, invokeFx, bind, Except.bind,
+        show worker0.agent = thread0 from rfl, hc0 (p0.frame σ) rfl, applyContract,
+        show (p0.frame σ).memory = σ from rfl, hrun0, pure, Except.pure]
+    have hcut : LocalNormalCopy.cursorCutAfter worker0 p0 emptyLayout
+        { p0.frame σ with memory := σ₀' } = .error "unsupported communication site" := rfl
+    simp only [LocalNormalCopy.cursorCheckedEffect, Fx.seq, Fx.cond, Fx.ok, bind, Except.bind,
+      heff, hcut, Except.toOption, Option.map]
+  obtain ⟨-, -, ⟨σ', hrun, -, -⟩, -⟩ := pos_mixed_body_cursor_seg1 σ
+  exact ⟨hhasLoc, hhasRem, hPeerNone, hLocNone, σ', hrun⟩
+
 /-! ## 5. Axiom & Trust-Assumption Audits -/
 
 #axiomsClean VeriTile.Tests.TileScaleMixedCopy.disjoint_and_partition_all_pe_combos
@@ -962,11 +1172,14 @@ theorem neg_atomic_add_preserved :
 #axiomsClean VeriTile.Tests.TileScaleMixedCopy.pos_mixed_no_syncEdge_witness
 #axiomsClean VeriTile.Tests.TileScaleMixedCopy.pos_nested_and_threadLaunchAt_mixed_witness
 #axiomsClean VeriTile.Tests.TileScaleMixedCopy.pos_frozen_agreement_no_copy_or_atomic_add
+#axiomsClean VeriTile.Tests.TileScaleMixedCopy.pos_peerCopy_only_agreement_witness
+#axiomsClean VeriTile.Tests.TileScaleMixedCopy.pos_localNormalCopy_only_agreement_witness
 #axiomsClean VeriTile.Tests.TileScaleMixedCopy.neg_remote_peer_copy_exact_refusals
 #axiomsClean VeriTile.Tests.TileScaleMixedCopy.neg_local_neg1_alloc_var_refused
 #axiomsClean VeriTile.Tests.TileScaleMixedCopy.neg_local_neg1_cta_refused
 #axiomsClean VeriTile.Tests.TileScaleMixedCopy.neg_dynamic_neg1_and_local_cut_guard
 #axiomsClean VeriTile.Tests.TileScaleMixedCopy.neg_atomic_add_preserved
+#axiomsClean VeriTile.Tests.TileScaleMixedCopy.neg_mixed_body_neither_single_cut_only
 
 /--
 info: Trust assumptions used by VeriTile.TileLang.Scale.MixedCopyDispatch.mixedCopy_disjoint_claim:
@@ -1039,5 +1252,71 @@ info: Trust assumptions used by VeriTile.Tests.TileScaleMixedCopy.pos_nested_and
   none
 -/
 #guard_msgs in #print_trust_assumptions VeriTile.Tests.TileScaleMixedCopy.pos_nested_and_threadLaunchAt_mixed_witness
+
+/--
+info: Trust assumptions used by VeriTile.TileLang.Scale.Cursor.programWithMixedCopy_eq_peerCopy:
+  none
+-/
+#guard_msgs in #print_trust_assumptions VeriTile.TileLang.Scale.Cursor.programWithMixedCopy_eq_peerCopy
+
+/--
+info: Trust assumptions used by VeriTile.TileLang.Scale.Nested.programWithMixedCopy_eq_peerCopy:
+  none
+-/
+#guard_msgs in #print_trust_assumptions VeriTile.TileLang.Scale.Nested.programWithMixedCopy_eq_peerCopy
+
+/--
+info: Trust assumptions used by VeriTile.TileLang.Scale.Unroll.programWithMixedCopy_eq_peerCopy:
+  none
+-/
+#guard_msgs in #print_trust_assumptions VeriTile.TileLang.Scale.Unroll.programWithMixedCopy_eq_peerCopy
+
+/--
+info: Trust assumptions used by VeriTile.TileLang.Scale.Nested.threadLaunchAtWithMixedCopy_eq_peerCopy:
+  none
+-/
+#guard_msgs in #print_trust_assumptions VeriTile.TileLang.Scale.Nested.threadLaunchAtWithMixedCopy_eq_peerCopy
+
+/--
+info: Trust assumptions used by VeriTile.TileLang.Scale.Cursor.programWithMixedCopy_eq_localNormalCopy:
+  none
+-/
+#guard_msgs in #print_trust_assumptions VeriTile.TileLang.Scale.Cursor.programWithMixedCopy_eq_localNormalCopy
+
+/--
+info: Trust assumptions used by VeriTile.TileLang.Scale.Nested.programWithMixedCopy_eq_localNormalCopy:
+  none
+-/
+#guard_msgs in #print_trust_assumptions VeriTile.TileLang.Scale.Nested.programWithMixedCopy_eq_localNormalCopy
+
+/--
+info: Trust assumptions used by VeriTile.TileLang.Scale.Unroll.programWithMixedCopy_eq_localNormalCopy:
+  none
+-/
+#guard_msgs in #print_trust_assumptions VeriTile.TileLang.Scale.Unroll.programWithMixedCopy_eq_localNormalCopy
+
+/--
+info: Trust assumptions used by VeriTile.TileLang.Scale.Nested.threadLaunchAtWithMixedCopy_program_eq_localNormalCopy:
+  none
+-/
+#guard_msgs in #print_trust_assumptions VeriTile.TileLang.Scale.Nested.threadLaunchAtWithMixedCopy_program_eq_localNormalCopy
+
+/--
+info: Trust assumptions used by VeriTile.Tests.TileScaleMixedCopy.pos_peerCopy_only_agreement_witness:
+  none
+-/
+#guard_msgs in #print_trust_assumptions VeriTile.Tests.TileScaleMixedCopy.pos_peerCopy_only_agreement_witness
+
+/--
+info: Trust assumptions used by VeriTile.Tests.TileScaleMixedCopy.pos_localNormalCopy_only_agreement_witness:
+  none
+-/
+#guard_msgs in #print_trust_assumptions VeriTile.Tests.TileScaleMixedCopy.pos_localNormalCopy_only_agreement_witness
+
+/--
+info: Trust assumptions used by VeriTile.Tests.TileScaleMixedCopy.neg_mixed_body_neither_single_cut_only:
+  none
+-/
+#guard_msgs in #print_trust_assumptions VeriTile.Tests.TileScaleMixedCopy.neg_mixed_body_neither_single_cut_only
 
 end VeriTile.Tests.TileScaleMixedCopy

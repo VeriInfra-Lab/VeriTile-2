@@ -27,8 +27,11 @@ This module provides:
 2. **Combined execution stack** (`Cursor.siteWithMixedCopy`, `Cursor.resolveCutWithMixedCopy`,
    `Cursor.programWithMixedCopy`, `Nested.programWithMixedCopy`, `Unroll.programWithMixedCopy`,
    `Nested.threadLaunchAtWithMixedCopy`), with footprint soundness, frame preservation, W1
-   no-`SyncEdge` preservation, `T.atomic_add` W6 refusal preservation, and exact agreement with
-   frozen `Cursor.program` / `Nested.program` when no `T.copy` or `T.atomic_add` appears.
+   no-`SyncEdge` preservation, `T.atomic_add` W6 refusal preservation, exact agreement with
+   frozen `Cursor.program` / `Nested.program` when no `T.copy` or `T.atomic_add` appears, and
+   exact agreement with each landed single-cut program (`PeerCopyCut` on bodies with no
+   `LocalNormalCopy`-claimed `T.copy`, and `LocalNormalCopy` on bodies with no
+   `PeerCopyCut`-claimed `T.copy`) across `Cursor`, `Nested`, `Unroll`, and per-thread launch.
 
 No DRF claim: footprints only; race freedom of mixed bodies (including remote-vs-local writes to
 one buffer) remains a launch-level obligation. -/
@@ -1481,6 +1484,2342 @@ theorem threadLaunchAtWithMixedCopy_frame {plan : Ops.FillPlan}
 
 end Nested
 
+/-! ## Agreement with `PeerCopyCut` and `LocalNormalCopy` on Single-Cut Bodies -/
+
+section SingleCutAgreementHelpers
+
+private def isCopyStmt : Statement → Bool
+  | .invoke `T.copy _ => Bool.true
+  | _ => Bool.false
+
+private theorem tileOpAt_contract_eq {mode : Mode} {n : Name} {args : List Argument}
+    {call : TileOpCall} (h : (Statement.invoke n args).tileOpAt mode = .ok call) :
+    call.contract = n := by
+  cases mode with
+  | tileScale => exact Exec.tileOpAt_tileScale_contract h
+  | tileLang =>
+    rw [Statement.tileOpAt_tileLang] at h
+    unfold Statement.tileOp at h
+    simp only [bind, Except.bind, pure, Except.pure] at h
+    repeat' split at h
+    all_goals (cases h; try rfl)
+
+private theorem contractFor_lib_eq_nonCopy (ctx : Worker) {lib₁ lib₂ : Ops.Library}
+    (hlib : ∀ m, m ≠ `T.copy → lib₁ m = lib₂ m)
+    (n : Name) (args : List Argument) (f : Expr.Frame)
+    (hnc : isCopyStmt (.invoke n args) = Bool.false) :
+    contractFor ctx.toContext f (.invoke n args) ctx.agent lib₁ =
+      contractFor ctx.toContext f (.invoke n args) ctx.agent lib₂ := by
+  have hne : n ≠ `T.copy := by
+    intro h
+    subst h
+    simp [isCopyStmt] at hnc
+  unfold contractFor
+  cases hc : (Statement.invoke n args).tileOpAt ctx.mode with
+  | error e => rfl
+  | ok call =>
+    have hcon : call.contract = n := tileOpAt_contract_eq hc
+    simp only [bind, Except.bind, hcon, hlib n hne]
+
+private theorem localLibraryWithMixedCopy_eq_libraryAt_nonCopy (mode : Mode)
+    (support : Ops.GemmSupport) (R : VeriTile.Triton.RoundingModel) {m : Name} (hm : m ≠ `T.copy) :
+    Cursor.localLibraryWithMixedCopy mode support R m = Ops.libraryAt mode support R m := by
+  unfold Cursor.localLibraryWithMixedCopy LocalNormalCopy.libraryWithLocalNormalCopy
+  split
+  · exact absurd rfl hm
+  · rfl
+
+private theorem threadLibraryWithMixedCopy_eq_threadLibraryAt_nonCopy (mode : Mode)
+    (support : Ops.GemmSupport) (R : VeriTile.Triton.RoundingModel) (plan : Ops.FillPlan)
+    {m : Name} (hm : m ≠ `T.copy) :
+    Cursor.threadLibraryWithMixedCopy mode support R plan m =
+      Ops.threadLibraryAt mode support R plan m := by
+  unfold Cursor.threadLibraryWithMixedCopy LocalNormalCopy.threadLibraryWithLocalNormalCopy
+  split
+  · exact absurd rfl hm
+  · rfl
+
+private theorem sizeOf_append_right_mc {α : Type} [SizeOf α] (a b : List α) :
+    sizeOf b ≤ sizeOf (a ++ b) := by
+  induction a with
+  | nil => exact Nat.le_refl _
+  | cons _ xs ih => simp only [List.cons_append, List.cons.sizeOf_spec]; omega
+
+private theorem dynamicCells_body_mc {cells signals : List Name} {bs : List Name} {it : Name}
+    {args : List Argument} {body B' : List Statement} {l' : LoopForm} {i' : Name}
+    (h : Unroll.dynamicCells? cells signals (.loop bs it args body) = some (l', i', B')) :
+    B' = body := by
+  simp only [Unroll.dynamicCells?] at h
+  split at h
+  · split at h
+    · split at h
+      · cases h; rfl
+      · cases h
+    · cases h
+  · cases h
+
+private theorem unitHead_inner_site {signals : List Name} {s : Statement} {i : Name} {v : Nat}
+    {Rb : List Statement} {t : Statement} {S : List Statement}
+    (hu : Unroll.unitHead? signals s = some (i, v, Rb, t, S))
+    (ht : (Unroll.unitHead? signals t).isSome = Bool.false) :
+    Cursor.site signals t = Bool.true := by
+  unfold Unroll.unitHead? at hu
+  split at hu
+  · split at hu
+    · split at hu
+      · rename_i hc
+        cases hu
+        simp only [Bool.and_eq_true, Bool.or_eq_true] at hc
+        rcases hc.2 with ⟨hsite, _⟩ | hsome
+        · exact hsite
+        · rw [ht] at hsome; cases hsome
+      · cases hu
+    · cases hu
+  · cases hu
+
+private theorem walk_ext_mc {W₁ W₂ : Walk} (hr : ∀ f, W₁.run f = W₂.run f)
+    (hR : ∀ f, W₁.reads f = W₂.reads f) (hW : ∀ f, W₁.writes f = W₂.writes f) :
+    W₁ = W₂ := by
+  cases W₁; cases W₂
+  congr <;> funext f
+  · exact hr f
+  · exact hR f
+  · exact hW f
+
+/-- Equivalence of `Walk` values up to error messages (preserving `.toOption`, `reads`, `writes`). -/
+private def WalkEq (W₁ W₂ : Walk) : Prop :=
+  (∀ f, (W₁.run f).toOption = (W₂.run f).toOption) ∧
+    (∀ f, W₁.reads f = W₂.reads f) ∧
+    (∀ f, W₁.writes f = W₂.writes f)
+
+private theorem except_bind_toOption_congr {α β : Type} {x₁ x₂ : Except String α}
+    {k₁ k₂ : α → Except String β}
+    (hx : x₁.toOption = x₂.toOption)
+    (hk : ∀ a, x₁ = .ok a → (k₁ a).toOption = (k₂ a).toOption) :
+    (x₁ >>= k₁).toOption = (x₂ >>= k₂).toOption := by
+  cases x₁ with
+  | error e₁ =>
+    cases x₂ with
+    | error e₂ => rfl
+    | ok b => simp [Except.toOption] at hx
+  | ok a =>
+    cases x₂ with
+    | error e₂ => simp [Except.toOption] at hx
+    | ok b =>
+      simp only [Except.toOption, Option.some.injEq] at hx
+      subst hx
+      exact hk a rfl
+
+private theorem except_map_toOption_congr {α β : Type} {f : α → β} {x₁ x₂ : Except String α}
+    (hx : x₁.toOption = x₂.toOption) :
+    (f <$> x₁).toOption = (f <$> x₂).toOption := by
+  cases x₁ <;> cases x₂ <;> simp [Except.toOption] at hx ⊢
+  rw [hx]
+
+private theorem walkEq_refl (W : Walk) : WalkEq W W :=
+  ⟨fun _ => rfl, fun _ => rfl, fun _ => rfl⟩
+
+private theorem walkEq_leaf {chk₁ chk₂ : Expr.Frame → Except String Unit} {r : List Statement}
+    (hchk : ∀ f, (chk₁ f).toOption = (chk₂ f).toOption) :
+    WalkEq (.leaf chk₁ r) (.leaf chk₂ r) := by
+  refine ⟨fun f => except_map_toOption_congr (hchk f), fun f => ?_, fun f => ?_⟩
+  · simp only [Walk.leaf, Fx.cond, Fx.ok]
+    cases h1 : chk₁ f <;> cases h2 : chk₂ f <;> rfl
+  · simp only [Walk.leaf, Fx.cond, Fx.ok]
+    cases h1 : chk₁ f <;> cases h2 : chk₂ f <;> rfl
+
+private theorem walkEq_seq (A : Fx) {W₁ W₂ : Walk} (hW : WalkEq W₁ W₂) :
+    WalkEq (.seq A W₁) (.seq A W₂) := by
+  refine ⟨fun f => except_bind_toOption_congr rfl (fun g _ => hW.1 g), fun f => ?_, fun f => ?_⟩
+  · simp only [Walk.seq, Fx.seq, Walk.fx]
+    cases A.run f with
+    | error _ => rfl
+    | ok g => dsimp only; rw [hW.2.1 g]
+  · simp only [Walk.seq, Fx.seq, Walk.fx]
+    cases A.run f with
+    | error _ => rfl
+    | ok g => dsimp only; rw [hW.2.2 g]
+
+private theorem walkEq_cond {α : Type} (g : Expr.Frame → Except String α)
+    (G : Expr.Frame → Set Addr) {k₁ k₂ : α → Walk}
+    (hk : ∀ x, (∃ f, g f = .ok x) → WalkEq (k₁ x) (k₂ x)) :
+    WalkEq (.cond g G k₁) (.cond g G k₂) := by
+  refine ⟨fun f => except_bind_toOption_congr rfl (fun x hx => (hk x ⟨f, hx⟩).1 f),
+    fun f => ?_, fun f => ?_⟩
+  · simp only [Walk.cond, Fx.cond, Walk.fx]
+    cases hg : g f with
+    | error _ => rfl
+    | ok x => dsimp only; rw [(hk x ⟨f, hg⟩).2.1 f]
+  · simp only [Walk.cond, Fx.cond, Walk.fx]
+    cases hg : g f with
+    | error _ => rfl
+    | ok x => dsimp only; rw [(hk x ⟨f, hg⟩).2.2 f]
+
+private theorem walkEq_scopeW (i : Name) (v : Nat) {W₁ W₂ : Walk}
+    {κ₁ κ₂ : Expr.Frame → List Statement → Walk}
+    (hW : WalkEq W₁ W₂)
+    (hκ : ∀ g r, (∃ f, W₁.run f = .ok (g, r)) → WalkEq (κ₁ g r) (κ₂ g r)) :
+    WalkEq (Unroll.scopeW i v W₁ κ₁) (Unroll.scopeW i v W₂ κ₂) := by
+  refine ⟨fun f => except_bind_toOption_congr (hW.1 (Unroll.enter f i v))
+      (fun gr hgr => (hκ gr.1 gr.2 ⟨Unroll.enter f i v, hgr⟩).1 _),
+    fun f => ?_, fun f => ?_⟩
+  · simp only [Unroll.scopeW, hW.2.1]
+    have hopt := hW.1 (Unroll.enter f i v)
+    cases h1 : W₁.run (Unroll.enter f i v) with
+    | error _ =>
+      cases h2 : W₂.run (Unroll.enter f i v) with
+      | error _ => rfl
+      | ok _ => simp [h1, h2, Except.toOption] at hopt
+    | ok gr =>
+      cases h2 : W₂.run (Unroll.enter f i v) with
+      | error _ => simp [h1, h2, Except.toOption] at hopt
+      | ok gr' =>
+        simp only [h1, h2, Except.toOption, Option.some.injEq] at hopt
+        subst hopt
+        dsimp only
+        rw [(hκ gr.1 gr.2 ⟨Unroll.enter f i v, h1⟩).2.1]
+  · simp only [Unroll.scopeW, hW.2.2]
+    have hopt := hW.1 (Unroll.enter f i v)
+    cases h1 : W₁.run (Unroll.enter f i v) with
+    | error _ =>
+      cases h2 : W₂.run (Unroll.enter f i v) with
+      | error _ => rfl
+      | ok _ => simp [h1, h2, Except.toOption] at hopt
+    | ok gr =>
+      cases h2 : W₂.run (Unroll.enter f i v) with
+      | error _ => simp [h1, h2, Except.toOption] at hopt
+      | ok gr' =>
+        simp only [h1, h2, Except.toOption, Option.some.injEq] at hopt
+        subst hopt
+        dsimp only
+        rw [(hκ gr.1 gr.2 ⟨Unroll.enter f i v, h1⟩).2.2]
+
+private theorem walkEq_segment (ctx : Worker) (f : Expr.Frame) {W₁ W₂ : Walk}
+    (hW : WalkEq W₁ W₂) :
+    W₁.fx.segment ctx f = W₂.fx.segment ctx f := by
+  unfold Fx.segment Walk.fx
+  congr 1
+  · funext σ
+    dsimp only
+    rw [except_map_toOption_congr (hW.1 { f with memory := σ })]
+  · funext σ; exact hW.2.1 { f with memory := σ }
+  · funext σ; exact hW.2.2 { f with memory := σ }
+
+private theorem walkEq_next {α : Type} (p : Cursor) {W₁ W₂ : Walk}
+    {cut₁ cut₂ : List Statement → Expr.Frame → Except String (Next α)}
+    (hW : WalkEq W₁ W₂)
+    (hcut : ∀ f g r, W₁.run f = .ok (g, r) → (cut₁ r g).toOption = (cut₂ r g).toOption)
+    (σ : DistState) :
+    (W₁.run (p.frame σ) >>= fun fr => cut₁ fr.2 fr.1).toOption.getD .finish =
+      (W₂.run (p.frame σ) >>= fun fr => cut₂ fr.2 fr.1).toOption.getD .finish := by
+  have hopt := except_bind_toOption_congr (hW.1 (p.frame σ)) (fun fr hfr => hcut (p.frame σ) fr.1 fr.2 hfr)
+  rw [hopt]
+
+end SingleCutAgreementHelpers
+
+/-! ### Part 1: Agreement with `PeerCopyCut` on `PeerCopyCut`-Only Bodies -/
+
+section NoLocalCopyHelpers
+
+private abbrev noLC (l : List Statement) : Prop :=
+  Macro.anyNestedList MixedCopyDispatch.isLocalNormalCopyStmt l = Bool.false
+
+private theorem noLC_nil : noLC [] := rfl
+
+private theorem noLC_cons {s : Statement} {ss : List Statement} :
+    noLC (s :: ss) ↔
+      Macro.anyNested MixedCopyDispatch.isLocalNormalCopyStmt s = Bool.false ∧ noLC ss := by
+  simp [noLC, Macro.anyNestedList]
+
+private theorem noLC_append {a b : List Statement} :
+    noLC (a ++ b) ↔ noLC a ∧ noLC b := by
+  induction a with
+  | nil => exact ⟨fun h => ⟨noLC_nil, h⟩, fun h => h.2⟩
+  | cons s ss ih => simp [noLC_cons, ih, and_assoc]
+
+private theorem noLC_self {s : Statement}
+    (h : Macro.anyNested MixedCopyDispatch.isLocalNormalCopyStmt s = Bool.false) :
+    MixedCopyDispatch.isLocalNormalCopyStmt s = Bool.false := by
+  cases s <;> simp_all [Macro.anyNested]
+
+private theorem noLC_branch {c : Value} {yes no : List Statement}
+    (h : Macro.anyNested MixedCopyDispatch.isLocalNormalCopyStmt (.branch c yes no) = Bool.false) :
+    noLC yes ∧ noLC no := by
+  simp only [Macro.anyNested, Bool.or_eq_false_iff] at h
+  exact ⟨h.1.2, h.2⟩
+
+private theorem noLC_loop {bs : List Name} {it : Name} {args : List Argument}
+    {body : List Statement}
+    (h : Macro.anyNested MixedCopyDispatch.isLocalNormalCopyStmt (.loop bs it args body) = Bool.false) :
+    noLC body := by
+  simp only [Macro.anyNested, Bool.or_eq_false_iff] at h
+  exact h.2
+
+private theorem noLC_takeWhile (q : Statement → Bool) :
+    ∀ {l : List Statement}, noLC l → noLC (l.takeWhile q)
+  | [], _ => rfl
+  | s :: ss, h => by
+    obtain ⟨hs, hss⟩ := noLC_cons.mp h
+    by_cases hq : q s = Bool.true
+    · rw [List.takeWhile_cons_of_pos hq]
+      exact noLC_cons.mpr ⟨hs, noLC_takeWhile q hss⟩
+    · rw [List.takeWhile_cons_of_neg hq]
+      rfl
+
+private theorem noLC_dropWhile (q : Statement → Bool) :
+    ∀ {l : List Statement}, noLC l → noLC (l.dropWhile q)
+  | [], _ => rfl
+  | s :: ss, h => by
+    by_cases hq : q s = Bool.true
+    · rw [List.dropWhile_cons_of_pos hq]
+      exact noLC_dropWhile q (noLC_cons.mp h).2
+    · rw [List.dropWhile_cons_of_neg hq]
+      exact h
+
+private theorem noLC_of_replayable :
+    ∀ {Rb : List Statement}, Rb.all Unroll.replayable = Bool.true → noLC Rb
+  | [], _ => rfl
+  | s :: ss, h => by
+    simp only [List.all_cons, Bool.and_eq_true] at h
+    refine noLC_cons.mpr ⟨?_, noLC_of_replayable h.2⟩
+    cases s with
+    | assign p v =>
+      cases p with
+      | «variable» _ => rfl
+      | _ => simp [Unroll.replayable] at h
+    | _ => simp [Unroll.replayable] at h
+
+private theorem noLC_unit (i : Name) (v : Nat) {B : List Statement} (h : noLC B) :
+    Macro.anyNested MixedCopyDispatch.isLocalNormalCopyStmt (Unroll.unit i v B) = Bool.false := by
+  simpa [Unroll.unit, Macro.anyNested, MixedCopyDispatch.isLocalNormalCopyStmt] using h
+
+private theorem noLC_units (i : Name) {B : List Statement} (h : noLC B) :
+    ∀ vs : List Nat, noLC (Unroll.units i B vs)
+  | [] => rfl
+  | v :: vs => noLC_cons.mpr ⟨noLC_unit i v h, noLC_units i h vs⟩
+
+private theorem not_localCopy_copy_implies_remote {args : List Argument}
+    (h : MixedCopyDispatch.isLocalNormalCopyStmt (.invoke `T.copy args) = Bool.false) :
+    MixedCopyDispatch.isRemotePeerCopyArgs args = Bool.true ∧
+      PeerCopyCut.isPeerCopyArgs args = Bool.true ∧
+      LocalNormalCopy.isLocalNormalCopyArgs args = Bool.false := by
+  have hrem : MixedCopyDispatch.isRemotePeerCopyArgs args = Bool.true := by
+    rcases MixedCopyDispatch.mixedCopy_partition_copy args with ⟨hr, _⟩ | ⟨_, hl⟩
+    · exact hr
+    · rw [h] at hl; cases hl
+  have hparts : PeerCopyCut.isPeerCopyArgs args = Bool.true ∧
+      LocalNormalCopy.isLocalNormalCopyArgs args = Bool.false := by
+    simp only [MixedCopyDispatch.isRemotePeerCopyArgs, Bool.and_eq_true, Bool.not_eq_true'] at hrem
+    exact hrem
+  exact ⟨hrem, hparts.1, hparts.2⟩
+
+end NoLocalCopyHelpers
+
+namespace Cursor
+
+/-- On any statement not claimed by `LocalNormalCopy`, `siteWithMixedCopy` equals frozen
+`Cursor.site`. -/
+theorem siteWithMixedCopy_eq_site_of_not_localNormalCopy (signals : List Name) {s : Statement}
+    (h : MixedCopyDispatch.isLocalNormalCopyStmt s = Bool.false) :
+    siteWithMixedCopy signals s = site signals s := by
+  cases s with
+  | invoke fn args =>
+    by_cases hfn : fn = `T.copy
+    · subst hfn
+      obtain ⟨hrem, hpc, -⟩ := not_localCopy_copy_implies_remote h
+      have hremS : MixedCopyDispatch.isRemotePeerCopyStmt (.invoke `T.copy args) = Bool.true := hrem
+      rw [siteWithMixedCopy_remotePeerCopy signals hremS, site_peerCopy signals hpc]
+    · exact siteWithMixedCopy_nonCopy signals (fun _ heq => by cases heq; exact hfn rfl)
+  | _ => exact siteWithMixedCopy_nonCopy signals (fun _ heq => by cases heq)
+
+/-- On any statement not claimed by `LocalNormalCopy`, `resolveCutWithMixedCopy` equals
+`resolveCutWithPeerCopy` identically (including `T.atomic_add` and all other statements). -/
+theorem resolveCutWithMixedCopy_eq_peerCopy_of_not_localNormalCopy (q : Cursor) {s : Statement}
+    (a : Agent) (layout : Addr → Option Frontend.SignalRegion.Reading)
+    (h : MixedCopyDispatch.isLocalNormalCopyStmt s = Bool.false) :
+    q.resolveCutWithMixedCopy s a layout = q.resolveCutWithPeerCopy s a layout := by
+  cases s with
+  | invoke fn args =>
+    by_cases hcopy : fn = `T.copy
+    · subst hcopy
+      obtain ⟨hrem, hpc, -⟩ := not_localCopy_copy_implies_remote h
+      rw [resolveCutWithMixedCopy_remotePeer q a layout hrem,
+        resolveCutWithPeerCopy_peerCopy q a layout hpc]
+    · by_cases hatom : fn = `T.atomic_add
+      · subst hatom; rfl
+      · simp [resolveCutWithMixedCopy, resolveCutWithPeerCopy, hcopy, hatom]
+  | assign lhs rhs =>
+    cases rhs with
+    | call fn args =>
+      by_cases hatom : fn = `T.atomic_add
+      · subst hatom; rfl
+      · simp [resolveCutWithMixedCopy, resolveCutWithPeerCopy, hatom]
+    | _ => rfl
+  | _ => rfl
+
+end Cursor
+
+section NoLocalCopyWalkHelpers
+
+mutual
+private theorem anyNested_siteWithMixedCopy_eq_of_noLC (signals : List Name) :
+    ∀ s : Statement, Macro.anyNested MixedCopyDispatch.isLocalNormalCopyStmt s = Bool.false →
+      Macro.anyNested (Cursor.siteWithMixedCopy signals) s =
+        Macro.anyNested (Cursor.site signals) s
+  | .invoke fn args, h => by
+    simp [Macro.anyNested, Cursor.siteWithMixedCopy_eq_site_of_not_localNormalCopy signals (noLC_self h)]
+  | .branch c yes no, h => by
+    obtain ⟨hy, hn⟩ := noLC_branch h
+    simp only [Macro.anyNested, anyNestedList_siteWithMixedCopy_eq_of_noLC signals yes hy,
+      anyNestedList_siteWithMixedCopy_eq_of_noLC signals no hn]
+    rfl
+  | .loop bs it args body, h => by
+    simp only [Macro.anyNested, Bool.or_eq_false_iff] at h
+    simp only [Macro.anyNested, anyNestedList_siteWithMixedCopy_eq_of_noLC signals body h.2]
+    rfl
+  | .kernel g bs body, h => by
+    simp only [Macro.anyNested, Bool.or_eq_false_iff] at h
+    simp only [Macro.anyNested, anyNestedList_siteWithMixedCopy_eq_of_noLC signals body h.2]
+    rfl
+  | .role n body, h => by
+    simp only [Macro.anyNested, Bool.or_eq_false_iff] at h
+    simp only [Macro.anyNested, anyNestedList_siteWithMixedCopy_eq_of_noLC signals body h.2]
+    rfl
+  | .whileLoop c body, h => by
+    simp only [Macro.anyNested, Bool.or_eq_false_iff] at h
+    simp only [Macro.anyNested, anyNestedList_siteWithMixedCopy_eq_of_noLC signals body h.2]
+    rfl
+  | .assign _ _, _ | .annotate _ _ _, _ | .update _ _ _, _ | .ret _, _
+  | .assertStatic _ _, _ | .breakLoop, _ | .continueLoop, _ => rfl
+
+private theorem anyNestedList_siteWithMixedCopy_eq_of_noLC (signals : List Name) :
+    ∀ ss : List Statement, noLC ss →
+      Macro.anyNestedList (Cursor.siteWithMixedCopy signals) ss =
+        Macro.anyNestedList (Cursor.site signals) ss
+  | [], _ => rfl
+  | s :: ss, h => by
+    obtain ⟨hs, hss⟩ := noLC_cons.mp h
+    simp only [Macro.anyNestedList, anyNested_siteWithMixedCopy_eq_of_noLC signals s hs,
+      anyNestedList_siteWithMixedCopy_eq_of_noLC signals ss hss]
+end
+
+mutual
+private theorem normalizeStmt_of_noLC :
+    ∀ s : Statement, Macro.anyNested MixedCopyDispatch.isLocalNormalCopyStmt s = Bool.false →
+      LocalNormalCopy.normalizeLocalNormalCopyStmt s = s
+  | .invoke fn args, h => by
+    by_cases hfn : fn = `T.copy
+    · subst hfn
+      obtain ⟨-, -, hnotLoc⟩ := not_localCopy_copy_implies_remote (noLC_self h)
+      simp [LocalNormalCopy.normalizeLocalNormalCopyStmt, hnotLoc]
+    · have hne : (fn == `T.copy) = Bool.false := beq_eq_false_iff_ne.2 hfn
+      simp [LocalNormalCopy.normalizeLocalNormalCopyStmt, hne]
+  | .branch c yes no, h => by
+    obtain ⟨hy, hn⟩ := noLC_branch h
+    simp [LocalNormalCopy.normalizeLocalNormalCopyStmt,
+      normalizeBody_of_noLC yes hy, normalizeBody_of_noLC no hn]
+  | .loop bs it args body, h => by
+    simp only [Macro.anyNested, Bool.or_eq_false_iff] at h
+    simp [LocalNormalCopy.normalizeLocalNormalCopyStmt, normalizeBody_of_noLC body h.2]
+  | .kernel g bs body, h => by
+    simp only [Macro.anyNested, Bool.or_eq_false_iff] at h
+    simp [LocalNormalCopy.normalizeLocalNormalCopyStmt, normalizeBody_of_noLC body h.2]
+  | .role n body, h => by
+    simp only [Macro.anyNested, Bool.or_eq_false_iff] at h
+    simp [LocalNormalCopy.normalizeLocalNormalCopyStmt, normalizeBody_of_noLC body h.2]
+  | .whileLoop c body, h => by
+    simp only [Macro.anyNested, Bool.or_eq_false_iff] at h
+    simp [LocalNormalCopy.normalizeLocalNormalCopyStmt, normalizeBody_of_noLC body h.2]
+  | .assign _ _, _ | .annotate _ _ _, _ | .update _ _ _, _ | .ret _, _
+  | .assertStatic _ _, _ | .breakLoop, _ | .continueLoop, _ => rfl
+
+private theorem normalizeBody_of_noLC :
+    ∀ ss : List Statement, noLC ss →
+      LocalNormalCopy.normalizeLocalNormalCopyBody ss = ss
+  | [], _ => rfl
+  | s :: ss, h => by
+    obtain ⟨hs, hss⟩ := noLC_cons.mp h
+    simp [LocalNormalCopy.normalizeLocalNormalCopyBody,
+      normalizeStmt_of_noLC s hs, normalizeBody_of_noLC ss hss]
+end
+
+/-- On any statement list containing no `LocalNormalCopy`-claimed `T.copy` at any depth,
+`LocalNormalCopy.normalizeLocalNormalCopyBody` is the identity. -/
+theorem MixedCopyDispatch.normalizeLocalNormalCopyBody_eq_of_noLocalCopy {ss : List Statement}
+    (h : Macro.anyNestedList MixedCopyDispatch.isLocalNormalCopyStmt ss = Bool.false) :
+    LocalNormalCopy.normalizeLocalNormalCopyBody ss = ss :=
+  normalizeBody_of_noLC ss h
+
+private theorem takeWhile_siteWithMixedCopy_eq_of_noLC (signals : List Name) :
+    ∀ {l : List Statement}, noLC l →
+      l.takeWhile (fun s => !Cursor.siteWithMixedCopy signals s) =
+        l.takeWhile (fun s => !Cursor.site signals s)
+  | [], _ => rfl
+  | s :: ss, h => by
+    obtain ⟨hs, hss⟩ := noLC_cons.mp h
+    have hse := Cursor.siteWithMixedCopy_eq_site_of_not_localNormalCopy signals (noLC_self hs)
+    simp only [List.takeWhile_cons, hse]
+    split
+    · exact congrArg (s :: ·) (takeWhile_siteWithMixedCopy_eq_of_noLC signals hss)
+    · rfl
+
+private theorem dropWhile_siteWithMixedCopy_eq_of_noLC (signals : List Name) :
+    ∀ {l : List Statement}, noLC l →
+      l.dropWhile (fun s => !Cursor.siteWithMixedCopy signals s) =
+        l.dropWhile (fun s => !Cursor.site signals s)
+  | [], _ => rfl
+  | s :: ss, h => by
+    obtain ⟨hs, hss⟩ := noLC_cons.mp h
+    have hse := Cursor.siteWithMixedCopy_eq_site_of_not_localNormalCopy signals (noLC_self hs)
+    simp only [List.dropWhile_cons, hse]
+    split
+    · exact dropWhile_siteWithMixedCopy_eq_of_noLC signals hss
+    · rfl
+
+mutual
+private theorem anyNested_isCopyStmt_of_noSite_noLC (signals : List Name) :
+    ∀ s : Statement,
+      Macro.anyNested (Cursor.site signals) s = Bool.false →
+      Macro.anyNested MixedCopyDispatch.isLocalNormalCopyStmt s = Bool.false →
+      Macro.anyNested isCopyStmt s = Bool.false
+  | .invoke fn args, hs, hl => by
+    by_cases hfn : fn = `T.copy
+    · subst hfn
+      obtain ⟨-, hpc, -⟩ := not_localCopy_copy_implies_remote (noLC_self hl)
+      have hst : Cursor.site signals (.invoke `T.copy args) = Bool.true :=
+        Cursor.site_peerCopy signals hpc
+      simp [Macro.anyNested, hst] at hs
+    · simp [Macro.anyNested, isCopyStmt, hfn]
+  | .branch c yes no, hs, hl => by
+    simp only [Macro.anyNested, Bool.or_eq_false_iff] at hs hl ⊢
+    exact ⟨⟨rfl, anyNestedList_isCopyStmt_of_noSite_noLC signals yes hs.1.2 hl.1.2⟩,
+      anyNestedList_isCopyStmt_of_noSite_noLC signals no hs.2 hl.2⟩
+  | .loop bs it args body, hs, hl => by
+    simp only [Macro.anyNested, Bool.or_eq_false_iff] at hs hl ⊢
+    exact ⟨rfl, anyNestedList_isCopyStmt_of_noSite_noLC signals body hs.2 hl.2⟩
+  | .kernel g bs body, hs, hl => by
+    simp only [Macro.anyNested, Bool.or_eq_false_iff] at hs hl ⊢
+    exact ⟨rfl, anyNestedList_isCopyStmt_of_noSite_noLC signals body hs.2 hl.2⟩
+  | .role n body, hs, hl => by
+    simp only [Macro.anyNested, Bool.or_eq_false_iff] at hs hl ⊢
+    exact ⟨rfl, anyNestedList_isCopyStmt_of_noSite_noLC signals body hs.2 hl.2⟩
+  | .whileLoop c body, hs, hl => by
+    simp only [Macro.anyNested, Bool.or_eq_false_iff] at hs hl ⊢
+    exact ⟨rfl, anyNestedList_isCopyStmt_of_noSite_noLC signals body hs.2 hl.2⟩
+  | .assign _ _, _, _ | .annotate _ _ _, _, _ | .update _ _ _, _, _ | .ret _, _, _
+  | .assertStatic _ _, _, _ | .breakLoop, _, _ | .continueLoop, _, _ => rfl
+
+private theorem anyNestedList_isCopyStmt_of_noSite_noLC (signals : List Name) :
+    ∀ ss : List Statement,
+      Macro.anyNestedList (Cursor.site signals) ss = Bool.false →
+      noLC ss →
+      Macro.anyNestedList isCopyStmt ss = Bool.false
+  | [], _, _ => rfl
+  | s :: ss, hs, hl => by
+    simp only [Macro.anyNestedList, Bool.or_eq_false_iff] at hs ⊢
+    obtain ⟨hl1, hl2⟩ := noLC_cons.mp hl
+    exact ⟨anyNested_isCopyStmt_of_noSite_noLC signals s hs.1 hl1,
+      anyNestedList_isCopyStmt_of_noSite_noLC signals ss hs.2 hl2⟩
+end
+
+mutual
+private theorem anyNested_site_of_noStop (signals : List Name) :
+    ∀ s : Statement,
+      Macro.anyNested (Unroll.stop signals) s = Bool.false →
+      Macro.anyNested (Cursor.site signals) s = Bool.false
+  | .invoke fn args, h => by
+    simp only [Macro.anyNested, Unroll.stop, Bool.or_eq_false_iff] at h ⊢
+    exact h.1
+  | .branch c yes no, h => by
+    simp only [Macro.anyNested, Unroll.stop, Bool.or_eq_false_iff] at h ⊢
+    exact ⟨⟨h.1.1.1, anyNestedList_site_of_noStop signals yes h.1.2⟩,
+      anyNestedList_site_of_noStop signals no h.2⟩
+  | .loop bs it args body, h => by
+    simp only [Macro.anyNested, Unroll.stop, Bool.or_eq_false_iff] at h ⊢
+    exact ⟨h.1.1, anyNestedList_site_of_noStop signals body h.2⟩
+  | .kernel g bs body, h => by
+    simp only [Macro.anyNested, Unroll.stop, Bool.or_eq_false_iff] at h ⊢
+    exact ⟨h.1.1, anyNestedList_site_of_noStop signals body h.2⟩
+  | .role n body, h => by
+    simp only [Macro.anyNested, Unroll.stop, Bool.or_eq_false_iff] at h ⊢
+    exact ⟨h.1.1, anyNestedList_site_of_noStop signals body h.2⟩
+  | .whileLoop c body, h => by
+    simp only [Macro.anyNested, Unroll.stop, Bool.or_eq_false_iff] at h ⊢
+    exact ⟨h.1.1, anyNestedList_site_of_noStop signals body h.2⟩
+  | .assign _ _, h => by
+    simp only [Macro.anyNested, Unroll.stop, Bool.or_eq_false_iff] at h ⊢
+    exact h.1
+  | .annotate _ _ _, _ | .update _ _ _, _ | .ret _, _
+  | .assertStatic _ _, _ | .breakLoop, _ | .continueLoop, _ => rfl
+
+private theorem anyNestedList_site_of_noStop (signals : List Name) :
+    ∀ ss : List Statement,
+      Macro.anyNestedList (Unroll.stop signals) ss = Bool.false →
+      Macro.anyNestedList (Cursor.site signals) ss = Bool.false
+  | [], _ => rfl
+  | s :: ss, h => by
+    simp only [Macro.anyNestedList, Bool.or_eq_false_iff] at h ⊢
+    exact ⟨anyNested_site_of_noStop signals s h.1, anyNestedList_site_of_noStop signals ss h.2⟩
+end
+
+private theorem effectWithMixedCopy_eq_effect_of_noLC (ctx : Worker) {lib₁ lib₂ : Ops.Library}
+    (hlib : ∀ m, m ≠ `T.copy → lib₁ m = lib₂ m) {p : Cursor} (h : noLC p.todo) :
+    Cursor.effectWithMixedCopy ctx p lib₁ = p.effect ctx lib₂ := by
+  have hcode : Cursor.codeWithMixedCopy p = p.code := takeWhile_siteWithMixedCopy_eq_of_noLC p.signals h
+  have hcodeNo : noLC p.code := noLC_takeWhile _ h
+  have hpref : Cursor.localPrefixWithMixedCopy p = p.localPrefix := by
+    unfold Cursor.localPrefixWithMixedCopy Cursor.localPrefix
+    rw [hcode, anyNestedList_siteWithMixedCopy_eq_of_noLC p.signals p.code hcodeNo]
+  unfold Cursor.effectWithMixedCopy Cursor.effect
+  rw [hpref]
+  cases hp : p.localPrefix with
+  | error _ => rfl
+  | ok code =>
+    obtain ⟨hcEq, hns⟩ : code = p.code ∧ Macro.anyNestedList (Cursor.site p.signals) p.code = Bool.false := by
+      unfold Cursor.localPrefix at hp
+      cases hns : Macro.anyNestedList (Cursor.site p.signals) p.code with
+      | «true» => simp [hns] at hp
+      | «false» =>
+        simp only [hns, Bool.false_eq_true, ↓reduceIte, Except.ok.injEq] at hp
+        exact ⟨hp.symm, rfl⟩
+    subst hcEq
+    have hnoCopy := anyNestedList_isCopyStmt_of_noSite_noLC p.signals p.code hns hcodeNo
+    dsimp only
+    rw [Exec.stmtsFx_lib_congr ctx isCopyStmt (contractFor_lib_eq_nonCopy ctx hlib) p.code hnoCopy]
+
+end NoLocalCopyWalkHelpers
+
+namespace Cursor
+
+/-- On any cursor whose `todo` contains no `LocalNormalCopy`-claimed `T.copy` at any depth,
+`cutAfterWithMixedCopy` equals `cutAfterWithPeerCopy` identically. -/
+theorem cutAfterWithMixedCopy_eq_peerCopy (ctx : Worker)
+    (layout : Addr → Option Frontend.SignalRegion.Reading) {p : Cursor}
+    (h : Macro.anyNestedList MixedCopyDispatch.isLocalNormalCopyStmt p.todo = Bool.false)
+    (f : Expr.Frame) :
+    cutAfterWithMixedCopy ctx p layout f = p.cutAfterWithPeerCopy ctx layout f := by
+  have hrest : restWithMixedCopy p = p.rest := dropWhile_siteWithMixedCopy_eq_of_noLC p.signals h
+  unfold cutAfterWithMixedCopy cutAfterWithPeerCopy cutAfterWith
+  rw [hrest]
+  cases p.terminal with
+  | some _ => cases p.rest <;> rfl
+  | none =>
+    cases hr : p.rest with
+    | nil => rfl
+    | cons s ss =>
+      have hno : noLC p.rest := noLC_dropWhile _ h
+      rw [hr] at hno
+      exact resolveCutWithMixedCopy_eq_peerCopy_of_not_localNormalCopy _ ctx.agent layout
+        (noLC_self (noLC_cons.mp hno).1)
+
+/-- **Agreement with `PeerCopyCut` (`Cursor`, arbitrary libraries agreeing outside `T.copy`):**
+on any cursor whose `todo` contains no `LocalNormalCopy`-claimed `T.copy`, `Cursor.programWithMixedCopy`
+agrees identically (`segment` and `next`) with `Cursor.programWithPeerCopy`. -/
+theorem programWithMixedCopy_eq_peerCopy_lib (ctx : Worker)
+    (layout : Addr → Option Frontend.SignalRegion.Reading) {lib₁ lib₂ : Ops.Library}
+    (hlib : ∀ m, m ≠ `T.copy → lib₁ m = lib₂ m) {p : Cursor}
+    (h : Macro.anyNestedList MixedCopyDispatch.isLocalNormalCopyStmt p.todo = Bool.false) :
+    (programWithMixedCopy ctx layout lib₁).segment (.ok p) =
+        (programWithPeerCopy ctx layout lib₂).segment (.ok p) ∧
+      ∀ σ, (programWithMixedCopy ctx layout lib₁).next (.ok p) σ =
+        (programWithPeerCopy ctx layout lib₂).next (.ok p) σ := by
+  have heff : effectWithMixedCopy ctx p lib₁ = p.effect ctx lib₂ :=
+    effectWithMixedCopy_eq_effect_of_noLC ctx hlib h
+  have hcut : cutAfterWithMixedCopy ctx p layout = p.cutAfterWithPeerCopy ctx layout :=
+    funext fun f => cutAfterWithMixedCopy_eq_peerCopy ctx layout h f
+  refine ⟨?_, fun σ => ?_⟩
+  · show (checkedEffectWithMixedCopy ctx p layout lib₁).segment ctx (p.frame (.single default)) =
+      (p.checkedEffectWithPeerCopy ctx layout lib₂).segment ctx (p.frame (.single default))
+    simp only [checkedEffectWithMixedCopy, checkedEffectWithPeerCopy, checkedEffectWith, heff,
+      show p.cutAfterWith Cursor.resolveCutWithPeerCopy ctx layout =
+        p.cutAfterWithPeerCopy ctx layout from rfl, hcut]
+  · show ((effectWithMixedCopy ctx p lib₁).run (p.frame σ) >>=
+        cutAfterWithMixedCopy ctx p layout).toOption.getD .finish =
+      ((p.effect ctx lib₂).run (p.frame σ) >>= p.cutAfterWithPeerCopy ctx layout).toOption.getD .finish
+    rw [heff, hcut]
+
+/-- **Agreement with `PeerCopyCut` (`Cursor`, default CTA libraries):**
+on any `PeerCopyCut`-only cursor, `Cursor.programWithMixedCopy ctx layout` agrees identically
+with `Cursor.programWithPeerCopy ctx layout`. -/
+theorem programWithMixedCopy_eq_peerCopy (ctx : Worker)
+    (layout : Addr → Option Frontend.SignalRegion.Reading) {p : Cursor}
+    (h : Macro.anyNestedList MixedCopyDispatch.isLocalNormalCopyStmt p.todo = Bool.false) :
+    (programWithMixedCopy ctx layout).segment (.ok p) =
+        (programWithPeerCopy ctx layout).segment (.ok p) ∧
+      ∀ σ, (programWithMixedCopy ctx layout).next (.ok p) σ =
+        (programWithPeerCopy ctx layout).next (.ok p) σ :=
+  programWithMixedCopy_eq_peerCopy_lib ctx layout
+    (fun _ hm => localLibraryWithMixedCopy_eq_libraryAt_nonCopy _ _ _ hm) h
+
+/-- **Agreement with `PeerCopyCut` (`Cursor`, per-thread libraries):**
+on any `PeerCopyCut`-only cursor, `Cursor.programWithMixedCopy` at `threadLibraryWithMixedCopy`
+agrees identically with `Cursor.programWithPeerCopy` at `Ops.threadLibraryAt`. -/
+theorem programWithMixedCopy_eq_peerCopy_thread (ctx : Worker)
+    (layout : Addr → Option Frontend.SignalRegion.Reading) (plan : Ops.FillPlan) {p : Cursor}
+    (h : Macro.anyNestedList MixedCopyDispatch.isLocalNormalCopyStmt p.todo = Bool.false) :
+    (programWithMixedCopy ctx layout
+        (threadLibraryWithMixedCopy ctx.mode ctx.support ctx.rounding plan)).segment (.ok p) =
+        (programWithPeerCopy ctx layout
+          (Ops.threadLibraryAt ctx.mode ctx.support ctx.rounding plan)).segment (.ok p) ∧
+      ∀ σ, (programWithMixedCopy ctx layout
+          (threadLibraryWithMixedCopy ctx.mode ctx.support ctx.rounding plan)).next (.ok p) σ =
+        (programWithPeerCopy ctx layout
+          (Ops.threadLibraryAt ctx.mode ctx.support ctx.rounding plan)).next (.ok p) σ :=
+  programWithMixedCopy_eq_peerCopy_lib ctx layout
+    (fun _ hm => threadLibraryWithMixedCopy_eq_threadLibraryAt_nonCopy _ _ _ _ hm) h
+
+end Cursor
+
+namespace Nested
+
+private theorem cutAfterWithMixedCopy_eq_peerCopy_resume (ctx : Worker)
+    (layout : Addr → Option Frontend.SignalRegion.Reading) (q : Cursor) (hq : noLC q.todo)
+    (f : Expr.Frame) :
+    q.cutAfterWith Cursor.resolveCutWithMixedCopy ctx layout f =
+      q.cutAfterWith Cursor.resolveCutWithPeerCopy ctx layout f := by
+  have hrest : Cursor.restWithMixedCopy q = q.rest := dropWhile_siteWithMixedCopy_eq_of_noLC q.signals hq
+  have hcf : q.cutAfterWith Cursor.resolveCutWithMixedCopy ctx layout f =
+      Cursor.cutAfterWithMixedCopy ctx q layout f := by
+    unfold Cursor.cutAfterWith Cursor.cutAfterWithMixedCopy
+    rw [hrest]
+    cases q.terminal <;> cases q.rest <;> rfl
+  rw [hcf]
+  exact Cursor.cutAfterWithMixedCopy_eq_peerCopy ctx layout hq f
+
+private theorem checkWithMixedCopy_eq_peerCopy_of_noLC (ctx : Worker)
+    (layout : Addr → Option Frontend.SignalRegion.Reading) (p : Cursor) {r : List Statement}
+    (hr : noLC r) :
+    checkWith Cursor.resolveCutWithMixedCopy ctx layout p r =
+      checkWith Cursor.resolveCutWithPeerCopy ctx layout p r := by
+  funext f
+  simp only [checkWith]
+  rw [cutAfterWithMixedCopy_eq_peerCopy_resume ctx layout (resume p r) hr f]
+
+private theorem walkL_eq_peerCopy_of_noLC (ctx : Worker)
+    (layout : Addr → Option Frontend.SignalRegion.Reading) (p : Cursor) {lib₁ lib₂ : Ops.Library}
+    (hlib : ∀ m, m ≠ `T.copy → lib₁ m = lib₂ m) :
+    ∀ l after K₁ K₂, noLC l → noLC after → K₁ = K₂ →
+      walkL ctx p.signals (checkWith Cursor.resolveCutWithMixedCopy ctx layout p) l after K₁ lib₁ =
+        walkL ctx p.signals (checkWith Cursor.resolveCutWithPeerCopy ctx layout p) l after K₂ lib₂ := by
+  intro l
+  induction hn : sizeOf l using Nat.strong_induction_on generalizing l with
+  | _ n ih =>
+  intro after K₁ K₂ hl ha hK
+  cases l with
+  | nil => exact hK
+  | cons s ss =>
+    obtain ⟨hs, hss⟩ := noLC_cons.mp hl
+    have hK' := ih (sizeOf ss) (by subst hn; simp only [List.cons.sizeOf_spec]; omega) ss rfl
+      after K₁ K₂ hss ha hK
+    have hcons : noLC (s :: (ss ++ after)) := noLC_cons.mpr ⟨hs, noLC_append.mpr ⟨hss, ha⟩⟩
+    have hchk := checkWithMixedCopy_eq_peerCopy_of_noLC ctx layout p hcons
+    show walkS ctx p.signals (checkWith Cursor.resolveCutWithMixedCopy ctx layout p) s (ss ++ after)
+        (walkL ctx p.signals (checkWith Cursor.resolveCutWithMixedCopy ctx layout p) ss after K₁ lib₁) lib₁ =
+      walkS ctx p.signals (checkWith Cursor.resolveCutWithPeerCopy ctx layout p) s (ss ++ after)
+        (walkL ctx p.signals (checkWith Cursor.resolveCutWithPeerCopy ctx layout p) ss after K₂ lib₂) lib₂
+    cases s with
+    | branch c yes no =>
+      simp only [walkS]
+      split
+      · rw [hchk]
+      · rename_i hns
+        split
+        · congr 1
+          funext v
+          cases v with
+          | boolean b =>
+            obtain ⟨hyes, hno⟩ := noLC_branch hs
+            cases b
+            · exact ih (sizeOf no)
+                (by subst hn; simp only [List.cons.sizeOf_spec, Statement.branch.sizeOf_spec]; omega)
+                no rfl (ss ++ after) _ _ hno (noLC_append.mpr ⟨hss, ha⟩) hK'
+            · exact ih (sizeOf yes)
+                (by subst hn; simp only [List.cons.sizeOf_spec, Statement.branch.sizeOf_spec]; omega)
+                yes rfl (ss ++ after) _ _ hyes (noLC_append.mpr ⟨hss, ha⟩) hK'
+          | _ => rfl
+        · rename_i hyn
+          have hnoSite : Macro.anyNested (Cursor.site p.signals) (.branch c yes no) = Bool.false := by
+            simp only [Bool.not_eq_true] at hns
+            simp only [Bool.or_eq_true, not_or, Bool.not_eq_true] at hyn
+            simp [Macro.anyNested, hns, hyn.1, hyn.2]
+          have hnoCopy := anyNested_isCopyStmt_of_noSite_noLC p.signals _ hnoSite hs
+          rw [Exec.stmtFx_lib_congr ctx isCopyStmt (contractFor_lib_eq_nonCopy ctx hlib) _ hnoCopy, hK']
+    | _ =>
+      simp only [walkS, plain]
+      split
+      · rw [hchk]
+      · split
+        · rfl
+        · rename_i hna
+          have hnoCopy := anyNested_isCopyStmt_of_noSite_noLC p.signals _ (by simpa using hna) hs
+          rw [Exec.stmtFx_lib_congr ctx isCopyStmt (contractFor_lib_eq_nonCopy ctx hlib) _ hnoCopy, hK']
+
+private theorem walkL_noLC_out (res : CutResolver) (ctx : Worker)
+    (layout : Addr → Option Frontend.SignalRegion.Reading) (p : Cursor) (lib : Ops.Library) :
+    ∀ l after K, noLC l → noLC after →
+      (∀ f g r, K.run f = .ok (g, r) → noLC r) →
+      ∀ f g r, (walkL ctx p.signals (checkWith res ctx layout p) l after K lib).run f = .ok (g, r) →
+        noLC r := by
+  intro l
+  induction hn : sizeOf l using Nat.strong_induction_on generalizing l with
+  | _ n ih =>
+  intro after K hl ha hK f g r hrun
+  cases l with
+  | nil => exact hK f g r hrun
+  | cons s ss =>
+    obtain ⟨hs, hss⟩ := noLC_cons.mp hl
+    have hK' := ih (sizeOf ss) (by subst hn; simp only [List.cons.sizeOf_spec]; omega) ss rfl
+      after K hss ha hK
+    have hcons : noLC (s :: (ss ++ after)) := noLC_cons.mpr ⟨hs, noLC_append.mpr ⟨hss, ha⟩⟩
+    change (walkS ctx p.signals (checkWith res ctx layout p) s (ss ++ after)
+      (walkL ctx p.signals (checkWith res ctx layout p) ss after K lib) lib).run f = .ok (g, r) at hrun
+    cases s with
+    | branch c yes no =>
+      simp only [walkS] at hrun
+      split at hrun
+      · obtain ⟨_, _, hpair⟩ := Walk.map_ok hrun
+        obtain ⟨-, rfl⟩ := Prod.mk.inj hpair
+        exact hcons
+      · split at hrun
+        · obtain ⟨v, -, hrun⟩ := Expr.bind_ok hrun
+          cases v with
+          | boolean b =>
+            obtain ⟨hyes, hno⟩ := noLC_branch hs
+            cases b
+            · exact ih (sizeOf no)
+                (by subst hn; simp only [List.cons.sizeOf_spec, Statement.branch.sizeOf_spec]; omega)
+                no rfl (ss ++ after) _ hno (noLC_append.mpr ⟨hss, ha⟩) hK' f g r hrun
+            · exact ih (sizeOf yes)
+                (by subst hn; simp only [List.cons.sizeOf_spec, Statement.branch.sizeOf_spec]; omega)
+                yes rfl (ss ++ after) _ hyes (noLC_append.mpr ⟨hss, ha⟩) hK' f g r hrun
+          | _ => cases hrun
+        · obtain ⟨g₁, -, hrun⟩ := Expr.bind_ok hrun
+          exact hK' g₁ g r hrun
+    | _ =>
+      simp only [walkS, plain] at hrun
+      split at hrun
+      · obtain ⟨_, _, hpair⟩ := Walk.map_ok hrun
+        obtain ⟨-, rfl⟩ := Prod.mk.inj hpair
+        exact hcons
+      · split at hrun
+        · cases hrun
+        · obtain ⟨g₁, -, hrun⟩ := Expr.bind_ok hrun
+          exact hK' g₁ g r hrun
+
+/-- **Agreement with `PeerCopyCut` (`Nested`, arbitrary libraries agreeing outside `T.copy`):**
+on any `PeerCopyCut`-only cursor, `Nested.programWithMixedCopy` agrees identically (`segment` and
+`next`) with `Nested.programWithPeerCopy`. -/
+theorem programWithMixedCopy_eq_peerCopy_lib (ctx : Worker)
+    (layout : Addr → Option Frontend.SignalRegion.Reading) {lib₁ lib₂ : Ops.Library}
+    (hlib : ∀ m, m ≠ `T.copy → lib₁ m = lib₂ m) {p : Cursor}
+    (h : Macro.anyNestedList MixedCopyDispatch.isLocalNormalCopyStmt p.todo = Bool.false) :
+    (programWithMixedCopy ctx layout lib₁).segment (.ok p) =
+        (programWithPeerCopy ctx layout lib₂).segment (.ok p) ∧
+      ∀ σ, (programWithMixedCopy ctx layout lib₁).next (.ok p) σ =
+        (programWithPeerCopy ctx layout lib₂).next (.ok p) σ := by
+  have hnorm : LocalNormalCopy.normalizeCursor p = p := by
+    unfold LocalNormalCopy.normalizeCursor
+    rw [normalizeBody_of_noLC p.todo h]
+  have hwalk : walkWith Cursor.resolveCutWithMixedCopy ctx layout p lib₁ =
+      walkWith Cursor.resolveCutWithPeerCopy ctx layout p lib₂ := by
+    unfold walkWith
+    split
+    · congr 1
+      apply walkL_eq_peerCopy_of_noLC ctx layout p hlib p.todo [] _ _ h noLC_nil
+      rw [checkWithMixedCopy_eq_peerCopy_of_noLC ctx layout p noLC_nil]
+    · unfold flatWith
+      have heff : p.effect ctx lib₁ = p.effect ctx lib₂ := by
+        have h1 := effectWithMixedCopy_eq_effect_of_noLC ctx (lib₁ := lib₁) (lib₂ := lib₁) (fun _ _ => rfl) h
+        have h2 := effectWithMixedCopy_eq_effect_of_noLC ctx hlib h
+        exact h1.symm.trans h2
+      have hcut : p.cutAfterWith Cursor.resolveCutWithMixedCopy ctx layout =
+          p.cutAfterWith Cursor.resolveCutWithPeerCopy ctx layout :=
+        funext (cutAfterWithMixedCopy_eq_peerCopy_resume ctx layout p h)
+      simp only [Cursor.checkedEffectWith, heff, hcut]
+  have hresNoLC : ∀ f g r, (walkWith Cursor.resolveCutWithMixedCopy ctx layout p lib₁).run f =
+      .ok (g, r) → noLC r := by
+    intro f g r hr
+    unfold walkWith at hr
+    split at hr
+    · obtain ⟨g₁, -, hr⟩ := Expr.bind_ok hr
+      exact walkL_noLC_out Cursor.resolveCutWithMixedCopy ctx layout p lib₁ p.todo [] _ h noLC_nil
+        (fun f g r hleaf => by
+          obtain ⟨_, _, hpair⟩ := Walk.map_ok hleaf
+          obtain ⟨-, rfl⟩ := Prod.mk.inj hpair
+          exact noLC_nil) g₁ g r hr
+    · obtain ⟨g₀, -, hpair⟩ := Walk.map_ok hr
+      obtain ⟨-, rfl⟩ := Prod.mk.inj hpair
+      exact noLC_dropWhile _ h
+  simp only [programWithMixedCopy, programWithPeerCopy, Except.map, hnorm]
+  refine ⟨?_, fun σ => ?_⟩
+  · show (walkWith Cursor.resolveCutWithMixedCopy ctx layout p lib₁).fx.segment ctx (p.frame (.single default)) =
+      (walkWith Cursor.resolveCutWithPeerCopy ctx layout p lib₂).fx.segment ctx (p.frame (.single default))
+    rw [hwalk]
+  · show ((walkWith Cursor.resolveCutWithMixedCopy ctx layout p lib₁).run (p.frame σ) >>= fun fr =>
+        (resume p fr.2).cutAfterWith Cursor.resolveCutWithMixedCopy ctx layout fr.1).toOption.getD .finish =
+      ((walkWith Cursor.resolveCutWithPeerCopy ctx layout p lib₂).run (p.frame σ) >>= fun fr =>
+        (resume p fr.2).cutAfterWith Cursor.resolveCutWithPeerCopy ctx layout fr.1).toOption.getD .finish
+    cases hw : (walkWith Cursor.resolveCutWithMixedCopy ctx layout p lib₁).run (p.frame σ) with
+    | error _ => rw [← hwalk, hw]; rfl
+    | ok fr =>
+      obtain ⟨g, r⟩ := fr
+      have hnr := hresNoLC (p.frame σ) g r hw
+      rw [← hwalk, hw]
+      show ((resume p r).cutAfterWith Cursor.resolveCutWithMixedCopy ctx layout g).toOption.getD .finish =
+        ((resume p r).cutAfterWith Cursor.resolveCutWithPeerCopy ctx layout g).toOption.getD .finish
+      rw [cutAfterWithMixedCopy_eq_peerCopy_resume ctx layout (resume p r) hnr g]
+
+/-- **Agreement with `PeerCopyCut` (`Nested`, default CTA libraries):**
+on any `PeerCopyCut`-only cursor, `Nested.programWithMixedCopy ctx layout` agrees identically
+with `Nested.programWithPeerCopy ctx layout`. -/
+theorem programWithMixedCopy_eq_peerCopy (ctx : Worker)
+    (layout : Addr → Option Frontend.SignalRegion.Reading) {p : Cursor}
+    (h : Macro.anyNestedList MixedCopyDispatch.isLocalNormalCopyStmt p.todo = Bool.false) :
+    (programWithMixedCopy ctx layout).segment (.ok p) =
+        (programWithPeerCopy ctx layout).segment (.ok p) ∧
+      ∀ σ, (programWithMixedCopy ctx layout).next (.ok p) σ =
+        (programWithPeerCopy ctx layout).next (.ok p) σ :=
+  programWithMixedCopy_eq_peerCopy_lib ctx layout
+    (fun _ hm => localLibraryWithMixedCopy_eq_libraryAt_nonCopy _ _ _ hm) h
+
+end Nested
+
+namespace Unroll
+
+private theorem cutInWithMixedCopy_eq_peerCopy_of_noLC (ctx : Worker)
+    (layout : Addr → Option Frontend.SignalRegion.Reading) (p : Cursor) (f : Expr.Frame)
+    (h : noLC p.todo) :
+    cutInWith Cursor.resolveCutWithMixedCopy ctx layout p f =
+      cutInWith Cursor.resolveCutWithPeerCopy ctx layout p f := by
+  induction hn : sizeOf p.todo using Nat.strong_induction_on generalizing p f with
+  | _ n ih =>
+  rw [cutInWith, cutInWith]
+  cases hterm : p.terminal with
+  | some _ =>
+    exact Nested.cutAfterWithMixedCopy_eq_peerCopy_resume ctx layout p h f
+  | none =>
+    cases htodo : p.todo with
+    | nil =>
+      exact Nested.cutAfterWithMixedCopy_eq_peerCopy_resume ctx layout p h f
+    | cons s ss =>
+      dsimp only
+      cases hu : unitHead? p.signals s with
+      | none =>
+        exact Nested.cutAfterWithMixedCopy_eq_peerCopy_resume ctx layout p h f
+      | some x =>
+        obtain ⟨i, v, Rb, t, S⟩ := x
+        have hspec := unitHead_spec hu
+        have hbody : noLC (Rb ++ t :: S) := by
+          have hs0 : Macro.anyNested MixedCopyDispatch.isLocalNormalCopyStmt s = Bool.false := by
+            rw [htodo] at h; exact (noLC_cons.mp h).1
+          rw [hspec.1] at hs0
+          exact noLC_loop hs0
+        have htS : noLC (t :: S) := (noLC_append.mp hbody).2
+        dsimp only
+        by_cases hi : f.fixed.contains i = Bool.true
+        · simp only [hi, ↓reduceIte]
+        · rw [if_neg hi, if_neg hi]
+          cases hrb : (stmtsFx ctx Rb).run (enter f i v) with
+          | error _ => rfl
+          | ok g =>
+            dsimp only
+            by_cases ht : (unitHead? p.signals t).isSome = Bool.true
+            · simp only [ht, ↓reduceIte]
+              have hlt : sizeOf (Cursor.start g (t :: S) p.signals).todo < n := by
+                have hle := sizeOf_append_right_mc Rb (t :: S)
+                show sizeOf (t :: S) < n
+                rw [← hn, htodo, hspec.1]
+                have h1 : sizeOf (Rb ++ t :: S) < sizeOf (unit i v (Rb ++ t :: S)) := by
+                  unfold unit; simp only [Statement.loop.sizeOf_spec]; omega
+                have h2 : sizeOf (Rb ++ t :: S) < sizeOf (unit i v (Rb ++ t :: S) :: ss) := by
+                  simp only [List.cons.sizeOf_spec]; omega
+                omega
+              rw [ih _ hlt (Cursor.start g (t :: S) p.signals) g htS rfl]
+            · simp only [ht, Bool.false_eq_true, ↓reduceIte]
+              have ht0 : MixedCopyDispatch.isLocalNormalCopyStmt t = Bool.false :=
+                noLC_self (noLC_cons.mp htS).1
+              rw [Cursor.resolveCutWithMixedCopy_eq_peerCopy_of_not_localNormalCopy _ ctx.agent layout ht0]
+
+private theorem checkWithMixedCopy_eq_peerCopy_of_noLC (ctx : Worker)
+    (layout : Addr → Option Frontend.SignalRegion.Reading) (p : Cursor) {r : List Statement}
+    (hr : noLC r) :
+    checkWith Cursor.resolveCutWithMixedCopy ctx layout p r =
+      checkWith Cursor.resolveCutWithPeerCopy ctx layout p r := by
+  funext f
+  simp only [checkWith]
+  rw [cutInWithMixedCopy_eq_peerCopy_of_noLC ctx layout (Nested.resume p r) f hr]
+
+private theorem dynK_noLC_out (res : CutResolver) (ctx : Worker)
+    (layout : Addr → Option Frontend.SignalRegion.Reading) (p : Cursor)
+    (i : Name) (B : List Statement) (Wb : Walk) (after : List Statement) (K : Walk)
+    (hB : noLC B) (ha : noLC after)
+    (hWb : ∀ f g r, Wb.run f = .ok (g, r) → noLC r)
+    (hK : ∀ f g r, K.run f = .ok (g, r) → noLC r) :
+    ∀ vs f g r, (dynK ctx p.signals (checkWith res ctx layout p) i B Wb after K vs).run f = .ok (g, r) →
+      noLC r
+  | [], f, g, r, h => hK f g r h
+  | v :: vs, f, g, r, h => by
+    obtain ⟨⟨g₁, r₁⟩, hr₁, h⟩ := Expr.bind_ok h
+    cases r₁ with
+    | nil =>
+      exact dynK_noLC_out res ctx layout p i B Wb after K hB ha hWb hK vs
+        { f with memory := g₁.memory } g r h
+    | cons t S =>
+      simp only [iterCont] at h
+      split at h
+      · obtain ⟨B', hB', h⟩ := Expr.bind_ok h
+        obtain ⟨_, _, hpair⟩ := Walk.map_ok h
+        obtain ⟨-, rfl⟩ := Prod.mk.inj hpair
+        obtain ⟨Rb, _, rfl, hR, -⟩ := scopeStop_spec hB'
+        have htS : noLC (t :: S) := hWb _ _ _ hr₁
+        have hB'no : noLC (Rb ++ t :: S) := noLC_append.mpr ⟨noLC_of_replayable hR, htS⟩
+        exact noLC_cons.mpr ⟨noLC_unit i v hB'no, noLC_append.mpr ⟨noLC_units i hB vs, ha⟩⟩
+      · cases h
+
+private theorem walkL_noLC_out (res : CutResolver) (ctx : Worker)
+    (layout : Addr → Option Frontend.SignalRegion.Reading) (p : Cursor) (lib : Ops.Library) :
+    ∀ l after K, noLC l → noLC after →
+      (∀ f g r, K.run f = .ok (g, r) → noLC r) →
+      ∀ f g r,
+        (walkL ctx p.signals (checkWith res ctx layout p) l after K lib).run f = .ok (g, r) →
+          noLC r := by
+  intro l
+  induction hn : sizeOf l using Nat.strong_induction_on generalizing l with
+  | _ n ih =>
+  intro after K hl ha hK f g r hrun
+  cases l with
+  | nil => exact hK f g r hrun
+  | cons s ss =>
+    obtain ⟨hs, hss⟩ := noLC_cons.mp hl
+    have hK' := ih (sizeOf ss) (by subst hn; simp only [List.cons.sizeOf_spec]; omega) ss rfl
+      after K hss ha hK
+    have hcons : noLC (s :: (ss ++ after)) := noLC_cons.mpr ⟨hs, noLC_append.mpr ⟨hss, ha⟩⟩
+    change (walkS ctx p.signals (checkWith res ctx layout p) s (ss ++ after)
+      (walkL ctx p.signals (checkWith res ctx layout p) ss after K lib) lib).run f = .ok (g, r) at hrun
+    cases s with
+    | branch c yes no =>
+      simp only [walkS] at hrun
+      split at hrun
+      · obtain ⟨_, _, hpair⟩ := Walk.map_ok hrun
+        obtain ⟨-, rfl⟩ := Prod.mk.inj hpair
+        exact hcons
+      · split at hrun
+        · obtain ⟨v, -, hrun⟩ := Expr.bind_ok hrun
+          cases v with
+          | boolean b =>
+            obtain ⟨hyes, hno⟩ := noLC_branch hs
+            cases b
+            · exact ih (sizeOf no)
+                (by subst hn; simp only [List.cons.sizeOf_spec, Statement.branch.sizeOf_spec]; omega)
+                no rfl (ss ++ after) _ hno (noLC_append.mpr ⟨hss, ha⟩) hK' f g r hrun
+            · exact ih (sizeOf yes)
+                (by subst hn; simp only [List.cons.sizeOf_spec, Statement.branch.sizeOf_spec]; omega)
+                yes rfl (ss ++ after) _ hyes (noLC_append.mpr ⟨hss, ha⟩) hK' f g r hrun
+          | _ => cases hrun
+        · obtain ⟨g₁, -, hrun⟩ := Expr.bind_ok hrun
+          exact hK' g₁ g r hrun
+    | loop bs it args body =>
+      simp only [walkS, plain] at hrun
+      split at hrun
+      · obtain ⟨_, _, hpair⟩ := Walk.map_ok hrun
+        obtain ⟨-, rfl⟩ := Prod.mk.inj hpair
+        exact hcons
+      · split at hrun
+        · rename_i l' i' B' hdyn
+          obtain rfl : body = B' := (dynamicCells_body_mc hdyn).symm
+          obtain ⟨vs, -, hrun⟩ := Expr.bind_ok hrun
+          have hBno : noLC body := noLC_loop hs
+          have hWb := ih (sizeOf body)
+            (by subst hn; simp only [List.cons.sizeOf_spec, Statement.loop.sizeOf_spec]; omega)
+            body rfl [] (.leaf (checkWith res ctx layout p []) []) hBno noLC_nil (fun f g r hl' => by
+              obtain ⟨_, _, hp⟩ := Walk.map_ok hl'
+              obtain ⟨-, rfl⟩ := Prod.mk.inj hp
+              exact noLC_nil)
+          exact dynK_noLC_out res ctx layout p i' body _ (ss ++ after) _ hBno
+            (noLC_append.mpr ⟨hss, ha⟩) hWb hK' vs f g r hrun
+        · split at hrun
+          · cases hrun
+          · obtain ⟨g₁, -, hrun⟩ := Expr.bind_ok hrun
+            exact hK' g₁ g r hrun
+    | _ =>
+      simp only [walkS, plain] at hrun
+      split at hrun
+      · obtain ⟨_, _, hpair⟩ := Walk.map_ok hrun
+        obtain ⟨-, rfl⟩ := Prod.mk.inj hpair
+        exact hcons
+      · split at hrun
+        · rename_i hdyn; simp [dynamicCells?] at hdyn
+        · split at hrun
+          · cases hrun
+          · obtain ⟨g₁, -, hrun⟩ := Expr.bind_ok hrun
+            exact hK' g₁ g r hrun
+
+private theorem dynK_eq_peerCopy_of_noLC (ctx : Worker)
+    (layout : Addr → Option Frontend.SignalRegion.Reading) (p : Cursor)
+    (i : Name) (B : List Statement) (Wb : Walk) (after : List Statement) (K : Walk)
+    (hB : noLC B) (ha : noLC after)
+    (hWb : ∀ f g r, Wb.run f = .ok (g, r) → noLC r) :
+    ∀ vs,
+      dynK ctx p.signals (checkWith Cursor.resolveCutWithMixedCopy ctx layout p) i B Wb after K vs =
+        dynK ctx p.signals (checkWith Cursor.resolveCutWithPeerCopy ctx layout p) i B Wb after K vs
+  | [] => rfl
+  | v :: vs => by
+    have ih := dynK_eq_peerCopy_of_noLC ctx layout p i B Wb after K hB ha hWb vs
+    have hiter : ∀ g r, noLC r →
+        iterCont ctx p.signals (checkWith Cursor.resolveCutWithMixedCopy ctx layout p)
+          i v (units i B vs ++ after)
+          (dynK ctx p.signals (checkWith Cursor.resolveCutWithMixedCopy ctx layout p) i B Wb after K vs)
+          g r =
+        iterCont ctx p.signals (checkWith Cursor.resolveCutWithPeerCopy ctx layout p)
+          i v (units i B vs ++ after)
+          (dynK ctx p.signals (checkWith Cursor.resolveCutWithPeerCopy ctx layout p) i B Wb after K vs)
+          g r := by
+      intro g r hr
+      cases r with
+      | nil => exact ih
+      | cons t S =>
+        simp only [iterCont]
+        split
+        · apply walk_ext_mc <;> intro f
+          · simp only [Walk.cond]
+            cases hsc : scopeStop ctx i v f g (t :: S) with
+            | error _ => rfl
+            | ok B' =>
+              obtain ⟨Rb, _, rfl, hR, -⟩ := scopeStop_spec hsc
+              have hno : noLC (unit i v (Rb ++ t :: S) :: (units i B vs ++ after)) :=
+                noLC_cons.mpr ⟨noLC_unit i v (noLC_append.mpr ⟨noLC_of_replayable hR, hr⟩),
+                  noLC_append.mpr ⟨noLC_units i hB vs, ha⟩⟩
+              simp only [bind, Except.bind, Walk.leaf,
+                checkWithMixedCopy_eq_peerCopy_of_noLC ctx layout p hno]
+          · simp only [Walk.cond, Fx.cond]
+            cases hsc : scopeStop ctx i v f g (t :: S) with
+            | error _ => rfl
+            | ok B' =>
+              obtain ⟨Rb, _, rfl, hR, -⟩ := scopeStop_spec hsc
+              have hno : noLC (unit i v (Rb ++ t :: S) :: (units i B vs ++ after)) :=
+                noLC_cons.mpr ⟨noLC_unit i v (noLC_append.mpr ⟨noLC_of_replayable hR, hr⟩),
+                  noLC_append.mpr ⟨noLC_units i hB vs, ha⟩⟩
+              simp only [Walk.leaf, Fx.cond, checkWithMixedCopy_eq_peerCopy_of_noLC ctx layout p hno]
+          · simp only [Walk.cond, Fx.cond]
+            cases hsc : scopeStop ctx i v f g (t :: S) with
+            | error _ => rfl
+            | ok B' =>
+              obtain ⟨Rb, _, rfl, hR, -⟩ := scopeStop_spec hsc
+              have hno : noLC (unit i v (Rb ++ t :: S) :: (units i B vs ++ after)) :=
+                noLC_cons.mpr ⟨noLC_unit i v (noLC_append.mpr ⟨noLC_of_replayable hR, hr⟩),
+                  noLC_append.mpr ⟨noLC_units i hB vs, ha⟩⟩
+              simp only [Walk.leaf, Fx.cond, checkWithMixedCopy_eq_peerCopy_of_noLC ctx layout p hno]
+        · rfl
+    apply walk_ext_mc <;> intro f
+    · simp only [dynK, scopeW]
+      cases hrun : Wb.run (enter f i v) with
+      | error _ => rfl
+      | ok gr =>
+        simp only [bind, Except.bind]
+        rw [hiter gr.1 gr.2 (hWb _ _ _ hrun)]
+    · simp only [dynK, scopeW]
+      cases hrun : Wb.run (enter f i v) with
+      | error _ => rfl
+      | ok gr => dsimp only; rw [hiter gr.1 gr.2 (hWb _ _ _ hrun)]
+    · simp only [dynK, scopeW]
+      cases hrun : Wb.run (enter f i v) with
+      | error _ => rfl
+      | ok gr => dsimp only; rw [hiter gr.1 gr.2 (hWb _ _ _ hrun)]
+
+private theorem walkL_eq_peerCopy_of_noLC (ctx : Worker)
+    (layout : Addr → Option Frontend.SignalRegion.Reading) (p : Cursor) {lib₁ lib₂ : Ops.Library}
+    (hlib : ∀ m, m ≠ `T.copy → lib₁ m = lib₂ m) :
+    ∀ l after K₁ K₂, noLC l → noLC after → K₁ = K₂ →
+      walkL ctx p.signals (checkWith Cursor.resolveCutWithMixedCopy ctx layout p) l after K₁ lib₁ =
+        walkL ctx p.signals (checkWith Cursor.resolveCutWithPeerCopy ctx layout p) l after K₂ lib₂ := by
+  intro l
+  induction hn : sizeOf l using Nat.strong_induction_on generalizing l with
+  | _ n ih =>
+  intro after K₁ K₂ hl ha hK
+  cases l with
+  | nil => exact hK
+  | cons s ss =>
+    obtain ⟨hs, hss⟩ := noLC_cons.mp hl
+    have hK' := ih (sizeOf ss) (by subst hn; simp only [List.cons.sizeOf_spec]; omega) ss rfl
+      after K₁ K₂ hss ha hK
+    have hcons : noLC (s :: (ss ++ after)) := noLC_cons.mpr ⟨hs, noLC_append.mpr ⟨hss, ha⟩⟩
+    have hchk := checkWithMixedCopy_eq_peerCopy_of_noLC ctx layout p hcons
+    show walkS ctx p.signals (checkWith Cursor.resolveCutWithMixedCopy ctx layout p) s (ss ++ after)
+        (walkL ctx p.signals (checkWith Cursor.resolveCutWithMixedCopy ctx layout p) ss after K₁ lib₁) lib₁ =
+      walkS ctx p.signals (checkWith Cursor.resolveCutWithPeerCopy ctx layout p) s (ss ++ after)
+        (walkL ctx p.signals (checkWith Cursor.resolveCutWithPeerCopy ctx layout p) ss after K₂ lib₂) lib₂
+    cases s with
+    | branch c yes no =>
+      simp only [walkS]
+      split
+      · rw [hchk]
+      · rename_i hnst
+        split
+        · congr 1
+          funext v
+          cases v with
+          | boolean b =>
+            obtain ⟨hyes, hno⟩ := noLC_branch hs
+            cases b
+            · exact ih (sizeOf no)
+                (by subst hn; simp only [List.cons.sizeOf_spec, Statement.branch.sizeOf_spec]; omega)
+                no rfl (ss ++ after) _ _ hno (noLC_append.mpr ⟨hss, ha⟩) hK'
+            · exact ih (sizeOf yes)
+                (by subst hn; simp only [List.cons.sizeOf_spec, Statement.branch.sizeOf_spec]; omega)
+                yes rfl (ss ++ after) _ _ hyes (noLC_append.mpr ⟨hss, ha⟩) hK'
+          | _ => rfl
+        · rename_i hyn
+          have hnoStop : Macro.anyNested (Unroll.stop p.signals) (.branch c yes no) = Bool.false := by
+            simp only [Bool.not_eq_true] at hnst
+            simp only [Bool.or_eq_true, not_or, Bool.not_eq_true] at hyn
+            simp [Macro.anyNested, hnst, hyn.1, hyn.2]
+          have hnoSite := anyNested_site_of_noStop p.signals _ hnoStop
+          have hnoCopy := anyNested_isCopyStmt_of_noSite_noLC p.signals _ hnoSite hs
+          rw [Exec.stmtFx_lib_congr ctx isCopyStmt (contractFor_lib_eq_nonCopy ctx hlib) _ hnoCopy, hK']
+    | loop bs it args body =>
+      simp only [walkS, plain]
+      split
+      · rw [hchk]
+      · split
+        · rename_i l' i' B' hdyn
+          obtain rfl : body = B' := (dynamicCells_body_mc hdyn).symm
+          have hBno : noLC body := noLC_loop hs
+          have hWbEq : walkL ctx p.signals (checkWith Cursor.resolveCutWithMixedCopy ctx layout p)
+              body [] (.leaf (checkWith Cursor.resolveCutWithMixedCopy ctx layout p []) []) lib₁ =
+            walkL ctx p.signals (checkWith Cursor.resolveCutWithPeerCopy ctx layout p)
+              body [] (.leaf (checkWith Cursor.resolveCutWithPeerCopy ctx layout p []) []) lib₂ := by
+            apply ih (sizeOf body)
+              (by subst hn; simp only [List.cons.sizeOf_spec, Statement.loop.sizeOf_spec]; omega)
+              body rfl [] _ _ hBno noLC_nil
+            rw [checkWithMixedCopy_eq_peerCopy_of_noLC ctx layout p noLC_nil]
+          have hWbOut := walkL_noLC_out Cursor.resolveCutWithPeerCopy ctx layout p lib₂ body []
+            (.leaf (checkWith Cursor.resolveCutWithPeerCopy ctx layout p []) [])
+            hBno noLC_nil (fun f g r hl' => by
+              obtain ⟨_, _, hp⟩ := Walk.map_ok hl'
+              obtain ⟨-, rfl⟩ := Prod.mk.inj hp
+              exact noLC_nil)
+          rw [hWbEq, hK']
+          congr 1
+          funext vs
+          exact dynK_eq_peerCopy_of_noLC ctx layout p i' body _ (ss ++ after) _ hBno
+            (noLC_append.mpr ⟨hss, ha⟩) hWbOut vs
+        · split
+          · rfl
+          · rename_i hna
+            have hnoSite := anyNested_site_of_noStop p.signals _ (by simpa using hna)
+            have hnoCopy := anyNested_isCopyStmt_of_noSite_noLC p.signals _ hnoSite hs
+            rw [Exec.stmtFx_lib_congr ctx isCopyStmt (contractFor_lib_eq_nonCopy ctx hlib) _ hnoCopy, hK']
+    | _ =>
+      simp only [walkS, plain]
+      split
+      · rw [hchk]
+      · split
+        · rename_i hdyn; simp [dynamicCells?] at hdyn
+        · split
+          · rfl
+          · rename_i hna
+            have hnoSite := anyNested_site_of_noStop p.signals _ (by simpa using hna)
+            have hnoCopy := anyNested_isCopyStmt_of_noSite_noLC p.signals _ hnoSite hs
+            rw [Exec.stmtFx_lib_congr ctx isCopyStmt (contractFor_lib_eq_nonCopy ctx hlib) _ hnoCopy, hK']
+
+/-- **Agreement with `PeerCopyCut` (`Unroll`, arbitrary libraries agreeing outside `T.copy`):**
+on any `PeerCopyCut`-only cursor, `Unroll.programWithMixedCopy` agrees identically (`segment` and
+`next`) with `Unroll.programWithPeerCopy`. -/
+theorem programWithMixedCopy_eq_peerCopy_lib (ctx : Worker)
+    (layout : Addr → Option Frontend.SignalRegion.Reading) {lib₁ lib₂ : Ops.Library}
+    (hlib : ∀ m, m ≠ `T.copy → lib₁ m = lib₂ m) {p : Cursor}
+    (h : Macro.anyNestedList MixedCopyDispatch.isLocalNormalCopyStmt p.todo = Bool.false) :
+    (programWithMixedCopy ctx layout lib₁).segment (.ok p) =
+        (programWithPeerCopy ctx layout lib₂).segment (.ok p) ∧
+      ∀ σ, (programWithMixedCopy ctx layout lib₁).next (.ok p) σ =
+        (programWithPeerCopy ctx layout lib₂).next (.ok p) σ := by
+  have hnorm : LocalNormalCopy.normalizeCursor p = p := by
+    unfold LocalNormalCopy.normalizeCursor
+    rw [normalizeBody_of_noLC p.todo h]
+  have hwalk : walkWith Cursor.resolveCutWithMixedCopy ctx layout p lib₁ =
+      walkWith Cursor.resolveCutWithPeerCopy ctx layout p lib₂ := by
+    unfold walkWith
+    split
+    · congr 1
+      apply walkL_eq_peerCopy_of_noLC ctx layout p hlib p.todo [] _ _ h noLC_nil
+      rw [checkWithMixedCopy_eq_peerCopy_of_noLC ctx layout p noLC_nil]
+    · unfold Nested.flatWith
+      have heff : p.effect ctx lib₁ = p.effect ctx lib₂ := by
+        have h1 := effectWithMixedCopy_eq_effect_of_noLC ctx (lib₁ := lib₁) (lib₂ := lib₁) (fun _ _ => rfl) h
+        have h2 := effectWithMixedCopy_eq_effect_of_noLC ctx hlib h
+        exact h1.symm.trans h2
+      have hcut : p.cutAfterWith Cursor.resolveCutWithMixedCopy ctx layout =
+          p.cutAfterWith Cursor.resolveCutWithPeerCopy ctx layout :=
+        funext (Nested.cutAfterWithMixedCopy_eq_peerCopy_resume ctx layout p h)
+      simp only [Cursor.checkedEffectWith, heff, hcut]
+  have hresNoLC : ∀ f g r, (walkWith Cursor.resolveCutWithMixedCopy ctx layout p lib₁).run f =
+      .ok (g, r) → noLC r := by
+    intro f g r hr
+    unfold walkWith at hr
+    split at hr
+    · obtain ⟨g₁, -, hr⟩ := Expr.bind_ok hr
+      exact walkL_noLC_out Cursor.resolveCutWithMixedCopy ctx layout p lib₁ p.todo [] _ h noLC_nil
+        (fun f g r hleaf => by
+          obtain ⟨_, _, hpair⟩ := Walk.map_ok hleaf
+          obtain ⟨-, rfl⟩ := Prod.mk.inj hpair
+          exact noLC_nil) g₁ g r hr
+    · obtain ⟨g₀, -, hpair⟩ := Walk.map_ok hr
+      obtain ⟨-, rfl⟩ := Prod.mk.inj hpair
+      exact noLC_dropWhile _ h
+  simp only [programWithMixedCopy, programWithPeerCopy, Except.map, hnorm]
+  refine ⟨?_, fun σ => ?_⟩
+  · show (walkWith Cursor.resolveCutWithMixedCopy ctx layout p lib₁).fx.segment ctx (p.frame (.single default)) =
+      (walkWith Cursor.resolveCutWithPeerCopy ctx layout p lib₂).fx.segment ctx (p.frame (.single default))
+    rw [hwalk]
+  · show ((walkWith Cursor.resolveCutWithMixedCopy ctx layout p lib₁).run (p.frame σ) >>= fun fr =>
+        cutInWith Cursor.resolveCutWithMixedCopy ctx layout (Nested.resume p fr.2) fr.1).toOption.getD .finish =
+      ((walkWith Cursor.resolveCutWithPeerCopy ctx layout p lib₂).run (p.frame σ) >>= fun fr =>
+        cutInWith Cursor.resolveCutWithPeerCopy ctx layout (Nested.resume p fr.2) fr.1).toOption.getD .finish
+    cases hw : (walkWith Cursor.resolveCutWithMixedCopy ctx layout p lib₁).run (p.frame σ) with
+    | error _ => rw [← hwalk, hw]; rfl
+    | ok fr =>
+      obtain ⟨g, r⟩ := fr
+      have hnr := hresNoLC (p.frame σ) g r hw
+      rw [← hwalk, hw]
+      show (cutInWith Cursor.resolveCutWithMixedCopy ctx layout (Nested.resume p r) g).toOption.getD .finish =
+        (cutInWith Cursor.resolveCutWithPeerCopy ctx layout (Nested.resume p r) g).toOption.getD .finish
+      rw [cutInWithMixedCopy_eq_peerCopy_of_noLC ctx layout (Nested.resume p r) g hnr]
+
+/-- **Agreement with `PeerCopyCut` (`Unroll`, default CTA libraries):**
+on any `PeerCopyCut`-only cursor, `Unroll.programWithMixedCopy ctx layout` agrees identically
+with `Unroll.programWithPeerCopy ctx layout`. -/
+theorem programWithMixedCopy_eq_peerCopy (ctx : Worker)
+    (layout : Addr → Option Frontend.SignalRegion.Reading) {p : Cursor}
+    (h : Macro.anyNestedList MixedCopyDispatch.isLocalNormalCopyStmt p.todo = Bool.false) :
+    (programWithMixedCopy ctx layout).segment (.ok p) =
+        (programWithPeerCopy ctx layout).segment (.ok p) ∧
+      ∀ σ, (programWithMixedCopy ctx layout).next (.ok p) σ =
+        (programWithPeerCopy ctx layout).next (.ok p) σ :=
+  programWithMixedCopy_eq_peerCopy_lib ctx layout
+    (fun _ hm => localLibraryWithMixedCopy_eq_libraryAt_nonCopy _ _ _ hm) h
+
+end Unroll
+
+namespace Nested
+
+/-- **Agreement with `PeerCopyCut` (per-thread launch):**
+on any `PeerCopyCut`-only body, `Nested.threadLaunchAtWithMixedCopy` has the exact same `start`
+as `Nested.threadLaunchAtWithPeerCopy`, and agrees identically (`segment` and `next`) for every
+actor at every `PeerCopyCut`-only cursor. -/
+theorem threadLaunchAtWithMixedCopy_eq_peerCopy (plan : Ops.FillPlan)
+    (env : Dist.Launch Unit) (σ : DistState) (threads : Agent → Option ScaleArgs)
+    {body : List Statement} (signals : List Name) (floats : Option Expr.Floats := none)
+    (hbody : Macro.anyNestedList MixedCopyDispatch.isLocalNormalCopyStmt body = Bool.false) :
+    (threadLaunchAtWithMixedCopy plan env σ threads body signals floats).start =
+        (threadLaunchAtWithPeerCopy plan env σ threads body signals floats).start ∧
+      ∀ actor pc,
+        (∀ p, pc = .ok p →
+          Macro.anyNestedList MixedCopyDispatch.isLocalNormalCopyStmt p.todo = Bool.false) →
+        ((threadLaunchAtWithMixedCopy plan env σ threads body signals floats).program actor).segment pc =
+          ((threadLaunchAtWithPeerCopy plan env σ threads body signals floats).program actor).segment pc ∧
+        ∀ s, ((threadLaunchAtWithMixedCopy plan env σ threads body signals floats).program actor).next pc s =
+          ((threadLaunchAtWithPeerCopy plan env σ threads body signals floats).program actor).next pc s := by
+  have hnorm : LocalNormalCopy.normalizeLocalNormalCopyBody body = body :=
+    normalizeBody_of_noLC body hbody
+  refine ⟨?_, fun actor pc hpc => ?_⟩
+  · funext actor
+    show (match ThreadReturn.uniformCheck (LocalNormalCopy.normalizeLocalNormalCopyBody body) with
+      | .error e => (threads actor).map fun _ => Except.error e
+      | .ok () => (threads actor).map fun (a : ScaleArgs) =>
+          if actor = a.threadAgent then
+            generatedStart a σ (LocalNormalCopy.normalizeLocalNormalCopyBody body) signals floats
+          else Except.error "TileScale thread identity mismatch") = _
+    rw [hnorm]
+    rfl
+  · simp only [threadLaunchAtWithMixedCopy, threadLaunchAtWithPeerCopy, threadLaunchAtWith,
+      Unroll.threadLaunchLibWith]
+    cases hth : threads actor with
+    | none => exact ⟨rfl, fun _ => rfl⟩
+    | some a =>
+      simp only
+      split
+      · cases pc with
+        | error e => exact ⟨rfl, fun _ => rfl⟩
+        | ok p =>
+          exact Unroll.programWithMixedCopy_eq_peerCopy_lib a.worker a.signalRegion
+            (fun _ hm => threadLibraryWithMixedCopy_eq_threadLibraryAt_nonCopy _ _ _ _ hm)
+            (hpc p rfl)
+      · exact ⟨rfl, fun _ => rfl⟩
+
+end Nested
+
+/-! ### Part 2: Agreement with `LocalNormalCopy` on `LocalNormalCopy`-Only Bodies -/
+
+section NoRemotePeerCopyHelpers
+
+private abbrev noRPC (l : List Statement) : Prop :=
+  Macro.anyNestedList MixedCopyDispatch.isRemotePeerCopyStmt l = Bool.false
+
+private abbrev noPeerCopyOnly (l : List Statement) : Prop :=
+  Macro.anyNestedList PeerCopyCut.isPeerCopy l = Bool.false
+
+private theorem noRPC_cons {s : Statement} {ss : List Statement} :
+    noRPC (s :: ss) ↔
+      Macro.anyNested MixedCopyDispatch.isRemotePeerCopyStmt s = Bool.false ∧ noRPC ss := by
+  simp [noRPC, Macro.anyNestedList]
+
+private theorem noRPC_self {s : Statement}
+    (h : Macro.anyNested MixedCopyDispatch.isRemotePeerCopyStmt s = Bool.false) :
+    MixedCopyDispatch.isRemotePeerCopyStmt s = Bool.false := by
+  cases s <;> simp_all [Macro.anyNested]
+
+private theorem noRPC_dropWhile (q : Statement → Bool) :
+    ∀ {l : List Statement}, noRPC l → noRPC (l.dropWhile q)
+  | [], _ => rfl
+  | s :: ss, h => by
+    by_cases hq : q s = Bool.true
+    · rw [List.dropWhile_cons_of_pos hq]
+      exact noRPC_dropWhile q (noRPC_cons.mp h).2
+    · rw [List.dropWhile_cons_of_neg hq]
+      exact h
+
+private theorem dropWhile_head_false {α : Type} {p : α → Bool} {l : List α} {x : α} {xs : List α}
+    (h : l.dropWhile p = x :: xs) : p x = Bool.false := by
+  induction l with
+  | nil => cases h
+  | cons a tl ih =>
+    cases ha : p a with
+    | «true» =>
+      rw [List.dropWhile_cons_of_pos ha] at h
+      exact ih h
+    | «false» =>
+      rw [List.dropWhile_cons_of_neg (by simp [ha])] at h
+      cases h
+      exact ha
+
+private theorem noPeerCopyOnly_nil : noPeerCopyOnly [] := rfl
+
+private theorem noPeerCopyOnly_cons {s : Statement} {ss : List Statement} :
+    noPeerCopyOnly (s :: ss) ↔
+      Macro.anyNested PeerCopyCut.isPeerCopy s = Bool.false ∧ noPeerCopyOnly ss := by
+  simp [noPeerCopyOnly, Macro.anyNestedList]
+
+private theorem noPeerCopyOnly_append {a b : List Statement} :
+    noPeerCopyOnly (a ++ b) ↔ noPeerCopyOnly a ∧ noPeerCopyOnly b := by
+  induction a with
+  | nil => exact ⟨fun h => ⟨noPeerCopyOnly_nil, h⟩, fun h => h.2⟩
+  | cons s ss ih => simp [noPeerCopyOnly_cons, ih, and_assoc]
+
+private theorem noPeerCopyOnly_self {s : Statement}
+    (h : Macro.anyNested PeerCopyCut.isPeerCopy s = Bool.false) :
+    PeerCopyCut.isPeerCopy s = Bool.false := by
+  cases s <;> simp_all [Macro.anyNested]
+
+private theorem noPeerCopyOnly_branch {c : Value} {yes no : List Statement}
+    (h : Macro.anyNested PeerCopyCut.isPeerCopy (.branch c yes no) = Bool.false) :
+    noPeerCopyOnly yes ∧ noPeerCopyOnly no := by
+  simp only [Macro.anyNested, Bool.or_eq_false_iff] at h
+  exact ⟨h.1.2, h.2⟩
+
+private theorem noPeerCopyOnly_loop {bs : List Name} {it : Name} {args : List Argument}
+    {body : List Statement}
+    (h : Macro.anyNested PeerCopyCut.isPeerCopy (.loop bs it args body) = Bool.false) :
+    noPeerCopyOnly body := by
+  simp only [Macro.anyNested, Bool.or_eq_false_iff] at h
+  exact h.2
+
+private theorem noPeerCopyOnly_dropWhile (q : Statement → Bool) :
+    ∀ {l : List Statement}, noPeerCopyOnly l → noPeerCopyOnly (l.dropWhile q)
+  | [], _ => rfl
+  | s :: ss, h => by
+    by_cases hq : q s = Bool.true
+    · rw [List.dropWhile_cons_of_pos hq]
+      exact noPeerCopyOnly_dropWhile q (noPeerCopyOnly_cons.mp h).2
+    · rw [List.dropWhile_cons_of_neg hq]
+      exact h
+
+private theorem noPeerCopyOnly_of_replayable :
+    ∀ {Rb : List Statement}, Rb.all Unroll.replayable = Bool.true → noPeerCopyOnly Rb
+  | [], _ => rfl
+  | s :: ss, h => by
+    simp only [List.all_cons, Bool.and_eq_true] at h
+    refine noPeerCopyOnly_cons.mpr ⟨?_, noPeerCopyOnly_of_replayable h.2⟩
+    cases s with
+    | assign p v =>
+      cases p with
+      | «variable» _ => rfl
+      | _ => simp [Unroll.replayable] at h
+    | _ => simp [Unroll.replayable] at h
+
+private theorem noPeerCopyOnly_unit (i : Name) (v : Nat) {B : List Statement}
+    (h : noPeerCopyOnly B) :
+    Macro.anyNested PeerCopyCut.isPeerCopy (Unroll.unit i v B) = Bool.false := by
+  simpa [Unroll.unit, Macro.anyNested, PeerCopyCut.isPeerCopy] using h
+
+private theorem noPeerCopyOnly_units (i : Name) {B : List Statement} (h : noPeerCopyOnly B) :
+    ∀ vs : List Nat, noPeerCopyOnly (Unroll.units i B vs)
+  | [] => rfl
+  | v :: vs => noPeerCopyOnly_cons.mpr ⟨noPeerCopyOnly_unit i v h, noPeerCopyOnly_units i h vs⟩
+
+private theorem stripLocalPeArgs_idempotent (args : List Argument) :
+    LocalNormalCopy.stripLocalPeArgs (LocalNormalCopy.stripLocalPeArgs args) =
+      LocalNormalCopy.stripLocalPeArgs args := by
+  unfold LocalNormalCopy.stripLocalPeArgs
+  rw [List.filter_filter]
+  congr 1
+  funext a
+  cases a <;> simp
+
+mutual
+private theorem normalizeStmt_idempotent :
+    ∀ s : Statement,
+      LocalNormalCopy.normalizeLocalNormalCopyStmt (LocalNormalCopy.normalizeLocalNormalCopyStmt s) =
+        LocalNormalCopy.normalizeLocalNormalCopyStmt s
+  | .invoke fn args => by
+    by_cases hfn : fn = `T.copy
+    · subst hfn
+      cases hl : LocalNormalCopy.isLocalNormalCopyArgs args with
+      | «false» =>
+        simp [LocalNormalCopy.normalizeLocalNormalCopyStmt, hl]
+      | «true» =>
+        simp only [LocalNormalCopy.normalizeLocalNormalCopyStmt, beq_self_eq_true, Bool.true_and,
+          hl, ↓reduceIte]
+        cases LocalNormalCopy.isLocalNormalCopyArgs (LocalNormalCopy.stripLocalPeArgs args) with
+        | «false» => rfl
+        | «true» =>
+          simp only [↓reduceIte]
+          rw [stripLocalPeArgs_idempotent]
+    · have hne : (fn == `T.copy) = Bool.false := beq_eq_false_iff_ne.2 hfn
+      simp [LocalNormalCopy.normalizeLocalNormalCopyStmt, hne]
+  | .branch c yes no => by
+    simp [LocalNormalCopy.normalizeLocalNormalCopyStmt,
+      normalizeBody_idempotent yes, normalizeBody_idempotent no]
+  | .loop bs it args body => by
+    simp [LocalNormalCopy.normalizeLocalNormalCopyStmt, normalizeBody_idempotent body]
+  | .kernel g bs body => by
+    simp [LocalNormalCopy.normalizeLocalNormalCopyStmt, normalizeBody_idempotent body]
+  | .role n body => by
+    simp [LocalNormalCopy.normalizeLocalNormalCopyStmt, normalizeBody_idempotent body]
+  | .whileLoop c body => by
+    simp [LocalNormalCopy.normalizeLocalNormalCopyStmt, normalizeBody_idempotent body]
+  | .assign _ _ | .annotate _ _ _ | .update _ _ _ | .ret _
+  | .assertStatic _ _ | .breakLoop | .continueLoop => rfl
+
+private theorem normalizeBody_idempotent :
+    ∀ ss : List Statement,
+      LocalNormalCopy.normalizeLocalNormalCopyBody (LocalNormalCopy.normalizeLocalNormalCopyBody ss) =
+        LocalNormalCopy.normalizeLocalNormalCopyBody ss
+  | [] => rfl
+  | s :: ss => by
+    simp [LocalNormalCopy.normalizeLocalNormalCopyBody,
+      normalizeStmt_idempotent s, normalizeBody_idempotent ss]
+end
+
+/-- `LocalNormalCopy.normalizeLocalNormalCopyBody` is idempotent on every statement list. -/
+theorem MixedCopyDispatch.normalizeLocalNormalCopyBody_idempotent (ss : List Statement) :
+    LocalNormalCopy.normalizeLocalNormalCopyBody (LocalNormalCopy.normalizeLocalNormalCopyBody ss) =
+      LocalNormalCopy.normalizeLocalNormalCopyBody ss :=
+  normalizeBody_idempotent ss
+
+mutual
+private theorem normalizeStmt_noPeerCopy :
+    ∀ s : Statement, Macro.anyNested MixedCopyDispatch.isRemotePeerCopyStmt s = Bool.false →
+      Macro.anyNested PeerCopyCut.isPeerCopy (LocalNormalCopy.normalizeLocalNormalCopyStmt s) =
+        Bool.false
+  | .invoke fn args, h => by
+    by_cases hfn : fn = `T.copy
+    · subst hfn
+      have hr : MixedCopyDispatch.isRemotePeerCopyArgs args = Bool.false := noRPC_self h
+      simp only [LocalNormalCopy.normalizeLocalNormalCopyStmt, beq_self_eq_true, Bool.true_and]
+      cases hl : LocalNormalCopy.isLocalNormalCopyArgs args with
+      | «true» =>
+        simp only [↓reduceIte, Macro.anyNested, PeerCopyCut.isPeerCopy]
+        exact LocalNormalCopy.hasPeKeyword_stripLocalPeArgs args
+      | «false» =>
+        have hpc : PeerCopyCut.isPeerCopyArgs args = Bool.false := by
+          simp only [MixedCopyDispatch.isRemotePeerCopyArgs, hl, Bool.not_false, Bool.and_true] at hr
+          exact hr
+        simp [Macro.anyNested, PeerCopyCut.isPeerCopy, hpc]
+    · have hne : (fn == `T.copy) = Bool.false := beq_eq_false_iff_ne.2 hfn
+      simp [LocalNormalCopy.normalizeLocalNormalCopyStmt, hne, Macro.anyNested,
+        PeerCopyCut.isPeerCopy, hfn]
+  | .branch c yes no, h => by
+    simp only [Macro.anyNested, Bool.or_eq_false_iff] at h
+    simp only [LocalNormalCopy.normalizeLocalNormalCopyStmt, Macro.anyNested,
+      normalizeBody_noPeerCopy yes h.1.2, normalizeBody_noPeerCopy no h.2]
+    rfl
+  | .loop bs it args body, h => by
+    simp only [Macro.anyNested, Bool.or_eq_false_iff] at h
+    simp only [LocalNormalCopy.normalizeLocalNormalCopyStmt, Macro.anyNested,
+      normalizeBody_noPeerCopy body h.2]
+    rfl
+  | .kernel g bs body, h => by
+    simp only [Macro.anyNested, Bool.or_eq_false_iff] at h
+    simp only [LocalNormalCopy.normalizeLocalNormalCopyStmt, Macro.anyNested,
+      normalizeBody_noPeerCopy body h.2]
+    rfl
+  | .role n body, h => by
+    simp only [Macro.anyNested, Bool.or_eq_false_iff] at h
+    simp only [LocalNormalCopy.normalizeLocalNormalCopyStmt, Macro.anyNested,
+      normalizeBody_noPeerCopy body h.2]
+    rfl
+  | .whileLoop c body, h => by
+    simp only [Macro.anyNested, Bool.or_eq_false_iff] at h
+    simp only [LocalNormalCopy.normalizeLocalNormalCopyStmt, Macro.anyNested,
+      normalizeBody_noPeerCopy body h.2]
+    rfl
+  | .assign _ _, _ | .annotate _ _ _, _ | .update _ _ _, _ | .ret _, _
+  | .assertStatic _ _, _ | .breakLoop, _ | .continueLoop, _ => rfl
+
+private theorem normalizeBody_noPeerCopy :
+    ∀ ss : List Statement, noRPC ss →
+      noPeerCopyOnly (LocalNormalCopy.normalizeLocalNormalCopyBody ss)
+  | [], _ => rfl
+  | s :: ss, h => by
+    obtain ⟨hs, hss⟩ := noRPC_cons.mp h
+    exact noPeerCopyOnly_cons.mpr ⟨normalizeStmt_noPeerCopy s hs, normalizeBody_noPeerCopy ss hss⟩
+end
+
+/-- Normalizing a `LocalNormalCopy`-only body eliminates every `src_pe`/`dst_pe` keyword from
+every `T.copy` call at any depth. -/
+theorem MixedCopyDispatch.normalizeLocalNormalCopyBody_noPeerCopy {ss : List Statement}
+    (h : Macro.anyNestedList MixedCopyDispatch.isRemotePeerCopyStmt ss = Bool.false) :
+    Macro.anyNestedList PeerCopyCut.isPeerCopy (LocalNormalCopy.normalizeLocalNormalCopyBody ss) =
+      Bool.false :=
+  normalizeBody_noPeerCopy ss h
+
+end NoRemotePeerCopyHelpers
+
+namespace Cursor
+
+/-- On any cut site (`siteWithMixedCopy = true`) that is not a remote peer `T.copy`,
+`resolveCutWithMixedCopy` and frozen `Cursor.resolveCut` have the exact same `.toOption` result
+(agreeing identically on every non-`T.atomic_add` site, and both failing closed on `T.atomic_add`). -/
+theorem resolveCutWithMixedCopy_toOption_eq_resolveCut_of_site (q : Cursor)
+    {signals : List Name} {s : Statement} (a : Agent)
+    (layout : Addr → Option Frontend.SignalRegion.Reading)
+    (hno : MixedCopyDispatch.isRemotePeerCopyStmt s = Bool.false)
+    (hsite : siteWithMixedCopy signals s = Bool.true) :
+    (q.resolveCutWithMixedCopy s a layout).toOption = (q.resolveCut s a layout).toOption := by
+  cases s with
+  | invoke fn args =>
+    by_cases hcopy : fn = `T.copy
+    · subst hcopy
+      have hloc : MixedCopyDispatch.isLocalNormalCopyStmt (.invoke `T.copy args) = Bool.true := by
+        rcases MixedCopyDispatch.mixedCopy_partition_copy args with ⟨hr, _⟩ | ⟨_, hl⟩
+        · rw [hno] at hr; cases hr
+        · exact hl
+      have hfalse := siteWithMixedCopy_localNormalCopy signals hloc
+      rw [hfalse] at hsite; cases hsite
+    · by_cases hatom : fn = `T.atomic_add
+      · subst hatom; rfl
+      · simp [resolveCutWithMixedCopy, hcopy, hatom]
+  | assign lhs rhs =>
+    cases rhs with
+    | call fn args =>
+      by_cases hatom : fn = `T.atomic_add
+      · subst hatom; rfl
+      · simp [resolveCutWithMixedCopy, hatom]
+    | _ => rfl
+  | _ => rfl
+
+private theorem resolveCutWithMixedCopy_toOption_eq_resolveCut_of_cursorSite (q : Cursor)
+    {signals : List Name} {s : Statement} (a : Agent)
+    (layout : Addr → Option Frontend.SignalRegion.Reading)
+    (hno : PeerCopyCut.isPeerCopy s = Bool.false)
+    (hsite : site signals s = Bool.true) :
+    (q.resolveCutWithMixedCopy s a layout).toOption = (q.resolveCut s a layout).toOption := by
+  cases s with
+  | invoke fn args =>
+    by_cases hcopy : fn = `T.copy
+    · subst hcopy
+      have hfalse : site signals (.invoke `T.copy args) = Bool.false := hno
+      rw [hfalse] at hsite; cases hsite
+    · by_cases hatom : fn = `T.atomic_add
+      · subst hatom; rfl
+      · simp [resolveCutWithMixedCopy, hcopy, hatom]
+  | assign lhs rhs =>
+    cases rhs with
+    | call fn args =>
+      by_cases hatom : fn = `T.atomic_add
+      · subst hatom; rfl
+      · simp [resolveCutWithMixedCopy, hatom]
+    | _ => rfl
+  | _ => rfl
+
+/-- On any `LocalNormalCopy`-only cursor (no remote peer `T.copy` at any depth),
+`cutAfterWithMixedCopy` and `LocalNormalCopy.cursorCutAfter` have the exact same `.toOption` result. -/
+theorem cutAfterWithMixedCopy_toOption_eq_localNormalCopy (ctx : Worker)
+    (layout : Addr → Option Frontend.SignalRegion.Reading) {p : Cursor}
+    (h : Macro.anyNestedList MixedCopyDispatch.isRemotePeerCopyStmt p.todo = Bool.false)
+    (f : Expr.Frame) :
+    (cutAfterWithMixedCopy ctx p layout f).toOption =
+      (LocalNormalCopy.cursorCutAfter ctx p layout f).toOption := by
+  unfold cutAfterWithMixedCopy LocalNormalCopy.cursorCutAfter
+  change (match p.terminal, restWithMixedCopy p with
+    | none, [] => Except.ok Next.finish
+    | none, s :: ss => (start f ss p.signals).resolveCutWithMixedCopy s ctx.agent layout
+    | some _, _ :: _ => .error "terminal actions require a local prefix"
+    | some resolve, [] => do
+      let ops ← resolve { f with memory := .single default }
+      return emitActions ctx.agent ops).toOption =
+    (match p.terminal, restWithMixedCopy p with
+    | none, [] => Except.ok Next.finish
+    | none, s :: ss => (start f ss p.signals).resolveCut s ctx.agent layout
+    | some _, _ :: _ => .error "terminal actions require a local prefix"
+    | some resolve, [] => do
+      let ops ← resolve { f with memory := .single default }
+      return emitActions ctx.agent ops).toOption
+  cases p.terminal with
+  | some _ => cases restWithMixedCopy p <;> rfl
+  | none =>
+    cases hr : restWithMixedCopy p with
+    | nil => rfl
+    | cons s ss =>
+      have hsite : siteWithMixedCopy p.signals s = Bool.true := by
+        have hf := dropWhile_head_false hr
+        simpa using hf
+      have hno : noRPC (restWithMixedCopy p) := noRPC_dropWhile _ h
+      rw [hr] at hno
+      exact resolveCutWithMixedCopy_toOption_eq_resolveCut_of_site _ ctx.agent layout
+        (noRPC_self (noRPC_cons.mp hno).1) hsite
+
+/-- **Agreement with `LocalNormalCopy` (`Cursor`, arbitrary library `lib`):**
+on any `LocalNormalCopy`-only cursor (un-normalized, including plain `T.copy` and literal `-1`
+`src_pe`/`dst_pe`), `Cursor.programWithMixedCopy` agrees identically (`segment` and `next`)
+with `LocalNormalCopy.cursorProgram`. -/
+theorem programWithMixedCopy_eq_localNormalCopy (ctx : Worker)
+    (layout : Addr → Option Frontend.SignalRegion.Reading)
+    (lib : Ops.Library := localLibraryWithMixedCopy ctx.mode ctx.support ctx.rounding) {p : Cursor}
+    (h : Macro.anyNestedList MixedCopyDispatch.isRemotePeerCopyStmt p.todo = Bool.false) :
+    (programWithMixedCopy ctx layout lib).segment (.ok p) =
+        (LocalNormalCopy.cursorProgram ctx layout lib).segment (.ok p) ∧
+      ∀ σ, (programWithMixedCopy ctx layout lib).next (.ok p) σ =
+        (LocalNormalCopy.cursorProgram ctx layout lib).next (.ok p) σ := by
+  have heff : effectWithMixedCopy ctx p lib = LocalNormalCopy.cursorEffect ctx p lib := rfl
+  have hcut : ∀ f, (cutAfterWithMixedCopy ctx p layout f).toOption =
+      (LocalNormalCopy.cursorCutAfter ctx p layout f).toOption :=
+    cutAfterWithMixedCopy_toOption_eq_localNormalCopy ctx layout h
+  refine ⟨?_, fun σ => ?_⟩
+  · show (checkedEffectWithMixedCopy ctx p layout lib).segment ctx (p.frame (.single default)) =
+      (LocalNormalCopy.cursorCheckedEffect ctx p layout lib).segment ctx (p.frame (.single default))
+    unfold Fx.segment
+    congr 1
+    · funext σ
+      dsimp only
+      refine congrArg (Option.map Expr.Frame.memory) ?_
+      change ((effectWithMixedCopy ctx p lib).run (p.frame σ) >>= fun g =>
+          cutAfterWithMixedCopy ctx p layout g >>= fun _ => Except.ok g).toOption =
+        ((LocalNormalCopy.cursorEffect ctx p lib).run (p.frame σ) >>= fun g =>
+          LocalNormalCopy.cursorCutAfter ctx p layout g >>= fun _ => Except.ok g).toOption
+      rw [heff]
+      exact except_bind_toOption_congr rfl fun g _ =>
+        except_bind_toOption_congr (hcut g) fun _ _ => rfl
+    · funext σ
+      simp only [checkedEffectWithMixedCopy, LocalNormalCopy.cursorCheckedEffect, Fx.seq, Fx.cond,
+        Fx.ok, heff]
+      cases (LocalNormalCopy.cursorEffect ctx p lib).run { p.frame (.single default) with memory := σ } with
+      | error _ => rfl
+      | ok g =>
+        dsimp only
+        cases cutAfterWithMixedCopy ctx p layout g <;>
+          cases LocalNormalCopy.cursorCutAfter ctx p layout g <;> simp
+    · funext σ
+      simp only [checkedEffectWithMixedCopy, LocalNormalCopy.cursorCheckedEffect, Fx.seq, Fx.cond,
+        Fx.ok, heff]
+      cases (LocalNormalCopy.cursorEffect ctx p lib).run { p.frame (.single default) with memory := σ } with
+      | error _ => rfl
+      | ok g =>
+        dsimp only
+        cases cutAfterWithMixedCopy ctx p layout g <;>
+          cases LocalNormalCopy.cursorCutAfter ctx p layout g <;> simp
+  · show ((effectWithMixedCopy ctx p lib).run (p.frame σ) >>=
+        cutAfterWithMixedCopy ctx p layout).toOption.getD .finish =
+      ((LocalNormalCopy.cursorEffect ctx p lib).run (p.frame σ) >>=
+        LocalNormalCopy.cursorCutAfter ctx p layout).toOption.getD .finish
+    rw [heff]
+    have hbind := except_bind_toOption_congr (x₁ := (LocalNormalCopy.cursorEffect ctx p lib).run (p.frame σ))
+      (x₂ := (LocalNormalCopy.cursorEffect ctx p lib).run (p.frame σ)) rfl (fun g _ => hcut g)
+    rw [hbind]
+
+end Cursor
+
+namespace Nested
+
+private theorem cutAfterWithMixedCopy_toOption_eq_resolveCut_of_noPCOnly (ctx : Worker)
+    (layout : Addr → Option Frontend.SignalRegion.Reading) (q : Cursor)
+    (hq : noPeerCopyOnly q.todo) (f : Expr.Frame) :
+    (q.cutAfterWith Cursor.resolveCutWithMixedCopy ctx layout f).toOption =
+      (q.cutAfterWith Cursor.resolveCut ctx layout f).toOption := by
+  unfold Cursor.cutAfterWith
+  cases q.terminal with
+  | some _ => cases q.rest <;> rfl
+  | none =>
+    cases hr : q.rest with
+    | nil => rfl
+    | cons s ss =>
+      have hsite : Cursor.site q.signals s = Bool.true := Cursor.rest_head hr
+      have hno : noPeerCopyOnly q.rest := noPeerCopyOnly_dropWhile _ hq
+      rw [hr] at hno
+      exact Cursor.resolveCutWithMixedCopy_toOption_eq_resolveCut_of_cursorSite _ ctx.agent layout
+        (noPeerCopyOnly_self (noPeerCopyOnly_cons.mp hno).1) hsite
+
+private theorem checkWithMixedCopy_toOption_eq_resolveCut_of_noPCOnly (ctx : Worker)
+    (layout : Addr → Option Frontend.SignalRegion.Reading) (p : Cursor) {r : List Statement}
+    (hr : noPeerCopyOnly r) (f : Expr.Frame) :
+    (checkWith Cursor.resolveCutWithMixedCopy ctx layout p r f).toOption =
+      (checkWith Cursor.resolveCut ctx layout p r f).toOption :=
+  except_map_toOption_congr
+    (cutAfterWithMixedCopy_toOption_eq_resolveCut_of_noPCOnly ctx layout (resume p r) hr f)
+
+private theorem walkL_walkEq_resolveCut_of_noPCOnly (ctx : Worker)
+    (layout : Addr → Option Frontend.SignalRegion.Reading) (p : Cursor) (lib : Ops.Library) :
+    ∀ l after K₁ K₂, noPeerCopyOnly l → noPeerCopyOnly after → WalkEq K₁ K₂ →
+      WalkEq
+        (walkL ctx p.signals (checkWith Cursor.resolveCutWithMixedCopy ctx layout p) l after K₁ lib)
+        (walkL ctx p.signals (checkWith Cursor.resolveCut ctx layout p) l after K₂ lib) := by
+  intro l
+  induction hn : sizeOf l using Nat.strong_induction_on generalizing l with
+  | _ n ih =>
+  intro after K₁ K₂ hl ha hK
+  cases l with
+  | nil => exact hK
+  | cons s ss =>
+    obtain ⟨hs, hss⟩ := noPeerCopyOnly_cons.mp hl
+    have hK' := ih (sizeOf ss) (by subst hn; simp only [List.cons.sizeOf_spec]; omega) ss rfl
+      after K₁ K₂ hss ha hK
+    have hcons : noPeerCopyOnly (s :: (ss ++ after)) :=
+      noPeerCopyOnly_cons.mpr ⟨hs, noPeerCopyOnly_append.mpr ⟨hss, ha⟩⟩
+    have hchk := checkWithMixedCopy_toOption_eq_resolveCut_of_noPCOnly ctx layout p hcons
+    show WalkEq
+      (walkS ctx p.signals (checkWith Cursor.resolveCutWithMixedCopy ctx layout p) s (ss ++ after)
+        (walkL ctx p.signals (checkWith Cursor.resolveCutWithMixedCopy ctx layout p) ss after K₁ lib) lib)
+      (walkS ctx p.signals (checkWith Cursor.resolveCut ctx layout p) s (ss ++ after)
+        (walkL ctx p.signals (checkWith Cursor.resolveCut ctx layout p) ss after K₂ lib) lib)
+    cases s with
+    | branch c yes no =>
+      simp only [walkS]
+      split
+      · exact walkEq_leaf hchk
+      · split
+        · refine walkEq_cond (Expr.eval · c) (Expr.evalReads · c) fun v _ => ?_
+          cases v with
+          | boolean b =>
+            obtain ⟨hyes, hno⟩ := noPeerCopyOnly_branch hs
+            cases b
+            · exact ih (sizeOf no)
+                (by subst hn; simp only [List.cons.sizeOf_spec, Statement.branch.sizeOf_spec]; omega)
+                no rfl (ss ++ after) _ _ hno (noPeerCopyOnly_append.mpr ⟨hss, ha⟩) hK'
+            · exact ih (sizeOf yes)
+                (by subst hn; simp only [List.cons.sizeOf_spec, Statement.branch.sizeOf_spec]; omega)
+                yes rfl (ss ++ after) _ _ hyes (noPeerCopyOnly_append.mpr ⟨hss, ha⟩) hK'
+          | _ => exact walkEq_refl _
+        · exact walkEq_seq _ hK'
+    | _ =>
+      simp only [walkS, plain]
+      split
+      · exact walkEq_leaf hchk
+      · split
+        · exact walkEq_refl _
+        · exact walkEq_seq _ hK'
+
+private theorem walkL_noPCOnly_out (res : CutResolver) (ctx : Worker)
+    (layout : Addr → Option Frontend.SignalRegion.Reading) (p : Cursor) (lib : Ops.Library) :
+    ∀ l after K, noPeerCopyOnly l → noPeerCopyOnly after →
+      (∀ f g r, K.run f = .ok (g, r) → noPeerCopyOnly r) →
+      ∀ f g r, (walkL ctx p.signals (checkWith res ctx layout p) l after K lib).run f = .ok (g, r) →
+        noPeerCopyOnly r := by
+  intro l
+  induction hn : sizeOf l using Nat.strong_induction_on generalizing l with
+  | _ n ih =>
+  intro after K hl ha hK f g r hrun
+  cases l with
+  | nil => exact hK f g r hrun
+  | cons s ss =>
+    obtain ⟨hs, hss⟩ := noPeerCopyOnly_cons.mp hl
+    have hK' := ih (sizeOf ss) (by subst hn; simp only [List.cons.sizeOf_spec]; omega) ss rfl
+      after K hss ha hK
+    have hcons : noPeerCopyOnly (s :: (ss ++ after)) :=
+      noPeerCopyOnly_cons.mpr ⟨hs, noPeerCopyOnly_append.mpr ⟨hss, ha⟩⟩
+    change (walkS ctx p.signals (checkWith res ctx layout p) s (ss ++ after)
+      (walkL ctx p.signals (checkWith res ctx layout p) ss after K lib) lib).run f = .ok (g, r) at hrun
+    cases s with
+    | branch c yes no =>
+      simp only [walkS] at hrun
+      split at hrun
+      · obtain ⟨_, _, hpair⟩ := Walk.map_ok hrun
+        obtain ⟨-, rfl⟩ := Prod.mk.inj hpair
+        exact hcons
+      · split at hrun
+        · obtain ⟨v, -, hrun⟩ := Expr.bind_ok hrun
+          cases v with
+          | boolean b =>
+            obtain ⟨hyes, hno⟩ := noPeerCopyOnly_branch hs
+            cases b
+            · exact ih (sizeOf no)
+                (by subst hn; simp only [List.cons.sizeOf_spec, Statement.branch.sizeOf_spec]; omega)
+                no rfl (ss ++ after) _ hno (noPeerCopyOnly_append.mpr ⟨hss, ha⟩) hK' f g r hrun
+            · exact ih (sizeOf yes)
+                (by subst hn; simp only [List.cons.sizeOf_spec, Statement.branch.sizeOf_spec]; omega)
+                yes rfl (ss ++ after) _ hyes (noPeerCopyOnly_append.mpr ⟨hss, ha⟩) hK' f g r hrun
+          | _ => cases hrun
+        · obtain ⟨g₁, -, hrun⟩ := Expr.bind_ok hrun
+          exact hK' g₁ g r hrun
+    | _ =>
+      simp only [walkS, plain] at hrun
+      split at hrun
+      · obtain ⟨_, _, hpair⟩ := Walk.map_ok hrun
+        obtain ⟨-, rfl⟩ := Prod.mk.inj hpair
+        exact hcons
+      · split at hrun
+        · cases hrun
+        · obtain ⟨g₁, -, hrun⟩ := Expr.bind_ok hrun
+          exact hK' g₁ g r hrun
+
+private theorem flatWith_walkEq_resolveCut_of_noPCOnly (ctx : Worker)
+    (layout : Addr → Option Frontend.SignalRegion.Reading) (p : Cursor) (lib : Ops.Library)
+    (hp : noPeerCopyOnly p.todo) :
+    WalkEq (flatWith Cursor.resolveCutWithMixedCopy ctx layout p lib)
+      (flatWith Cursor.resolveCut ctx layout p lib) := by
+  have hcut := cutAfterWithMixedCopy_toOption_eq_resolveCut_of_noPCOnly ctx layout p hp
+  refine ⟨fun f => ?_, fun f => ?_, fun f => ?_⟩
+  · unfold flatWith Cursor.checkedEffectWith Fx.seq Fx.cond Fx.ok
+    refine except_map_toOption_congr (except_bind_toOption_congr rfl fun g _ =>
+      except_bind_toOption_congr (hcut g) fun _ _ => rfl)
+  · simp only [flatWith, Cursor.checkedEffectWith, Fx.seq, Fx.cond, Fx.ok]
+    cases (p.effect ctx lib).run f with
+    | error _ => rfl
+    | ok g =>
+      dsimp only
+      cases p.cutAfterWith Cursor.resolveCutWithMixedCopy ctx layout g <;>
+        cases p.cutAfterWith Cursor.resolveCut ctx layout g <;> simp
+  · simp only [flatWith, Cursor.checkedEffectWith, Fx.seq, Fx.cond, Fx.ok]
+    cases (p.effect ctx lib).run f with
+    | error _ => rfl
+    | ok g =>
+      dsimp only
+      cases p.cutAfterWith Cursor.resolveCutWithMixedCopy ctx layout g <;>
+        cases p.cutAfterWith Cursor.resolveCut ctx layout g <;> simp
+
+/-- **Agreement with `LocalNormalCopy` (`Nested`, arbitrary library `lib`):**
+on any `LocalNormalCopy`-only cursor `p`, `Nested.programWithMixedCopy ctx layout lib` at `.ok p`
+agrees identically (`segment` and `next`) with `Nested.program ctx layout lib` at
+`.ok (LocalNormalCopy.normalizeCursor p)`. -/
+theorem programWithMixedCopy_eq_localNormalCopy (ctx : Worker)
+    (layout : Addr → Option Frontend.SignalRegion.Reading)
+    (lib : Ops.Library := Cursor.localLibraryWithMixedCopy ctx.mode ctx.support ctx.rounding)
+    {p : Cursor}
+    (h : Macro.anyNestedList MixedCopyDispatch.isRemotePeerCopyStmt p.todo = Bool.false) :
+    (programWithMixedCopy ctx layout lib).segment (.ok p) =
+        (Nested.program ctx layout lib).segment (.ok (LocalNormalCopy.normalizeCursor p)) ∧
+      ∀ σ, (programWithMixedCopy ctx layout lib).next (.ok p) σ =
+        (Nested.program ctx layout lib).next (.ok (LocalNormalCopy.normalizeCursor p)) σ := by
+  let q := LocalNormalCopy.normalizeCursor p
+  have hq : noPeerCopyOnly q.todo := normalizeBody_noPeerCopy p.todo h
+  have hwalk : WalkEq (walkWith Cursor.resolveCutWithMixedCopy ctx layout q lib)
+      (walkWith Cursor.resolveCut ctx layout q lib) := by
+    unfold walkWith
+    split
+    · refine walkEq_seq _ (walkL_walkEq_resolveCut_of_noPCOnly ctx layout q lib q.todo [] _ _ hq
+        noPeerCopyOnly_nil (walkEq_leaf
+          (checkWithMixedCopy_toOption_eq_resolveCut_of_noPCOnly ctx layout q noPeerCopyOnly_nil)))
+    · exact flatWith_walkEq_resolveCut_of_noPCOnly ctx layout q lib hq
+  have hresNo : ∀ f g r, (walkWith Cursor.resolveCutWithMixedCopy ctx layout q lib).run f =
+      .ok (g, r) → noPeerCopyOnly r := by
+    intro f g r hr
+    unfold walkWith at hr
+    split at hr
+    · obtain ⟨g₁, -, hr⟩ := Expr.bind_ok hr
+      exact walkL_noPCOnly_out Cursor.resolveCutWithMixedCopy ctx layout q lib q.todo [] _ hq
+        noPeerCopyOnly_nil (fun f g r hleaf => by
+          obtain ⟨_, _, hpair⟩ := Walk.map_ok hleaf
+          obtain ⟨-, rfl⟩ := Prod.mk.inj hpair
+          exact noPeerCopyOnly_nil) g₁ g r hr
+    · obtain ⟨g₀, -, hpair⟩ := Walk.map_ok hr
+      obtain ⟨-, rfl⟩ := Prod.mk.inj hpair
+      exact noPeerCopyOnly_dropWhile _ hq
+  rw [← programWith_resolveCut ctx layout lib]
+  refine ⟨walkEq_segment ctx (q.frame (.single default)) hwalk, fun σ => ?_⟩
+  exact walkEq_next q hwalk (fun f g r hr =>
+    cutAfterWithMixedCopy_toOption_eq_resolveCut_of_noPCOnly ctx layout (resume q r)
+      (hresNo f g r hr) g) σ
+
+end Nested
+
+namespace Unroll
+
+private theorem cutInWithMixedCopy_toOption_eq_resolveCut_of_noPCOnly (ctx : Worker)
+    (layout : Addr → Option Frontend.SignalRegion.Reading) (p : Cursor) (f : Expr.Frame)
+    (h : noPeerCopyOnly p.todo) :
+    (cutInWith Cursor.resolveCutWithMixedCopy ctx layout p f).toOption =
+      (cutInWith Cursor.resolveCut ctx layout p f).toOption := by
+  induction hn : sizeOf p.todo using Nat.strong_induction_on generalizing p f with
+  | _ n ih =>
+  rw [cutInWith, cutInWith]
+  cases hterm : p.terminal with
+  | some _ =>
+    exact Nested.cutAfterWithMixedCopy_toOption_eq_resolveCut_of_noPCOnly ctx layout p h f
+  | none =>
+    cases htodo : p.todo with
+    | nil =>
+      exact Nested.cutAfterWithMixedCopy_toOption_eq_resolveCut_of_noPCOnly ctx layout p h f
+    | cons s ss =>
+      dsimp only
+      cases hu : unitHead? p.signals s with
+      | none =>
+        exact Nested.cutAfterWithMixedCopy_toOption_eq_resolveCut_of_noPCOnly ctx layout p h f
+      | some x =>
+        obtain ⟨i, v, Rb, t, S⟩ := x
+        have hspec := unitHead_spec hu
+        have hbody : noPeerCopyOnly (Rb ++ t :: S) := by
+          have hs0 : Macro.anyNested PeerCopyCut.isPeerCopy s = Bool.false := by
+            rw [htodo] at h; exact (noPeerCopyOnly_cons.mp h).1
+          rw [hspec.1] at hs0
+          exact noPeerCopyOnly_loop hs0
+        have htS : noPeerCopyOnly (t :: S) := (noPeerCopyOnly_append.mp hbody).2
+        dsimp only
+        by_cases hi : f.fixed.contains i = Bool.true
+        · simp only [hi, ↓reduceIte]
+        · rw [if_neg hi, if_neg hi]
+          cases hrb : (stmtsFx ctx Rb).run (enter f i v) with
+          | error _ => rfl
+          | ok g =>
+            dsimp only
+            cases ht : (unitHead? p.signals t).isSome with
+            | «true» =>
+              simp only [↓reduceIte]
+              have hlt : sizeOf (Cursor.start g (t :: S) p.signals).todo < n := by
+                have hle := sizeOf_append_right_mc Rb (t :: S)
+                show sizeOf (t :: S) < n
+                rw [← hn, htodo, hspec.1]
+                have h1 : sizeOf (Rb ++ t :: S) < sizeOf (unit i v (Rb ++ t :: S)) := by
+                  unfold unit; simp only [Statement.loop.sizeOf_spec]; omega
+                have h2 : sizeOf (Rb ++ t :: S) < sizeOf (unit i v (Rb ++ t :: S) :: ss) := by
+                  simp only [List.cons.sizeOf_spec]; omega
+                omega
+              exact except_map_toOption_congr (ih _ hlt (Cursor.start g (t :: S) p.signals) g htS rfl)
+            | «false» =>
+              simp only [Bool.false_eq_true, ↓reduceIte]
+              have hsite : Cursor.site p.signals t = Bool.true := unitHead_inner_site hu ht
+              have ht0 : PeerCopyCut.isPeerCopy t = Bool.false :=
+                noPeerCopyOnly_self (noPeerCopyOnly_cons.mp htS).1
+              exact except_map_toOption_congr
+                (Cursor.resolveCutWithMixedCopy_toOption_eq_resolveCut_of_cursorSite _ ctx.agent
+                  layout ht0 hsite)
+
+private theorem checkWithMixedCopy_toOption_eq_resolveCut_of_noPCOnly (ctx : Worker)
+    (layout : Addr → Option Frontend.SignalRegion.Reading) (p : Cursor) {r : List Statement}
+    (hr : noPeerCopyOnly r) (f : Expr.Frame) :
+    (checkWith Cursor.resolveCutWithMixedCopy ctx layout p r f).toOption =
+      (checkWith Cursor.resolveCut ctx layout p r f).toOption :=
+  except_map_toOption_congr
+    (cutInWithMixedCopy_toOption_eq_resolveCut_of_noPCOnly ctx layout (Nested.resume p r) f hr)
+
+private theorem dynK_noPCOnly_out (res : CutResolver) (ctx : Worker)
+    (layout : Addr → Option Frontend.SignalRegion.Reading) (p : Cursor)
+    (i : Name) (B : List Statement) (Wb : Walk) (after : List Statement) (K : Walk)
+    (hB : noPeerCopyOnly B) (ha : noPeerCopyOnly after)
+    (hWb : ∀ f g r, Wb.run f = .ok (g, r) → noPeerCopyOnly r)
+    (hK : ∀ f g r, K.run f = .ok (g, r) → noPeerCopyOnly r) :
+    ∀ vs f g r, (dynK ctx p.signals (checkWith res ctx layout p) i B Wb after K vs).run f = .ok (g, r) →
+      noPeerCopyOnly r
+  | [], f, g, r, h => hK f g r h
+  | v :: vs, f, g, r, h => by
+    obtain ⟨⟨g₁, r₁⟩, hr₁, h⟩ := Expr.bind_ok h
+    cases r₁ with
+    | nil =>
+      exact dynK_noPCOnly_out res ctx layout p i B Wb after K hB ha hWb hK vs
+        { f with memory := g₁.memory } g r h
+    | cons t S =>
+      simp only [iterCont] at h
+      split at h
+      · obtain ⟨B', hB', h⟩ := Expr.bind_ok h
+        obtain ⟨_, _, hpair⟩ := Walk.map_ok h
+        obtain ⟨-, rfl⟩ := Prod.mk.inj hpair
+        obtain ⟨Rb, _, rfl, hR, -⟩ := scopeStop_spec hB'
+        have htS : noPeerCopyOnly (t :: S) := hWb _ _ _ hr₁
+        have hB'no : noPeerCopyOnly (Rb ++ t :: S) :=
+          noPeerCopyOnly_append.mpr ⟨noPeerCopyOnly_of_replayable hR, htS⟩
+        exact noPeerCopyOnly_cons.mpr
+          ⟨noPeerCopyOnly_unit i v hB'no, noPeerCopyOnly_append.mpr ⟨noPeerCopyOnly_units i hB vs, ha⟩⟩
+      · cases h
+
+private theorem walkL_noPCOnly_out (res : CutResolver) (ctx : Worker)
+    (layout : Addr → Option Frontend.SignalRegion.Reading) (p : Cursor) (lib : Ops.Library) :
+    ∀ l after K, noPeerCopyOnly l → noPeerCopyOnly after →
+      (∀ f g r, K.run f = .ok (g, r) → noPeerCopyOnly r) →
+      ∀ f g r,
+        (walkL ctx p.signals (checkWith res ctx layout p) l after K lib).run f = .ok (g, r) →
+          noPeerCopyOnly r := by
+  intro l
+  induction hn : sizeOf l using Nat.strong_induction_on generalizing l with
+  | _ n ih =>
+  intro after K hl ha hK f g r hrun
+  cases l with
+  | nil => exact hK f g r hrun
+  | cons s ss =>
+    obtain ⟨hs, hss⟩ := noPeerCopyOnly_cons.mp hl
+    have hK' := ih (sizeOf ss) (by subst hn; simp only [List.cons.sizeOf_spec]; omega) ss rfl
+      after K hss ha hK
+    have hcons : noPeerCopyOnly (s :: (ss ++ after)) :=
+      noPeerCopyOnly_cons.mpr ⟨hs, noPeerCopyOnly_append.mpr ⟨hss, ha⟩⟩
+    change (walkS ctx p.signals (checkWith res ctx layout p) s (ss ++ after)
+      (walkL ctx p.signals (checkWith res ctx layout p) ss after K lib) lib).run f = .ok (g, r) at hrun
+    cases s with
+    | branch c yes no =>
+      simp only [walkS] at hrun
+      split at hrun
+      · obtain ⟨_, _, hpair⟩ := Walk.map_ok hrun
+        obtain ⟨-, rfl⟩ := Prod.mk.inj hpair
+        exact hcons
+      · split at hrun
+        · obtain ⟨v, -, hrun⟩ := Expr.bind_ok hrun
+          cases v with
+          | boolean b =>
+            obtain ⟨hyes, hno⟩ := noPeerCopyOnly_branch hs
+            cases b
+            · exact ih (sizeOf no)
+                (by subst hn; simp only [List.cons.sizeOf_spec, Statement.branch.sizeOf_spec]; omega)
+                no rfl (ss ++ after) _ hno (noPeerCopyOnly_append.mpr ⟨hss, ha⟩) hK' f g r hrun
+            · exact ih (sizeOf yes)
+                (by subst hn; simp only [List.cons.sizeOf_spec, Statement.branch.sizeOf_spec]; omega)
+                yes rfl (ss ++ after) _ hyes (noPeerCopyOnly_append.mpr ⟨hss, ha⟩) hK' f g r hrun
+          | _ => cases hrun
+        · obtain ⟨g₁, -, hrun⟩ := Expr.bind_ok hrun
+          exact hK' g₁ g r hrun
+    | loop bs it args body =>
+      simp only [walkS, plain] at hrun
+      split at hrun
+      · obtain ⟨_, _, hpair⟩ := Walk.map_ok hrun
+        obtain ⟨-, rfl⟩ := Prod.mk.inj hpair
+        exact hcons
+      · split at hrun
+        · rename_i l' i' B' hdyn
+          obtain rfl : body = B' := (dynamicCells_body_mc hdyn).symm
+          obtain ⟨vs, -, hrun⟩ := Expr.bind_ok hrun
+          have hBno : noPeerCopyOnly body := noPeerCopyOnly_loop hs
+          have hWb := ih (sizeOf body)
+            (by subst hn; simp only [List.cons.sizeOf_spec, Statement.loop.sizeOf_spec]; omega)
+            body rfl [] (.leaf (checkWith res ctx layout p []) []) hBno noPeerCopyOnly_nil
+            (fun f g r hl' => by
+              obtain ⟨_, _, hp⟩ := Walk.map_ok hl'
+              obtain ⟨-, rfl⟩ := Prod.mk.inj hp
+              exact noPeerCopyOnly_nil)
+          exact dynK_noPCOnly_out res ctx layout p i' body _ (ss ++ after) _ hBno
+            (noPeerCopyOnly_append.mpr ⟨hss, ha⟩) hWb hK' vs f g r hrun
+        · split at hrun
+          · cases hrun
+          · obtain ⟨g₁, -, hrun⟩ := Expr.bind_ok hrun
+            exact hK' g₁ g r hrun
+    | _ =>
+      simp only [walkS, plain] at hrun
+      split at hrun
+      · obtain ⟨_, _, hpair⟩ := Walk.map_ok hrun
+        obtain ⟨-, rfl⟩ := Prod.mk.inj hpair
+        exact hcons
+      · split at hrun
+        · rename_i hdyn; simp [dynamicCells?] at hdyn
+        · split at hrun
+          · cases hrun
+          · obtain ⟨g₁, -, hrun⟩ := Expr.bind_ok hrun
+            exact hK' g₁ g r hrun
+
+private theorem dynK_walkEq_resolveCut_of_noPCOnly (ctx : Worker)
+    (layout : Addr → Option Frontend.SignalRegion.Reading) (p : Cursor)
+    (i : Name) (B : List Statement) {Wb₁ Wb₂ : Walk} (after : List Statement) {K₁ K₂ : Walk}
+    (hB : noPeerCopyOnly B) (ha : noPeerCopyOnly after)
+    (hWb : WalkEq Wb₁ Wb₂) (hK : WalkEq K₁ K₂)
+    (hWbOut : ∀ f g r, Wb₁.run f = .ok (g, r) → noPeerCopyOnly r) :
+    ∀ vs,
+      WalkEq
+        (dynK ctx p.signals (checkWith Cursor.resolveCutWithMixedCopy ctx layout p) i B Wb₁ after K₁ vs)
+        (dynK ctx p.signals (checkWith Cursor.resolveCut ctx layout p) i B Wb₂ after K₂ vs)
+  | [] => hK
+  | v :: vs => by
+    have ih := dynK_walkEq_resolveCut_of_noPCOnly ctx layout p i B after hB ha hWb hK hWbOut vs
+    refine walkEq_scopeW i v hWb fun g r hgr => ?_
+    obtain ⟨f0, hf0⟩ := hgr
+    have hr : noPeerCopyOnly r := hWbOut f0 g r hf0
+    cases r with
+    | nil => exact ih
+    | cons t S =>
+      simp only [iterCont]
+      split
+      · refine walkEq_cond (fun h => scopeStop ctx i v h g (t :: S)) (fun _ => ∅) fun B' hB' => ?_
+        obtain ⟨h0, hh0⟩ := hB'
+        obtain ⟨Rb, _, rfl, hR, -⟩ := scopeStop_spec hh0
+        have hno : noPeerCopyOnly (unit i v (Rb ++ t :: S) :: (units i B vs ++ after)) :=
+          noPeerCopyOnly_cons.mpr
+            ⟨noPeerCopyOnly_unit i v (noPeerCopyOnly_append.mpr ⟨noPeerCopyOnly_of_replayable hR, hr⟩),
+              noPeerCopyOnly_append.mpr ⟨noPeerCopyOnly_units i hB vs, ha⟩⟩
+        exact walkEq_leaf (checkWithMixedCopy_toOption_eq_resolveCut_of_noPCOnly ctx layout p hno)
+      · exact walkEq_refl _
+
+private theorem walkL_walkEq_resolveCut_of_noPCOnly (ctx : Worker)
+    (layout : Addr → Option Frontend.SignalRegion.Reading) (p : Cursor) (lib : Ops.Library) :
+    ∀ l after K₁ K₂, noPeerCopyOnly l → noPeerCopyOnly after → WalkEq K₁ K₂ →
+      WalkEq
+        (walkL ctx p.signals (checkWith Cursor.resolveCutWithMixedCopy ctx layout p) l after K₁ lib)
+        (walkL ctx p.signals (checkWith Cursor.resolveCut ctx layout p) l after K₂ lib) := by
+  intro l
+  induction hn : sizeOf l using Nat.strong_induction_on generalizing l with
+  | _ n ih =>
+  intro after K₁ K₂ hl ha hK
+  cases l with
+  | nil => exact hK
+  | cons s ss =>
+    obtain ⟨hs, hss⟩ := noPeerCopyOnly_cons.mp hl
+    have hK' := ih (sizeOf ss) (by subst hn; simp only [List.cons.sizeOf_spec]; omega) ss rfl
+      after K₁ K₂ hss ha hK
+    have hcons : noPeerCopyOnly (s :: (ss ++ after)) :=
+      noPeerCopyOnly_cons.mpr ⟨hs, noPeerCopyOnly_append.mpr ⟨hss, ha⟩⟩
+    have hchk := checkWithMixedCopy_toOption_eq_resolveCut_of_noPCOnly ctx layout p hcons
+    show WalkEq
+      (walkS ctx p.signals (checkWith Cursor.resolveCutWithMixedCopy ctx layout p) s (ss ++ after)
+        (walkL ctx p.signals (checkWith Cursor.resolveCutWithMixedCopy ctx layout p) ss after K₁ lib) lib)
+      (walkS ctx p.signals (checkWith Cursor.resolveCut ctx layout p) s (ss ++ after)
+        (walkL ctx p.signals (checkWith Cursor.resolveCut ctx layout p) ss after K₂ lib) lib)
+    cases s with
+    | branch c yes no =>
+      simp only [walkS]
+      split
+      · exact walkEq_leaf hchk
+      · split
+        · refine walkEq_cond (Expr.eval · c) (Expr.evalReads · c) fun v _ => ?_
+          cases v with
+          | boolean b =>
+            obtain ⟨hyes, hno⟩ := noPeerCopyOnly_branch hs
+            cases b
+            · exact ih (sizeOf no)
+                (by subst hn; simp only [List.cons.sizeOf_spec, Statement.branch.sizeOf_spec]; omega)
+                no rfl (ss ++ after) _ _ hno (noPeerCopyOnly_append.mpr ⟨hss, ha⟩) hK'
+            · exact ih (sizeOf yes)
+                (by subst hn; simp only [List.cons.sizeOf_spec, Statement.branch.sizeOf_spec]; omega)
+                yes rfl (ss ++ after) _ _ hyes (noPeerCopyOnly_append.mpr ⟨hss, ha⟩) hK'
+          | _ => exact walkEq_refl _
+        · exact walkEq_seq _ hK'
+    | loop bs it args body =>
+      simp only [walkS, plain]
+      split
+      · exact walkEq_leaf hchk
+      · split
+        · rename_i l' i' B' hdyn
+          obtain rfl : body = B' := (dynamicCells_body_mc hdyn).symm
+          have hBno : noPeerCopyOnly body := noPeerCopyOnly_loop hs
+          have hWbEq := ih (sizeOf body)
+            (by subst hn; simp only [List.cons.sizeOf_spec, Statement.loop.sizeOf_spec]; omega)
+            body rfl []
+            (Walk.leaf (checkWith Cursor.resolveCutWithMixedCopy ctx layout p []) [])
+            (Walk.leaf (checkWith Cursor.resolveCut ctx layout p []) [])
+            hBno noPeerCopyOnly_nil (walkEq_leaf
+              (checkWithMixedCopy_toOption_eq_resolveCut_of_noPCOnly ctx layout p noPeerCopyOnly_nil))
+          have hWbOut := walkL_noPCOnly_out Cursor.resolveCutWithMixedCopy ctx layout p lib
+            body [] (.leaf (checkWith Cursor.resolveCutWithMixedCopy ctx layout p []) [])
+            hBno noPeerCopyOnly_nil (fun f g r hl' => by
+              obtain ⟨_, _, hp⟩ := Walk.map_ok hl'
+              obtain ⟨-, rfl⟩ := Prod.mk.inj hp
+              exact noPeerCopyOnly_nil)
+          refine walkEq_cond (dynPlan l' i') (planReads · l') fun vs _ =>
+            dynK_walkEq_resolveCut_of_noPCOnly ctx layout p i' body (ss ++ after) hBno
+              (noPeerCopyOnly_append.mpr ⟨hss, ha⟩) hWbEq hK' hWbOut vs
+        · split
+          · exact walkEq_refl _
+          · exact walkEq_seq _ hK'
+    | _ =>
+      simp only [walkS, plain]
+      split
+      · exact walkEq_leaf hchk
+      · split
+        · rename_i hdyn; simp [dynamicCells?] at hdyn
+        · split
+          · exact walkEq_refl _
+          · exact walkEq_seq _ hK'
+
+/-- **Agreement with `LocalNormalCopy` (`Unroll`, arbitrary library `lib`):**
+on any `LocalNormalCopy`-only cursor `p`, `Unroll.programWithMixedCopy ctx layout lib` at `.ok p`
+agrees identically (`segment` and `next`) with `Unroll.program ctx layout lib` at
+`.ok (LocalNormalCopy.normalizeCursor p)`. -/
+theorem programWithMixedCopy_eq_localNormalCopy (ctx : Worker)
+    (layout : Addr → Option Frontend.SignalRegion.Reading)
+    (lib : Ops.Library := Cursor.localLibraryWithMixedCopy ctx.mode ctx.support ctx.rounding)
+    {p : Cursor}
+    (h : Macro.anyNestedList MixedCopyDispatch.isRemotePeerCopyStmt p.todo = Bool.false) :
+    (programWithMixedCopy ctx layout lib).segment (.ok p) =
+        (Unroll.program ctx layout lib).segment (.ok (LocalNormalCopy.normalizeCursor p)) ∧
+      ∀ σ, (programWithMixedCopy ctx layout lib).next (.ok p) σ =
+        (Unroll.program ctx layout lib).next (.ok (LocalNormalCopy.normalizeCursor p)) σ := by
+  let q := LocalNormalCopy.normalizeCursor p
+  have hq : noPeerCopyOnly q.todo := normalizeBody_noPeerCopy p.todo h
+  have hwalk : WalkEq (walkWith Cursor.resolveCutWithMixedCopy ctx layout q lib)
+      (walkWith Cursor.resolveCut ctx layout q lib) := by
+    unfold walkWith
+    split
+    · refine walkEq_seq _ (walkL_walkEq_resolveCut_of_noPCOnly ctx layout q lib q.todo [] _ _ hq
+        noPeerCopyOnly_nil (walkEq_leaf
+          (checkWithMixedCopy_toOption_eq_resolveCut_of_noPCOnly ctx layout q noPeerCopyOnly_nil)))
+    · exact Nested.flatWith_walkEq_resolveCut_of_noPCOnly ctx layout q lib hq
+  have hresNo : ∀ f g r, (walkWith Cursor.resolveCutWithMixedCopy ctx layout q lib).run f =
+      .ok (g, r) → noPeerCopyOnly r := by
+    intro f g r hr
+    unfold walkWith at hr
+    split at hr
+    · obtain ⟨g₁, -, hr⟩ := Expr.bind_ok hr
+      exact walkL_noPCOnly_out Cursor.resolveCutWithMixedCopy ctx layout q lib q.todo [] _ hq
+        noPeerCopyOnly_nil (fun f g r hleaf => by
+          obtain ⟨_, _, hpair⟩ := Walk.map_ok hleaf
+          obtain ⟨-, rfl⟩ := Prod.mk.inj hpair
+          exact noPeerCopyOnly_nil) g₁ g r hr
+    · obtain ⟨g₀, -, hpair⟩ := Walk.map_ok hr
+      obtain ⟨-, rfl⟩ := Prod.mk.inj hpair
+      exact noPeerCopyOnly_dropWhile _ hq
+  rw [← programWith_resolveCut ctx layout lib]
+  refine ⟨walkEq_segment ctx (q.frame (.single default)) hwalk, fun σ => ?_⟩
+  exact walkEq_next q hwalk (fun f g r hr =>
+    cutInWithMixedCopy_toOption_eq_resolveCut_of_noPCOnly ctx layout (Nested.resume q r) g
+      (hresNo f g r hr)) σ
+
+end Unroll
+
+namespace Nested
+
+/-- **Agreement with `LocalNormalCopy` (per-thread launch program):**
+for any actor and any `LocalNormalCopy`-only cursor `p` without hidden loop cuts (where `Unroll`
+and `Nested` coincide), `Nested.threadLaunchAtWithMixedCopy`'s program at `.ok p` agrees
+identically (`segment` and `next`) with `LocalNormalCopy.threadLaunchWithLocalNormalCopy`'s
+program at `.ok (LocalNormalCopy.normalizeCursor p)`. -/
+theorem threadLaunchAtWithMixedCopy_program_eq_localNormalCopy (plan : Ops.FillPlan)
+    (env : Dist.Launch Unit) (σ : DistState) (threads : Agent → Option ScaleArgs)
+    (body : List Statement) (signals : List Name) (floats : Option Expr.Floats := none)
+    (actor : Agent) {p : Cursor}
+    (h : Macro.anyNestedList MixedCopyDispatch.isRemotePeerCopyStmt p.todo = Bool.false)
+    (hloop : Macro.anyNestedList (Unroll.loopHides p.signals)
+        (LocalNormalCopy.normalizeLocalNormalCopyBody p.todo) = Bool.false ∨
+      Macro.anyNestedList (Cursor.site p.signals)
+        (LocalNormalCopy.normalizeCursor p).code = Bool.false) :
+    ((threadLaunchAtWithMixedCopy plan env σ threads body signals floats).program actor).segment
+        (.ok p) =
+      ((LocalNormalCopy.threadLaunchWithLocalNormalCopy plan env σ threads body signals floats).program
+        actor).segment (.ok (LocalNormalCopy.normalizeCursor p)) ∧
+      ∀ s, ((threadLaunchAtWithMixedCopy plan env σ threads body signals floats).program actor).next
+          (.ok p) s =
+        ((LocalNormalCopy.threadLaunchWithLocalNormalCopy plan env σ threads body signals floats).program
+          actor).next (.ok (LocalNormalCopy.normalizeCursor p)) s := by
+  simp only [threadLaunchAtWithMixedCopy, LocalNormalCopy.threadLaunchWithLocalNormalCopy,
+    Nested.threadLaunch]
+  cases threads actor with
+  | none => exact ⟨rfl, fun _ => rfl⟩
+  | some a =>
+    simp only
+    split
+    · have hunr := Unroll.programWithMixedCopy_eq_localNormalCopy a.worker a.signalRegion
+        (Cursor.threadLibraryWithMixedCopy a.worker.mode a.worker.support a.worker.rounding plan) h
+      have hnest := Unroll.programWith_eq_nestedWith Cursor.resolveCut a.worker a.signalRegion
+        (Cursor.threadLibraryWithMixedCopy a.worker.mode a.worker.support a.worker.rounding plan)
+        (p := LocalNormalCopy.normalizeCursor p) hloop
+      rw [Unroll.programWith_resolveCut a.worker a.signalRegion
+            (Cursor.threadLibraryWithMixedCopy a.worker.mode a.worker.support a.worker.rounding plan),
+          Nested.programWith_resolveCut a.worker a.signalRegion
+            (Cursor.threadLibraryWithMixedCopy a.worker.mode a.worker.support a.worker.rounding plan)] at hnest
+      exact ⟨hunr.1.trans hnest.1, fun s => (hunr.2 s).trans (hnest.2 s)⟩
+    · exact ⟨rfl, fun _ => rfl⟩
+
+end Nested
+
 /-! ## Axiom Cleanliness Audit -/
 
 #axiomsClean VeriTile.TileLang.Scale.MixedCopyDispatch.isPeerCopyArgs_eq_hasPeKeyword
@@ -1521,5 +3860,25 @@ end Nested
 #axiomsClean VeriTile.TileLang.Scale.Nested.threadLaunchAtWithMixedCopy_program
 #axiomsClean VeriTile.TileLang.Scale.Nested.threadLaunchAtWithMixedCopy_footprints
 #axiomsClean VeriTile.TileLang.Scale.Nested.threadLaunchAtWithMixedCopy_frame
+#axiomsClean VeriTile.TileLang.Scale.MixedCopyDispatch.normalizeLocalNormalCopyBody_eq_of_noLocalCopy
+#axiomsClean VeriTile.TileLang.Scale.Cursor.siteWithMixedCopy_eq_site_of_not_localNormalCopy
+#axiomsClean VeriTile.TileLang.Scale.Cursor.resolveCutWithMixedCopy_eq_peerCopy_of_not_localNormalCopy
+#axiomsClean VeriTile.TileLang.Scale.Cursor.cutAfterWithMixedCopy_eq_peerCopy
+#axiomsClean VeriTile.TileLang.Scale.Cursor.programWithMixedCopy_eq_peerCopy_lib
+#axiomsClean VeriTile.TileLang.Scale.Cursor.programWithMixedCopy_eq_peerCopy
+#axiomsClean VeriTile.TileLang.Scale.Cursor.programWithMixedCopy_eq_peerCopy_thread
+#axiomsClean VeriTile.TileLang.Scale.Nested.programWithMixedCopy_eq_peerCopy_lib
+#axiomsClean VeriTile.TileLang.Scale.Nested.programWithMixedCopy_eq_peerCopy
+#axiomsClean VeriTile.TileLang.Scale.Unroll.programWithMixedCopy_eq_peerCopy_lib
+#axiomsClean VeriTile.TileLang.Scale.Unroll.programWithMixedCopy_eq_peerCopy
+#axiomsClean VeriTile.TileLang.Scale.Nested.threadLaunchAtWithMixedCopy_eq_peerCopy
+#axiomsClean VeriTile.TileLang.Scale.MixedCopyDispatch.normalizeLocalNormalCopyBody_idempotent
+#axiomsClean VeriTile.TileLang.Scale.MixedCopyDispatch.normalizeLocalNormalCopyBody_noPeerCopy
+#axiomsClean VeriTile.TileLang.Scale.Cursor.resolveCutWithMixedCopy_toOption_eq_resolveCut_of_site
+#axiomsClean VeriTile.TileLang.Scale.Cursor.cutAfterWithMixedCopy_toOption_eq_localNormalCopy
+#axiomsClean VeriTile.TileLang.Scale.Cursor.programWithMixedCopy_eq_localNormalCopy
+#axiomsClean VeriTile.TileLang.Scale.Nested.programWithMixedCopy_eq_localNormalCopy
+#axiomsClean VeriTile.TileLang.Scale.Unroll.programWithMixedCopy_eq_localNormalCopy
+#axiomsClean VeriTile.TileLang.Scale.Nested.threadLaunchAtWithMixedCopy_program_eq_localNormalCopy
 
 end VeriTile.TileLang.Scale
