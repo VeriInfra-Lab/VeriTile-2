@@ -86,6 +86,7 @@ import VeriTile.TileLang.Scale.WarpShuffle
 import VeriTile.TileLang.Scale.BoundConsts
 import VeriTile.TileLang.Scale.BoundDynamic
 import VeriTile.TileLang.Scale.ThreadReturn
+import VeriTile.TileLang.Scale.ThreadReturnLaunch
 import VeriTile.TileLang.Scale.ScalarRewrite
 import VeriTile.TileLang.Scale.VectorizedDesugar
 import VeriTile.TileLang.Scale.LoopControl
@@ -100,6 +101,8 @@ import VeriTile.TileLang.Scale.WarpSyncCut
 import VeriTile.TileLang.Scale.LoopBarrier
 import VeriTile.TileLang.Scale.PutBlockCut
 import VeriTile.TileLang.Scale.PutBlockCutMeta
+import VeriTile.TileLang.Scale.GetBlockCut
+import VeriTile.TileLang.Scale.GetBlockCutMeta
 import VeriTile.TileLang.Scale.ResolverProgram
 import VeriTile.TileLang.Scale.BoundRanks
 import VeriTile.TileLang.Scale.Uint32GuardCut
