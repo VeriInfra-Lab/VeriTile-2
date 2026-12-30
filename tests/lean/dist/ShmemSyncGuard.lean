@@ -107,6 +107,8 @@ import VeriTile.TileLang.Scale.GetBlockCutMeta
 import VeriTile.TileLang.Scale.BlockTransferProgram
 import VeriTile.TileLang.Scale.BlockTransferProgramMeta
 import VeriTile.TileLang.Scale.FenceSysCut
+import VeriTile.TileLang.Scale.GetWarpCut
+import VeriTile.TileLang.Scale.GetWarpCutMeta
 import VeriTile.TileLang.Scale.ResolverProgram
 import VeriTile.TileLang.Scale.BoundRanks
 import VeriTile.TileLang.Scale.Uint32GuardCut
