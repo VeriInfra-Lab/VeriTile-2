@@ -10,7 +10,7 @@ and cursor/nested/unroll wrappers (`Cursor.resolveCutWithGetBlock`,
 `CursorLoop.lean`, `ResolverProgram.lean`, and every frozen definition untouched.
 
 At the tutorial pin `71e71457`, `T.get_block(src, dst, size, src_pe=-1)`
-(`tilelang/language/distributed/comm.py:31-66`) pulls `size` elements from remote `src` on
+(`tilelang/language/distributed/comm.py:62-66`) pulls `size` elements from remote `src` on
 `src_pe` (or the caller's own rank/CTA when `src_pe` is omitted or the literal `-1`, matching
 `GetOpNode::is_distributed`) into local `dst` on the caller's rank or CTA (including CTA
 shared staging buffers as in `D5Reduce`). It lowers to `tl::cp_block<N>` →
