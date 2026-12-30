@@ -10,10 +10,10 @@ Scope and fail-closed boundaries (TileScale pin `71e71457`):
   reduction and no `int32` reduction are modeled here; Part C1 (`one_shot` `bf16` pilot upgrade)
   waits on FP.
 - **`T.multimem_st(src, dst)`** (`tilelang/language/distributed/multimem.py:54-83`,
-  `src/op/multimem.cc:35-43,228-244,311-341,475-477`) is modeled strictly as a typed bit-copy (zero
-  arithmetic): each owned element of the `local.fragment` source buffer `src` is read via a plain
-  load and broadcast via `Scale.Mem.lowerMultimem .st` as W1 plain per-replica stores to every peer
-  replica `r ∈ 0 .. numRanks - 1` of the symmetric global slice `dst`.
+  `src/op/multimem.cc:35-43,228-244,250-304,311-341,475-477`) is modeled strictly as a typed bit-copy
+  (zero arithmetic): each owned element of the `local.fragment` source buffer `src` is read via a
+  plain load and broadcast via `Scale.Mem.lowerMultimem .st` as W1 plain per-replica stores to every
+  peer replica `r ∈ 0 .. numRanks - 1` of the symmetric global slice `dst`.
 - **Source buffer restrictions (`src/op/multimem.cc:228-244,475-477`):**
   - `src` must reside in `local.fragment` of the issuing CTA (`Space.fragment c`); `.shared`,
     `.global`, `.local`, `.barrier`, `.tmem`, and foreign-CTA `.fragment` sources are refused
@@ -21,9 +21,24 @@ Scope and fail-closed boundaries (TileScale pin `71e71457`):
   - `src` must cover the whole declared `local.fragment` buffer starting at offset `0`
     (`src.base.offset = 0`, `src.base = baseView.base`, and `src.axes = baseView.axes`); partial
     or offset subslices (such as `acc4[2:4]` or `acc4[0:2]`) are refused fail-closed.
+    Note: `isWholeZeroBased` is applied fail-closed across all pin-admissible dtypes (`.fp32`,
+    `.fp16`, `.bf16`), whereas at pin `71e7145` the whole-buffer `ICHECK`
+    (`src/op/multimem.cc:228-237`) is on the packed 16-bit path only.
   - For packed 16-bit dtypes (`.fp16`, `.bf16`), the last extent of `src.axes` must be even
     (`ax.extent % 2 = 0`, `src/op/multimem.cc:240-244`); odd last extents (including 2D shapes such
     as `[2, 3]` with even total count) are refused fail-closed.
+- **Packed 16-bit multicast destination physical-buffer checks (`ValidatePacked16BitPhysicalBuffers`,
+  `src/op/multimem.cc:250-304`):** applied ONLY to packed 16-bit dtypes (`.fp16`, `.bf16`), NOT to
+  `.fp32` (which lowers through the generic `ParallelOp` path):
+  - **Base-alignment premise (`src/op/multimem.cc:256-257`):** models the 4-byte base alignment
+    premise (`RequireBufferBaseAlignment(local_buf, 4, ...)` and
+    `RequireBufferBaseAlignment(mcast_buf, 4, ...)`) for the underlying local and multicast backing
+    buffers, alongside even local start offset (`src.base.offset = 0` via `isWholeZeroBased`).
+  - **Even multicast start offset (`src/op/multimem.cc:279-282`):** `dst.base.offset % 2 = 0`.
+  - **Contiguous last dimension (`src/op/multimem.cc:292-296`):** the last axis of `dst.axes` has
+    `ax.stride = 1`.
+  - **Even stride on every varying leading dimension (`src/op/multimem.cc:297-302`):** every axis
+    before the last in `dst.axes` with `ax.extent ≠ 1` has `ax.stride % 2 = 0`.
 - **Pin-admissible dtypes only (`src/op/multimem.cc:35-43`, `DTypeToTag`):** `T.multimem_st`
   accepts only `.fp32`, `.fp16`, and `.bf16`. Every other dtype (including `.int`, `.real`,
   `.nat`, `.bool`, `.f8e4`, `.f8e5`) is refused fail-closed.
@@ -132,6 +147,41 @@ def hasEvenLastExtent (r : Expr.Region) : Bool :=
   match r.axes.getLast? with
   | some ax => ax.extent % 2 == 0
   | none => Bool.false
+
+/-- Check whether `r`'s flat start element offset is even
+(`src/op/multimem.cc:279-282`, packed 16-bit multicast destination). -/
+def hasEvenStartOffset (r : Expr.Region) : Bool :=
+  r.base.offset % 2 == 0
+
+/-- Check whether the innermost (last) axis of `r.axes` exists and is contiguous (`stride = 1`)
+(`src/op/multimem.cc:292-296`, packed 16-bit multicast destination). -/
+def hasContiguousLastDim (r : Expr.Region) : Bool :=
+  match r.axes.getLast? with
+  | some ax => ax.stride == 1
+  | none => Bool.false
+
+/-- Check whether every varying leading axis (every axis before the last with `extent ≠ 1`) has
+an even physical stride (`src/op/multimem.cc:297-302`, packed 16-bit multicast destination). -/
+def hasEvenVaryingLeadingStrides (r : Expr.Region) : Bool :=
+  r.axes.dropLast.all fun ax => ax.extent == 1 || ax.stride % 2 == 0
+
+/-- Validate packed 16-bit (`.fp16` / `.bf16`) multicast destination physical-buffer constraints
+(`ValidatePacked16BitPhysicalBuffers`, `src/op/multimem.cc:250-304`): even start offset,
+contiguous last dimension (`stride = 1`), and even stride on every varying leading dimension. -/
+def checkPacked16Dst (dst : Expr.Region) : Except String Unit :=
+  if !hasEvenStartOffset dst then
+    .error "multimem_st packed 16-bit multicast destination requires an even start offset"
+  else if !hasContiguousLastDim dst then
+    .error "multimem_st packed 16-bit multicast destination requires contiguous last dimension (stride 1)"
+  else if !hasEvenVaryingLeadingStrides dst then
+    .error "multimem_st packed 16-bit multicast destination requires an even stride on every varying leading dimension"
+  else
+    .ok ()
+
+/-- Apply `checkPacked16Dst` on packed 16-bit dtypes (`.fp16`, `.bf16`) and succeed trivially on
+other dtypes (such as `.fp32`, which uses the generic `ParallelOp` path). -/
+def checkPacked16DstFor (dtype : TileDType) (dst : Expr.Region) : Except String Unit :=
+  if isPacked16 dtype then checkPacked16Dst dst else .ok ()
 
 /-- Physical replica addresses of a global cell `p` across all ranks `0 .. numRanks - 1`. -/
 def replicaAddrs (p : Addr) (numRanks : Nat) : List Addr :=
@@ -318,6 +368,81 @@ theorem vecElems_pos_of_stSupported {d : TileDType} (h : stSupported d = Bool.tr
     0 < vecElems d := by
   cases d <;> simp [stSupported] at h <;> simp [vecElems]
 
+/-- Characterization of `checkPacked16Dst` success in terms of the three packed 16-bit multicast
+destination invariants (`src/op/multimem.cc:250-304`). -/
+theorem checkPacked16Dst_ok_iff {dst : Expr.Region} :
+    checkPacked16Dst dst = .ok () ↔
+      dst.base.offset % 2 = 0 ∧
+      (∃ ax, dst.axes.getLast? = some ax ∧ ax.stride = 1) ∧
+      (∀ ax ∈ dst.axes.dropLast, ax.extent = 1 ∨ ax.stride % 2 = 0) := by
+  unfold checkPacked16Dst
+  constructor
+  · intro h
+    cases hoff : hasEvenStartOffset dst with
+    | «false» => simp [hoff] at h
+    | «true» =>
+      cases hlast : hasContiguousLastDim dst with
+      | «false» => simp [hoff, hlast] at h
+      | «true» =>
+        cases hlead : hasEvenVaryingLeadingStrides dst with
+        | «false» => simp [hoff, hlast, hlead] at h
+        | «true» =>
+          refine ⟨by simpa [hasEvenStartOffset] using hoff, ?_, ?_⟩
+          · unfold hasContiguousLastDim at hlast
+            cases hg : dst.axes.getLast? with
+            | none => simp [hg] at hlast
+            | some ax =>
+              simp only [hg, beq_iff_eq] at hlast
+              exact ⟨ax, rfl, hlast⟩
+          · intro ax hax
+            have hmem := (List.all_eq_true.mp hlead) ax hax
+            simpa using hmem
+  · rintro ⟨hoff, ⟨ax, hax, hstride⟩, hlead⟩
+    have hoffB : hasEvenStartOffset dst = Bool.true := by simp [hasEvenStartOffset, hoff]
+    have hlastB : hasContiguousLastDim dst = Bool.true := by
+      simp [hasContiguousLastDim, hax, hstride]
+    have hleadB : hasEvenVaryingLeadingStrides dst = Bool.true := by
+      unfold hasEvenVaryingLeadingStrides
+      rw [List.all_eq_true]
+      intro a ha
+      rcases hlead a ha with h | h <;> simp [h]
+    simp [hoffB, hlastB, hleadB]
+
+/-- `checkPacked16Dst` refuses any destination slice with an odd start element offset. -/
+theorem checkPacked16Dst_odd_offset {dst : Expr.Region} (h : dst.base.offset % 2 ≠ 0) :
+    checkPacked16Dst dst =
+      .error "multimem_st packed 16-bit multicast destination requires an even start offset" := by
+  have hoff : hasEvenStartOffset dst = Bool.false := by
+    simp [hasEvenStartOffset, h]
+  simp [checkPacked16Dst, hoff]
+
+/-- `checkPacked16Dst` refuses any destination slice with an even start offset whose last dimension
+is missing or non-contiguous (`stride ≠ 1`). -/
+theorem checkPacked16Dst_noncontig_last {dst : Expr.Region} (hoff : dst.base.offset % 2 = 0)
+    (hlast : hasContiguousLastDim dst = Bool.false) :
+    checkPacked16Dst dst =
+      .error "multimem_st packed 16-bit multicast destination requires contiguous last dimension (stride 1)" := by
+  have hoffB : hasEvenStartOffset dst = Bool.true := by simp [hasEvenStartOffset, hoff]
+  simp [checkPacked16Dst, hoffB, hlast]
+
+/-- `checkPacked16Dst` refuses any destination slice with an even start offset and contiguous last
+dimension when a varying leading dimension (`extent ≠ 1`) has an odd stride. -/
+theorem checkPacked16Dst_odd_leading {dst : Expr.Region} (hoff : dst.base.offset % 2 = 0)
+    (hlast : hasContiguousLastDim dst = Bool.true)
+    (hlead : ∃ ax ∈ dst.axes.dropLast, ax.extent ≠ 1 ∧ ax.stride % 2 ≠ 0) :
+    checkPacked16Dst dst =
+      .error "multimem_st packed 16-bit multicast destination requires an even stride on every varying leading dimension" := by
+  have hoffB : hasEvenStartOffset dst = Bool.true := by simp [hasEvenStartOffset, hoff]
+  have hleadB : hasEvenVaryingLeadingStrides dst = Bool.false := by
+    unfold hasEvenVaryingLeadingStrides
+    obtain ⟨ax, hmem, hne, hodd⟩ := hlead
+    cases hall : dst.axes.dropLast.all fun a => a.extent == 1 || a.stride % 2 == 0 with
+    | «false» => rfl
+    | «true» =>
+      have := (List.all_eq_true.mp hall) ax hmem
+      simp [hne, hodd] at this
+  simp [checkPacked16Dst, hoffB, hlast, hleadB]
+
 /-- **Pure typed bit-copy round-trip.** Loading any pin-admissible cell and converting back to a
 `MemCell` reproduces the exact cell unchanged, with zero arithmetic. -/
 theorem loadStoreCell_roundtrip {cell : MemCell} (h : stSupported cell.1 = Bool.true) :
@@ -493,9 +618,10 @@ noncomputable def evalMultimemRegion (q : Cursor) : Value → Except String Expr
   | _ => .error "expected a buffer or slice multimem operand"
 
 /-- Validate and plan `T.multimem_st(src, dst)` from lexical cursor bindings only, enforcing
-`local.fragment` whole-buffer zero-offset source, even last extent for packed 16-bit dtypes,
-pin-admissible dtypes (`.fp32`, `.fp16`, `.bf16`), and single-owner element assignment (with
-`.thread` restricted to packed `.fp16` / `.bf16`). -/
+`local.fragment` whole-buffer zero-offset source, even last extent and packed 16-bit multicast
+destination layout (`ValidatePacked16BitPhysicalBuffers`) for `.fp16` / `.bf16`, pin-admissible
+dtypes (`.fp32`, `.fp16`, `.bf16`), and single-owner element assignment (with `.thread` restricted
+to packed `.fp16` / `.bf16`). -/
 noncomputable def multimemStPlan (q : Cursor) (a : Agent) (args : List Argument) :
     Except String MultimemCut.StPlan := do
   match a with
@@ -526,6 +652,7 @@ noncomputable def multimemStPlan (q : Cursor) (a : Agent) (args : List Argument)
   unless !allSrc.isEmpty do throw "multimem operand is empty"
   unless !MultimemCut.isPacked16 src.dtype || MultimemCut.hasEvenLastExtent src do
     throw "multimem_st packed 16-bit source requires an even last extent"
+  let _ ← MultimemCut.checkPacked16DstFor src.dtype dst
   let idxs ← MultimemCut.ownedElems q.names a src.dtype allSrc.length
   return ⟨MultimemCut.selectAddrs allSrc idxs, MultimemCut.selectAddrs allDst idxs,
     src.dtype, numRanks⟩
