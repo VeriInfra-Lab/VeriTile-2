@@ -12,8 +12,11 @@ import VeriTile.Dist.Meta.PrintTrustAssumptions
      `T.uint32` (`.nat`) signal word through `Cursor.resolveCutWithUint32Store` and
      `Cursor.resolveCutWithUint32GuardAndStore`, emitting
      `.access .store scatterAddr (.atomic .gpu .release)` with `.store (.of .nat 1)`.
-  2. Boundary `.integer` values `0` and `2^31 - 1` (`2147483647`), remote peer `dst_pe=1`, and
-     scope/order variants (`scope="sys", sem="release"`, default `gpu`/`weak`).
+  2. Boundary `.integer` values `0` and `2^31 - 1` (`2147483647`), negative two's-complement wrap
+     probes `-1 ↦ 2^32 - 1` (`4294967295`) and `-2^31 ↦ 2^31` (`2147483648`) through
+     `uint32StoreCell`, `resolveCutWithUint32Store`, `resolveCutWithUint32GuardAndStore`, and
+     `Nested.programWithUint32GuardAndStore`, remote peer `dst_pe=1`, and scope/order variants
+     (`scope="sys", sem="release"`, default `gpu`/`weak`).
   3. Combined K19 sync-tail producer sequence with BOTH `counter_signal_buf` and
      `scatter_signal_buf` at declared `T.uint32` (`.nat`) through
      `Nested.programWithUint32GuardAndStore` and `Nested.threadLaunchAtWithUint32GuardAndStore`
@@ -23,18 +26,17 @@ import VeriTile.Dist.Meta.PrintTrustAssumptions
      bodies without `T.st` or `uint32` guards.
   5. `FootprintSound` and `program_frame` witnesses on `Cursor.programWithUint32Store`,
      `Cursor.programWithUint32GuardAndStore`, and `Nested.programWithUint32GuardAndStore`.
-- **Negative controls (exact error strings)** and documented **coverage gap**:
-  - **Coverage gap**: negative `int32` values (`i < 0`) stay refused fail-closed
-    (`"uint32 T.st value outside [0, 2^32)"`), whereas at TileScale pin `71e7145` (`tl::st` /
-    two's-complement bit representation) negative values wrap modulo `2^32` (a wrap model can come
-    later). `.int64` values are refused fail-closed because `tl::st` (`ldst.h:199-212`) infers `T`
-    from `value` and lowers `int64` to an 8-byte `.b64` store rather than one `uint32` cell.
-  1. Negative `.integer` store value `-1` (`.neg (.integer 1)`) ->
-     `"uint32 T.st value outside [0, 2^32)"`.
+- **Negative controls (exact error strings)**:
+  - `.int64` values remain refused fail-closed because `tl::st` (`ldst.h:199-212`) infers `T` from
+    `value` and lowers `int64` to an 8-byte `.b64` store rather than one `uint32` cell; `.integer`
+    values outside `[-2^31, 2^32)` remain refused fail-closed.
+  1. Below-`int32`-min `.integer` store value `-(2^31 + 1)` (`.integer (-2147483649)`) ->
+     `"uint32 T.st value outside [-2^31, 2^32)"` (and blocks the nested segment).
   2. Overflowing `.integer` store value `2^32` (`.integer 4294967296`) ->
-     `"uint32 T.st value outside [0, 2^32)"`.
-  3. `.int64` store values (`.int64 7`, `.int64 4294967295` (`2^32 - 1`), `.int64 4294967296`
-     (`2^32`)) -> `"int64 T.st value lowers to a 64-bit store"` (and block the nested segment).
+     `"uint32 T.st value outside [-2^31, 2^32)"`.
+  3. `.int64` store values (`.int64 (-1)`, `.int64 7`, `.int64 4294967295` (`2^32 - 1`),
+     `.int64 4294967296` (`2^32`)) -> `"int64 T.st value lowers to a 64-bit store"` (and block
+     the nested segment).
   4. Non-integer store value (`true`) -> `"expected an integer uint32 T.st value"`.
   5. Signed signal layout conflict (`fun _ => some .int32`) ->
      `"uint32 conflicts with a signed signal layout"`.
@@ -83,6 +85,9 @@ private def k19U32Names : List (Name × Expr.Scalar) :=
    (`num_pid_n, .integer 2),
    (`tiled_m_size, .integer 2),
    (`over_u32_int, .integer 4294967296),
+   (`under_i32_int, .integer (-2147483649)),
+   (`min_i32_int, .integer (-2147483648)),
+   (`i64_neg_one, .int64 (-1)),
    (`i64_small, .int64 7),
    (`i64_max_u32, .int64 4294967295),
    (`i64_over_u32, .int64 4294967296)]
@@ -207,6 +212,89 @@ theorem uint32_st_remote_peer_and_weak :
      | _ => False) := by
   refine ⟨?_, ?_⟩ <;> rfl'
 
+/-- Negative `int32` two's-complement wrap probes (`-1 ↦ 2^32 - 1 = 4294967295` and
+`-2^31 ↦ 2^31 = 2147483648`) through `uint32StoreCell`, `resolveCutWithUint32Store`, and
+`resolveCutWithUint32GuardAndStore` (matching `tl::st` `.b32` at pin `71e7145`, `ldst.h:199-212`). -/
+theorem uint32_st_neg_wrap_probes :
+    let stNegOne : Statement :=
+      .invoke `T.st
+        [.pos (.index `scatter_signal_buf [.atIndex (.integer 0)]),
+         .pos (.neg (.integer 1)),
+         .keyword `scope (.string "gpu"),
+         .keyword `sem (.string "release")]
+    let stMinI32Expr : Statement :=
+      .invoke `T.st
+        [.pos (.index `scatter_signal_buf [.atIndex (.integer 0)]),
+         .pos (.binary .sub (.neg (.integer 2147483647)) (.integer 1)),
+         .keyword `scope (.string "sys"),
+         .keyword `sem (.string "release")]
+    let stMinI32Ident : Statement :=
+      .invoke `T.st
+        [.pos (.index `scatter_signal_buf [.atIndex (.integer 0)]),
+         .pos (.ident `min_i32_int),
+         .keyword `scope (.string "sys"),
+         .keyword `sem (.string "release")]
+    Uint32StoreCut.uint32StoreCell (.integer (-1)) = .ok (.of .nat 4294967295) ∧
+    Uint32StoreCut.uint32StoreCell (.integer (-2147483648)) = .ok (.of .nat 2147483648) ∧
+    (match (baseCursor []).resolveCutWithUint32Store stNegOne thread0 u32Layout with
+     | .ok (.emitGroup m [] _) =>
+       m = ⟨thread0, .access .store scatterAddr (.atomic .gpu .release), .store (.of .nat 4294967295)⟩
+     | _ => False) ∧
+    (match (baseCursor []).resolveCutWithUint32GuardAndStore stNegOne thread0 u32Layout with
+     | .ok (.emitGroup m [] _) =>
+       m = ⟨thread0, .access .store scatterAddr (.atomic .gpu .release), .store (.of .nat 4294967295)⟩
+     | _ => False) ∧
+    (match (baseCursor []).resolveCutWithUint32Store stMinI32Expr thread0 u32Layout with
+     | .ok (.emitGroup m [] _) =>
+       m = ⟨thread0, .access .store scatterAddr (.atomic .sys .release), .store (.of .nat 2147483648)⟩
+     | _ => False) ∧
+    (match (baseCursor []).resolveCutWithUint32GuardAndStore stMinI32Expr thread0 u32Layout with
+     | .ok (.emitGroup m [] _) =>
+       m = ⟨thread0, .access .store scatterAddr (.atomic .sys .release), .store (.of .nat 2147483648)⟩
+     | _ => False) ∧
+    (match (baseCursor []).resolveCutWithUint32GuardAndStore stMinI32Ident thread0 u32Layout with
+     | .ok (.emitGroup m [] _) =>
+       m = ⟨thread0, .access .store scatterAddr (.atomic .sys .release), .store (.of .nat 2147483648)⟩
+     | _ => False) := by
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> rfl'
+
+/-- Negative `int32` two's-complement wrap probes (`-1 ↦ 2^32 - 1` and `-2^31 ↦ 2^31`) through
+`Nested.programWithUint32GuardAndStore` (both direct cursor and guarded K19 branch). -/
+theorem uint32_st_neg_wrap_nested_program :
+    let stNegOne : Statement :=
+      .invoke `T.st
+        [.pos (.index `scatter_signal_buf [.atIndex (.ident `segment)]),
+         .pos (.neg (.integer 1)),
+         .keyword `scope (.string "gpu"),
+         .keyword `sem (.string "release")]
+    let stMinI32 : Statement :=
+      .invoke `T.st
+        [.pos (.index `scatter_signal_buf [.atIndex (.ident `segment)]),
+         .pos (.binary .sub (.neg (.integer 2147483647)) (.integer 1)),
+         .keyword `scope (.string "sys"),
+         .keyword `sem (.string "release")]
+    let prog := Nested.programWithUint32GuardAndStore worker0 u32Layout
+    let σ0 := DistState.single default
+    (match prog.next (.ok (baseCursor [stNegOne])) σ0 with
+     | .emitGroup m [] _ =>
+       m = ⟨thread0, .access .store scatterAddr (.atomic .gpu .release), .store (.of .nat 4294967295)⟩
+     | _ => False) ∧
+    (match prog.next (.ok (baseCursor [stMinI32])) σ0 with
+     | .emitGroup m [] _ =>
+       m = ⟨thread0, .access .store scatterAddr (.atomic .sys .release), .store (.of .nat 2147483648)⟩
+     | _ => False) ∧
+    runTwoStep prog (.ok (baseCursor [k19AtomStmt, .branch k19Cond [stNegOne] []])) valAddr 3 =
+      some (.access .update counterAddr (.atomic .gpu .release),
+        .of .nat 3,
+        some (.access .store scatterAddr (.atomic .gpu .release), .store (.of .nat 4294967295)),
+        Bool.true) ∧
+    runTwoStep prog (.ok (baseCursor [k19AtomStmt, .branch k19Cond [stMinI32] []])) valAddr 3 =
+      some (.access .update counterAddr (.atomic .gpu .release),
+        .of .nat 3,
+        some (.access .store scatterAddr (.atomic .sys .release), .store (.of .nat 2147483648)),
+        Bool.true) := by
+  refine ⟨?_, ?_, ?_, ?_⟩ <;> rfl'
+
 /-! ## 2. Positive Witness: Combined K19 Sync Tail at Native `.nat` (`T.uint32`) -/
 
 /-- Last arriver (`old = 3 = 2 * 2 - 1`) with BOTH `counter_signal_buf` and `scatter_signal_buf`
@@ -327,7 +415,8 @@ private theorem baseFrame_scoped : Expr.Scoped worker0.agent k19U32Names := by
   simp only [k19U32Names, u32Reg, i32Reg, List.mem_cons, List.not_mem_nil, or_false,
     Prod.mk.injEq, Expr.Scalar.region.injEq] at hmem
   rcases hmem with ⟨-, rfl⟩ | ⟨-, rfl⟩ | ⟨-, rfl⟩ | ⟨-, rfl⟩ | ⟨-, rfl⟩ |
-      ⟨-, h⟩ | ⟨-, h⟩ | ⟨-, h⟩ | ⟨-, h⟩ | ⟨-, h⟩ | ⟨-, h⟩ | ⟨-, h⟩ | ⟨-, h⟩
+      ⟨-, h⟩ | ⟨-, h⟩ | ⟨-, h⟩ | ⟨-, h⟩ | ⟨-, h⟩ | ⟨-, h⟩ | ⟨-, h⟩ | ⟨-, h⟩ |
+      ⟨-, h⟩ | ⟨-, h⟩ | ⟨-, h⟩
   · rw [ViewName.visible_iff_accessible]; simp [Accessible, Worker.agent, worker0, counterAddr]
   · rw [ViewName.visible_iff_accessible]; simp [Accessible, Worker.agent, worker0, scatterAddr]
   · rw [ViewName.visible_iff_accessible]; simp [Accessible, Worker.agent, worker0, valAddr]
@@ -367,24 +456,27 @@ theorem u32Store_nested_frame_witness {σ τ σ' : DistState}
 
 /-! ## 4. Fail-Closed Negative Controls (Exact Error Strings) -/
 
-/-- Negative control 1: negative `.integer` stored value (`-1` via `.neg (.integer 1)`) fails
-closed with `"uint32 T.st value outside [0, 2^32)"` (documented coverage gap: pin `71e7145` wraps
-negative `int32` values modulo `2^32`). -/
-theorem neg_uint32_st_negative_value :
-    let stNegLit : Statement :=
+/-- Negative control 1: `.integer` stored value below signed `int32` minimum (`-(2^31 + 1)` =
+`-2147483649`) fails closed with `"uint32 T.st value outside [-2^31, 2^32)"` and blocks the nested
+segment (`segment.run = none`, `next = .finish`). -/
+theorem neg_uint32_st_below_int32_min :
+    let stUnder : Statement :=
       .invoke `T.st
         [.pos (.index `scatter_signal_buf [.atIndex (.integer 0)]),
-         .pos (.neg (.integer 1)),
+         .pos (.ident `under_i32_int),
          .keyword `scope (.string "gpu"),
          .keyword `sem (.string "release")]
-    (baseCursor []).resolveCutWithUint32Store stNegLit thread0 u32Layout =
-      .error "uint32 T.st value outside [0, 2^32)" ∧
-    (baseCursor []).resolveCutWithUint32GuardAndStore stNegLit thread0 u32Layout =
-      .error "uint32 T.st value outside [0, 2^32)" := by
-  refine ⟨?_, ?_⟩ <;> rfl'
+    let prog := Nested.programWithUint32GuardAndStore worker0 u32Layout
+    (baseCursor []).resolveCutWithUint32Store stUnder thread0 u32Layout =
+      .error "uint32 T.st value outside [-2^31, 2^32)" ∧
+    (baseCursor []).resolveCutWithUint32GuardAndStore stUnder thread0 u32Layout =
+      .error "uint32 T.st value outside [-2^31, 2^32)" ∧
+    (prog.segment (.ok (baseCursor [stUnder]))).run (.single default) = none ∧
+    prog.next (.ok (baseCursor [stUnder])) (.single default) = .finish := by
+  refine ⟨?_, ?_, ?_, ?_⟩ <;> rfl'
 
 /-- Negative control 2: overflowing `.integer` stored value `2^32` (`.integer 4294967296`) fails
-closed with `"uint32 T.st value outside [0, 2^32)"`. -/
+closed with `"uint32 T.st value outside [-2^31, 2^32)"`. -/
 theorem neg_uint32_st_overflow_value :
     let stOver : Statement :=
       .invoke `T.st
@@ -393,17 +485,23 @@ theorem neg_uint32_st_overflow_value :
          .keyword `scope (.string "gpu"),
          .keyword `sem (.string "release")]
     (baseCursor []).resolveCutWithUint32Store stOver thread0 u32Layout =
-      .error "uint32 T.st value outside [0, 2^32)" ∧
+      .error "uint32 T.st value outside [-2^31, 2^32)" ∧
     (baseCursor []).resolveCutWithUint32GuardAndStore stOver thread0 u32Layout =
-      .error "uint32 T.st value outside [0, 2^32)" := by
+      .error "uint32 T.st value outside [-2^31, 2^32)" := by
   refine ⟨?_, ?_⟩ <;> rfl'
 
-/-- Negative control 3: `.int64` stored values (`.int64 7`, `.int64 4294967295` (`2^32 - 1`), and
-`.int64 4294967296` (`2^32`)) fail closed with `"int64 T.st value lowers to a 64-bit store"`
-through `resolveCutWithUint32GuardAndStore` and block the nested segment (`segment.run = none`,
-`next = .finish`), because `tl::st` (`ldst.h:199-212`) lowers `int64` to an 8-byte `.b64` store
-rather than one `uint32` cell. -/
+/-- Negative control 3: `.int64` stored values (`.int64 (-1)`, `.int64 7`, `.int64 4294967295`
+(`2^32 - 1`), and `.int64 4294967296` (`2^32`)) fail closed with
+`"int64 T.st value lowers to a 64-bit store"` through `resolveCutWithUint32GuardAndStore` and block
+the nested segment (`segment.run = none`, `next = .finish`), because `tl::st` (`ldst.h:199-212`)
+lowers `int64` to an 8-byte `.b64` store rather than one `uint32` cell. -/
 theorem neg_uint32_st_int64_refused :
+    let stI64NegOne : Statement :=
+      .invoke `T.st
+        [.pos (.index `scatter_signal_buf [.atIndex (.integer 0)]),
+         .pos (.ident `i64_neg_one),
+         .keyword `scope (.string "gpu"),
+         .keyword `sem (.string "release")]
     let stI64Small : Statement :=
       .invoke `T.st
         [.pos (.index `scatter_signal_buf [.atIndex (.integer 0)]),
@@ -423,19 +521,23 @@ theorem neg_uint32_st_int64_refused :
          .keyword `scope (.string "gpu"),
          .keyword `sem (.string "release")]
     let prog := Nested.programWithUint32GuardAndStore worker0 u32Layout
+    (baseCursor []).resolveCutWithUint32GuardAndStore stI64NegOne thread0 u32Layout =
+      .error "int64 T.st value lowers to a 64-bit store" ∧
     (baseCursor []).resolveCutWithUint32GuardAndStore stI64Small thread0 u32Layout =
       .error "int64 T.st value lowers to a 64-bit store" ∧
     (baseCursor []).resolveCutWithUint32GuardAndStore stI64Max thread0 u32Layout =
       .error "int64 T.st value lowers to a 64-bit store" ∧
     (baseCursor []).resolveCutWithUint32GuardAndStore stI64Over thread0 u32Layout =
       .error "int64 T.st value lowers to a 64-bit store" ∧
+    (prog.segment (.ok (baseCursor [stI64NegOne]))).run (.single default) = none ∧
+    prog.next (.ok (baseCursor [stI64NegOne])) (.single default) = .finish ∧
     (prog.segment (.ok (baseCursor [stI64Small]))).run (.single default) = none ∧
     prog.next (.ok (baseCursor [stI64Small])) (.single default) = .finish ∧
     (prog.segment (.ok (baseCursor [stI64Max]))).run (.single default) = none ∧
     prog.next (.ok (baseCursor [stI64Max])) (.single default) = .finish ∧
     (prog.segment (.ok (baseCursor [stI64Over]))).run (.single default) = none ∧
     prog.next (.ok (baseCursor [stI64Over])) (.single default) = .finish := by
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> rfl'
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> rfl'
 
 /-- Negative control 4: non-integer stored value (`true`) fails closed with
 `"expected an integer uint32 T.st value"`. -/
@@ -514,9 +616,13 @@ theorem neg_uint32_st_reads_memory :
 /-! ## 5. Axiom & Trust-Assumption Audits -/
 
 #axiomsClean VeriTile.TileLang.Scale.Uint32StoreCut.uint32StoreCell_ok_nat
-#axiomsClean VeriTile.TileLang.Scale.Uint32StoreCut.uint32StoreCell_neg
+#axiomsClean VeriTile.TileLang.Scale.Uint32StoreCut.uint32StoreCell_neg_wrap
+#axiomsClean VeriTile.TileLang.Scale.Uint32StoreCut.uint32StoreCell_neg_one
+#axiomsClean VeriTile.TileLang.Scale.Uint32StoreCut.uint32StoreCell_min_int32
+#axiomsClean VeriTile.TileLang.Scale.Uint32StoreCut.uint32StoreCell_lt
 #axiomsClean VeriTile.TileLang.Scale.Uint32StoreCut.uint32StoreCell_ge
 #axiomsClean VeriTile.TileLang.Scale.Uint32StoreCut.uint32StoreCell_int64_refused
+#axiomsClean VeriTile.TileLang.Scale.Uint32StoreCut.uint32StoreCell_eq_signalCell_int32
 #axiomsClean VeriTile.TileLang.Scale.Uint32StoreCut.uint32StoreCell_eq_signalCell
 #axiomsClean VeriTile.TileLang.Scale.Uint32StoreCut.uint32StoreCell_sound
 #axiomsClean VeriTile.TileLang.Scale.Uint32StoreCut.isUint32SignalSt_false_of_not_hasUint32Signal
@@ -556,6 +662,8 @@ theorem neg_uint32_st_reads_memory :
 #axiomsClean VeriTile.Tests.TileScaleUint32StoreCut.uint32_st_release_direct
 #axiomsClean VeriTile.Tests.TileScaleUint32StoreCut.uint32_st_boundaries
 #axiomsClean VeriTile.Tests.TileScaleUint32StoreCut.uint32_st_remote_peer_and_weak
+#axiomsClean VeriTile.Tests.TileScaleUint32StoreCut.uint32_st_neg_wrap_probes
+#axiomsClean VeriTile.Tests.TileScaleUint32StoreCut.uint32_st_neg_wrap_nested_program
 #axiomsClean VeriTile.Tests.TileScaleUint32StoreCut.k19_u32_last_arriver_emits_st
 #axiomsClean VeriTile.Tests.TileScaleUint32StoreCut.k19_u32_non_last_arriver_skips_st
 #axiomsClean VeriTile.Tests.TileScaleUint32StoreCut.k19_threadLaunchAtWithUint32GuardAndStore_witness
@@ -563,7 +671,7 @@ theorem neg_uint32_st_reads_memory :
 #axiomsClean VeriTile.Tests.TileScaleUint32StoreCut.plain_atom_cursor_agrees_with_frozen_nested
 #axiomsClean VeriTile.Tests.TileScaleUint32StoreCut.u32Store_footprintSound
 #axiomsClean VeriTile.Tests.TileScaleUint32StoreCut.u32Store_nested_frame_witness
-#axiomsClean VeriTile.Tests.TileScaleUint32StoreCut.neg_uint32_st_negative_value
+#axiomsClean VeriTile.Tests.TileScaleUint32StoreCut.neg_uint32_st_below_int32_min
 #axiomsClean VeriTile.Tests.TileScaleUint32StoreCut.neg_uint32_st_overflow_value
 #axiomsClean VeriTile.Tests.TileScaleUint32StoreCut.neg_uint32_st_int64_refused
 #axiomsClean VeriTile.Tests.TileScaleUint32StoreCut.neg_uint32_st_non_integer_value
@@ -600,15 +708,35 @@ info: Trust assumptions used by VeriTile.TileLang.Scale.Nested.threadLaunchAtWit
 -/
 #guard_msgs in #print_trust_assumptions VeriTile.TileLang.Scale.Nested.threadLaunchAtWithUint32GuardAndStore_of_not_guard_and_st
 /--
+info: Trust assumptions used by VeriTile.TileLang.Scale.Uint32StoreCut.uint32StoreCell_neg_wrap:
+  none
+-/
+#guard_msgs in #print_trust_assumptions VeriTile.TileLang.Scale.Uint32StoreCut.uint32StoreCell_neg_wrap
+/--
 info: Trust assumptions used by VeriTile.TileLang.Scale.Uint32StoreCut.uint32StoreCell_int64_refused:
   none
 -/
 #guard_msgs in #print_trust_assumptions VeriTile.TileLang.Scale.Uint32StoreCut.uint32StoreCell_int64_refused
 /--
+info: Trust assumptions used by VeriTile.Tests.TileScaleUint32StoreCut.uint32_st_neg_wrap_probes:
+  none
+-/
+#guard_msgs in #print_trust_assumptions VeriTile.Tests.TileScaleUint32StoreCut.uint32_st_neg_wrap_probes
+/--
+info: Trust assumptions used by VeriTile.Tests.TileScaleUint32StoreCut.uint32_st_neg_wrap_nested_program:
+  none
+-/
+#guard_msgs in #print_trust_assumptions VeriTile.Tests.TileScaleUint32StoreCut.uint32_st_neg_wrap_nested_program
+/--
 info: Trust assumptions used by VeriTile.Tests.TileScaleUint32StoreCut.k19_u32_last_arriver_emits_st:
   none
 -/
 #guard_msgs in #print_trust_assumptions VeriTile.Tests.TileScaleUint32StoreCut.k19_u32_last_arriver_emits_st
+/--
+info: Trust assumptions used by VeriTile.Tests.TileScaleUint32StoreCut.neg_uint32_st_below_int32_min:
+  none
+-/
+#guard_msgs in #print_trust_assumptions VeriTile.Tests.TileScaleUint32StoreCut.neg_uint32_st_below_int32_min
 /--
 info: Trust assumptions used by VeriTile.Tests.TileScaleUint32StoreCut.neg_uint32_st_int64_refused:
   none

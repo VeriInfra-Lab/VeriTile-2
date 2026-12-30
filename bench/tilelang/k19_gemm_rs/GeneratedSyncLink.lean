@@ -56,8 +56,8 @@ bound at their declared `T.uint32` (`.nat`) dtype.
    - Frozen `Cursor.resolveCut` and `Uint32GuardCut` WITHOUT `Uint32StoreCut` refuse `.nat`
      `scatter_signal_buf` in `k19StStmt` (and block the last-arriver Step-2 segment) with
      `"expected one int32 cell"`.
-   - `Uint32StoreCut` refuses out-of-range store values `-1` and `2^32` on `.nat`
-     `scatter_signal_buf` with `"uint32 T.st value outside [0, 2^32)"`. -/
+   - `Uint32StoreCut` refuses out-of-range store values `-(2^31 + 1)` and `2^32` on `.nat`
+     `scatter_signal_buf` with `"uint32 T.st value outside [-2^31, 2^32)"`. -/
 
 namespace VeriTile.Bench.TileScaleK19GemmRS.GeneratedSyncLink
 
@@ -1422,17 +1422,19 @@ theorem neg_k19_without_uint32StoreCut_refuses_uint32_scatter
       (·.memory) = none
   rw [hwalkErr]; rfl
 
-/-- UNSIGNED (#2596). Negative control 5: `Uint32StoreCut` fails closed on out-of-range store
-values (`-1` and `2^32`) into `.nat` (`T.uint32`) `scatter_signal_buf`, returning
-`"uint32 T.st value outside [0, 2^32)"`. -/
+/-- Negative control 5: `Uint32StoreCut` fails closed on out-of-range store values
+(`-(2^31 + 1)` and `2^32`) into `.nat` (`T.uint32`) `scatter_signal_buf`, returning
+`"uint32 T.st value outside [-2^31, 2^32)"`. -/
 theorem neg_k19_uint32StoreCut_refuses_out_of_range_values :
     let w := k19Worker 0 0 0 0
-    let names := (`over_u32, Expr.Scalar.integer (2 ^ 32)) :: k19Names 0 0 0 4 0 2 2
+    let names :=
+      (`under_i32, Expr.Scalar.integer (-(2 ^ 31 + 1))) ::
+      (`over_u32, Expr.Scalar.integer (2 ^ 32)) :: k19Names 0 0 0 4 0 2 2
     let q := Cursor.start ⟨.single default, names, k19Fixed, none⟩ [] k19Signals
-    let stNeg : Statement :=
+    let stUnder : Statement :=
       .invoke `T.st
         [.pos (.index `scatter_signal_buf [.atIndex (.ident `segment)]),
-         .pos (.neg (.integer 1)),
+         .pos (.ident `under_i32),
          .keyword `scope (.string "gpu"),
          .keyword `sem (.string "release")]
     let stOver : Statement :=
@@ -1441,10 +1443,10 @@ theorem neg_k19_uint32StoreCut_refuses_out_of_range_values :
          .pos (.ident `over_u32),
          .keyword `scope (.string "gpu"),
          .keyword `sem (.string "release")]
-    q.resolveCutWithUint32GuardAndStore stNeg w.agent k19Layout =
-      .error "uint32 T.st value outside [0, 2^32)" ∧
+    q.resolveCutWithUint32GuardAndStore stUnder w.agent k19Layout =
+      .error "uint32 T.st value outside [-2^31, 2^32)" ∧
     q.resolveCutWithUint32GuardAndStore stOver w.agent k19Layout =
-      .error "uint32 T.st value outside [0, 2^32)" := by
+      .error "uint32 T.st value outside [-2^31, 2^32)" := by
   refine ⟨?_, ?_⟩ <;> rfl'
 
 /-! ## Section 6: Axiom & Trust-Assumption Audits -/
