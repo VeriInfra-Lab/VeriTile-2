@@ -1,5 +1,6 @@
 import VeriTile.TileLang.Scale.ResolverProgram
 import VeriTile.TileLang.Scale.PutCutMeta
+import VeriTile.TileLang.Scale.PutBlockCut
 import VeriTile.Dist.Event.Access
 import VeriTile.Dist.Judgment
 import VeriTile.Meta.StatementAudit
@@ -11,24 +12,39 @@ refusal for `T.atomic_add`, plus `ResolverProgram` instantiations (`Cursor.progr
 `Unroll.threadLaunchWithPeerCopy`, `Unroll.threadLaunchLibWithPeerCopy`), leaving every frozen
 definition and existing `VeriTile/` module untouched.
 
-Both peer `T.copy` (with `src_pe` or `dst_pe` keyword) and `T.atomic_add` are already recognized by
-frozen `Cursor.site`, so `Cursor.resolveCutWithPeerCopy` plugs directly into `ResolverProgram` with
-no new site classifier.
+Both peer `T.copy` (with `src_pe` or `dst_pe` keyword) and statement-form `T.atomic_add` are
+already recognized by frozen `Cursor.site`, so `Cursor.resolveCutWithPeerCopy` plugs directly into
+`ResolverProgram` with no new site classifier.
 
-- **Peer `T.copy` (W1, `Rows.TileScale.«copy»`, E-TS3)**: admits exact 2 positional operands
-  `(src, dst)` plus keyword arguments strictly from `{`src_pe, `dst_pe}` with no duplicates and at
-  least one present. Refuses any extra hint or TMA keyword (`use_tma`, `disable_tma`,
-  `coalesced_width`, `eviction_policy`, `annotations`), wrong arity, memory-dependent indices or PE
-  expressions, non-literal `-1` PEs, out-of-range or negative PEs, remote non-global buffers, empty
-  regions, mismatched shapes or dtypes, unsupported cell dtypes, and overlapping source/destination
-  address lists. Emits one plain load and one plain store per cell via `Rows.TileScale.«copy»`
-  (singleton `tail = []` satisfying `CASGroup`, `.plain` mode, zero `SyncEdge`), carrying raw typed
-  cells through `PutCut.toScalar`/`PutCut.ofScalar` with fail-closed dtype verification on load and
-  store (zero new floating-point rounding semantics).
+- **Peer `T.copy` (W1, `Rows.TileScale.«copy»`, E-TS3)**: at TileScale pin `71e7145`, non-TMA
+  `T.copy` with `src_pe` or `dst_pe` lowers through `LowerRemoteSIMTCopy`
+  (`src/cuda/op/copy.cc:406-450`) to `tl::cp_block<N>(dst, src)` → `tl::threadgroup_cp<N>`
+  (`src/tl_templates/cuda/distributed/copy.h:75-147`). With `c = PutVec.chunk dtype int64`
+  (`16 / sizeof(dtype)` elements per 16-byte `int4` chunk), chunk `j < N / c` belongs to linear
+  thread `t < B` iff `j % B = t`, where `B` is the block size (`SyncCut.threadsOf q.names`).
+  Admits exact 2 positional operands `(src, dst)` plus keyword arguments strictly from
+  `{`src_pe, `dst_pe}` with no duplicates and at least one present, at most one remote PE
+  (`IsRemotePE`, `src/op/distributed_utils.h:21-26`: every PE other than omitted or literal `-1`),
+  contiguous source and destination regions (`copy.cc:414-417`), whole-chunk element count
+  (`n % c = 0`), and 16-byte-aligned start offsets on both `src` and `dst`. Refuses any extra hint
+  or TMA keyword (`use_tma`, `disable_tma`, `coalesced_width`, `eviction_policy`, `annotations`),
+  wrong arity, non-thread agents, out-of-range threads, threads owning no chunk, memory-dependent
+  indices or PE expressions, non-literal `-1` PEs, two remote PEs, out-of-range or negative PEs,
+  remote non-global buffers, remote copies touching shared memory (`copy.cc:238-254`, E-TS4, where
+  TMA-capable targets may lower to TMA), non-global sides on remote copies, non-contiguous regions,
+  non-whole-chunk sizes, unaligned start offsets, empty regions, mismatched shapes or dtypes,
+  unsupported cell dtypes, and overlapping source/destination address lists. Emits one plain load
+  and one plain store per cell owned by thread `t` (16-byte `int4` chunks `j % B = t`, `cp_block` /
+  `threadgroup_cp`) via `Rows.TileScale.«copy»` (singleton `tail = []` satisfying `CASGroup`,
+  `.plain` mode, zero `SyncEdge`), carrying raw typed cells through
+  `PutCut.toScalar`/`PutCut.ofScalar` with fail-closed dtype verification on load and store (zero
+  new floating-point rounding semantics).
 - **`T.atomic_add` (W6, `Rows.TileScale.«atomic_add»`, E-TS11)**: `Rows.TileScale.«atomic_add»`
-  instantiates to `.unscopedAtomic x.cells` with no scope stated; `Cursor.resolveAtomicAddRefusal`
-  refuses every `T.atomic_add` cut fail-closed with a named diagnostic directing callers to scoped
-  `T.atom_add`. -/
+  instantiates to `.unscopedAtomic x.cells` with no scope stated; `Cursor.resolveCutWithPeerCopy`
+  refuses both statement (`.invoke `T.atomic_add _`) and assignment
+  (`.assign _ (.call `T.atomic_add _)`) forms fail-closed with a named diagnostic directing callers
+  to scoped `T.atom_add` (under `ResolverProgram` / frozen `Cursor.site`, the assignment form also
+  fails closed in the local segment because `Expr.eval` refuses `.call `T.atomic_add _`). -/
 
 namespace VeriTile.TileLang.Scale.PeerCopyCut
 open Lean VeriTile.Dist
@@ -82,7 +98,92 @@ theorem lookup_value_bindState (k : Nat) (v : Expr.Scalar) (names : List (Name �
   have : (valueName == stepName) = Bool.false := by decide
   simp [bindState, List.lookup, this]
 
-/-! ## Site Predicates, Argument Parsing, and Operands -/
+/-! ## Block-Level 16-Byte Chunk Ownership (`cp_block` / `threadgroup_cp`) -/
+
+/-- The thread of a `B`-thread block that copies element `i` of an `n`-element `cp_block`
+whose 16-byte chunks hold `c` elements (shared with `PutBlockCut.owner`). -/
+abbrev owner (B c n i : Nat) : Nat := PutBlockCut.owner B c n i
+
+/-- The elements thread `t` copies, in increasing order (shared with `PutBlockCut.elems`). -/
+abbrev elems (B c n t : Nat) : List Nat := PutBlockCut.elems B c n t
+
+/-- Every element has an owner within `0 .. B - 1`. -/
+theorem owner_lt {B c n i : Nat} (hB : 0 < B) : owner B c n i < B :=
+  PutBlockCut.owner_lt hB
+
+/-- Element `i < n` is owned by thread `t` iff `owner B c n i = t`. -/
+theorem mem_elems {B c n t i : Nat} : i ∈ elems B c n t ↔ i < n ∧ owner B c n i = t :=
+  PutBlockCut.mem_elems
+
+/-- For a whole-chunk copy (`n % c = 0`), every element `i < n` belongs to thread `(i / c) % B`. -/
+theorem owner_of_dvd {B c n i : Nat} (hdvd : n % c = 0) (hi : i < n) :
+    owner B c n i = i / c % B := by
+  have hmul : n / c * c = n := by
+    have h := Nat.div_add_mod n c
+    rw [hdvd, Nat.add_zero, Nat.mul_comm] at h
+    exact h
+  simp [owner, PutBlockCut.owner, hmul, hi]
+
+/-- Whole-chunk membership: when `n % c = 0`, thread `t` owns `i` iff `i < n` and `(i / c) % B = t`. -/
+theorem mem_elems_of_dvd {B c n t i : Nat} (hdvd : n % c = 0) :
+    i ∈ elems B c n t ↔ i < n ∧ i / c % B = t := by
+  rw [mem_elems]
+  constructor
+  · rintro ⟨hi, ho⟩
+    exact ⟨hi, by rwa [owner_of_dvd hdvd hi] at ho⟩
+  · rintro ⟨hi, ho⟩
+    exact ⟨hi, by rwa [owner_of_dvd hdvd hi]⟩
+
+/-- Distinct threads own disjoint sets of elements. -/
+theorem elems_disjoint {B c n t₁ t₂ i : Nat} (hne : t₁ ≠ t₂)
+    (h₁ : i ∈ elems B c n t₁) : i ∉ elems B c n t₂ := by
+  intro h₂
+  rw [mem_elems] at h₁ h₂
+  exact hne (h₁.2.symm.trans h₂.2)
+
+/-- Every element `i < n` belongs to a unique thread `t < B` in a non-empty block. -/
+theorem elems_complete {B c n i : Nat} (hB : 0 < B) (hi : i < n) :
+    ∃! t, t < B ∧ i ∈ elems B c n t := by
+  refine ⟨owner B c n i, ⟨owner_lt hB, mem_elems.mpr ⟨hi, rfl⟩⟩, ?_⟩
+  rintro t ⟨-, ht⟩
+  exact (mem_elems.mp ht).2.symm
+
+/-- Every element in `elems B c n t` is below `n`. -/
+theorem elems_lt {B c n t i : Nat} (hi : i ∈ elems B c n t) : i < n :=
+  (mem_elems.mp hi).1
+
+/-- Any nonzero thread `t` at or above the whole-chunk count `n / c` owns no element. -/
+theorem elems_empty_of_ge_chunks {B c n t : Nat} (ht : 0 < t) (hle : n / c ≤ t) :
+    elems B c n t = [] := by
+  rw [List.eq_nil_iff_forall_not_mem]
+  intro i hi
+  obtain ⟨-, ho⟩ := mem_elems.mp hi
+  unfold owner PutBlockCut.owner at ho
+  split at ho
+  · rename_i hlt
+    have hc : 0 < c := by
+      cases c with
+      | zero => simp at hlt
+      | succ _ => exact Nat.succ_pos _
+    have hdiv : i / c < n / c := Nat.div_lt_of_lt_mul (by rwa [Nat.mul_comm])
+    have hmod : i / c % B ≤ i / c := Nat.mod_le _ _
+    omega
+  · omega
+
+/-- Each thread's element list has no duplicates. -/
+theorem elems_nodup (B c n t : Nat) : (elems B c n t).Nodup :=
+  List.nodup_range.filter _
+
+/-- Each thread's elements are strictly increasing. -/
+theorem elems_pairwise_lt (B c n t : Nat) : (elems B c n t).Pairwise (· < ·) :=
+  List.pairwise_lt_range.filter _
+
+/-- Every dtype admitted by `PutVec.chunk` is supported by `PutCut`. -/
+theorem supported_of_chunk {d : TileDType} {b : Bool} {c : Nat}
+    (h : PutVec.chunk d b = some c) : PutCut.supported d = Bool.true := by
+  cases d <;> cases b <;> simp [PutVec.chunk, PutCut.supported] at h ⊢
+
+/-! ## Site Predicates, Argument Parsing, Contiguity, and Operands -/
 
 /-- Whether an argument list of `T.copy` carries a `src_pe` or `dst_pe` keyword (matching
 `Cursor.site`). -/
@@ -96,9 +197,10 @@ def isPeerCopy : Statement → Bool
   | .invoke `T.copy args => isPeerCopyArgs args
   | _ => Bool.false
 
-/-- Whether a statement is an unscoped `T.atomic_add` call. -/
+/-- Whether a statement is an unscoped `T.atomic_add` call (statement or assignment form). -/
 def isAtomicAdd : Statement → Bool
   | .invoke `T.atomic_add _ => Bool.true
+  | .assign _ (.call `T.atomic_add _) => Bool.true
   | _ => Bool.false
 
 /-- Statements handled differently by `Cursor.resolveCutWithPeerCopy` than by `Cursor.resolveCut`. -/
@@ -151,6 +253,33 @@ noncomputable def operand (f : Expr.Frame) : Value → Except String Expr.Region
     view.select (← Expr.subscripts f cs)
   | _ => .error "expected a peer copy buffer or slice"
 
+/-- Whether an evaluated PE argument names a remote PE (`IsRemotePE`,
+`src/op/distributed_utils.h:21-26`): true for every PE except omitted (`none`) or `-1`. -/
+def isRemotePe : Option Int → Bool
+  | none | some (-1) => Bool.false
+  | some _ => Bool.true
+
+/-- Whether an address space is CTA shared memory. -/
+def isSharedSpace : Space → Bool
+  | .shared _ => Bool.true
+  | _ => Bool.false
+
+/-- Whether an address space is global memory. -/
+def isGlobalSpace : Space → Bool
+  | .global _ => Bool.true
+  | _ => Bool.false
+
+/-- Contiguity check (`src/cuda/op/copy.cc:414-417`): `r.addrs` is a contiguous stride-1 address
+range starting at `r.base`, rejecting strided 2D sub-tiles such as `m[0:2, 0:2]` of a 4×4 buffer
+while accepting contiguous 1D slices and full-row contiguous 2D slices. -/
+def isContiguous (r : Expr.Region) : Bool :=
+  r.addrs == (List.range r.addrs.length).map (fun i => { r.base with offset := r.base.offset + i })
+
+theorem isContiguous_iff {r : Expr.Region} :
+    isContiguous r = Bool.true ↔
+      r.addrs = (List.range r.addrs.length).map (fun i => { r.base with offset := r.base.offset + i }) := by
+  simp [isContiguous]
+
 /-- Pairwise disjointness check between remapped source and destination address lists. -/
 def disjoint (src dst : List Addr) : Bool :=
   src.all fun p => !dst.contains p
@@ -162,13 +291,15 @@ theorem disjoint_iff {src dst : List Addr} :
 
 /-! ## Copy Plan and Single-Event Stepper -/
 
-/-- A validated peer `T.copy` plan: remapped source and destination address lists of equal positive
-length, pairwise disjoint, with shared supported element dtype. -/
+/-- A validated peer `T.copy` plan: contiguous, 16-byte-aligned, whole-chunk remapped source and
+destination address lists of equal positive length, pairwise disjoint, with shared supported dtype
+and 16-byte chunk length `chunk = 16 / sizeof(dtype)`. -/
 structure Plan where
   srcAddrs : List Addr
   dstAddrs : List Addr
   dtype : TileDType
   int64 : Bool
+  chunk : Nat
 
 /-- The one-pair arguments of signed W1 row `Rows.TileScale.«copy»` for `(srcAddr, dstAddr)`. -/
 def rowArgs (a : Agent) (srcAddr dstAddr : Addr) : Primitive.Args :=
@@ -186,16 +317,18 @@ def loadResult {α : Type} (expected : TileDType) (again : Option Expr.Scalar �
     else .error "peer copy loaded cell dtype mismatch"
   | _ => .error "expected a single peer copy load result"
 
-/-- Event `k` of a peer-copy plan `P`: the plain load of `P.srcAddrs[k / 2]` (even `k`) or the
-plain store of the loaded cell to `P.dstAddrs[k / 2]` (odd `k`), driven directly off the signed W1
-row `Rows.TileScale.«copy»`. After a store, `again` advances to `k + 1` if more elements remain, or
-`done` resumes after the final element. -/
-def step {α : Type} (a : Agent) (P : Plan) (k : Nat) (value : Option Expr.Scalar)
+/-- Event `k` of a thread whose owned elements in `P` are `es : List Nat`: the plain load of
+`P.srcAddrs[es[k / 2]]` (even `k`) or the plain store of the loaded cell to `P.dstAddrs[es[k / 2]]`
+(odd `k`), driven directly off the signed W1 row `Rows.TileScale.«copy»`. After a store, `again`
+advances to `k + 1` if more owned elements remain, or `done` resumes after the final element. A
+thread with no owned element (`es = []`) fails closed with `"peer copy thread has no element"`. -/
+def step {α : Type} (a : Agent) (P : Plan) (es : List Nat) (k : Nat) (value : Option Expr.Scalar)
     (again : Nat → Option Expr.Scalar → α) (done : α) :
     Except String (Next (Except String α)) := do
   let j := k / 2
-  let some srcAddr := P.srcAddrs[j]? | throw "peer copy step out of bounds"
-  let some dstAddr := P.dstAddrs[j]? | throw "peer copy step out of bounds"
+  let some i := es[j]? | throw "peer copy thread has no element"
+  let some srcAddr := P.srcAddrs[i]? | throw "peer copy step out of bounds"
+  let some dstAddr := P.dstAddrs[i]? | throw "peer copy step out of bounds"
   let some (.lanes [[ld, st]]) :=
       Primitive.Rows.TileScale.«copy».instantiate (rowArgs a srcAddr dstAddr)
     | throw "unexpected peer copy row instance"
@@ -206,7 +339,7 @@ def step {α : Type} (a : Agent) (P : Plan) (k : Nat) (value : Option Expr.Scala
     let some c := PutCut.ofScalar v | throw "unsupported peer copy value"
     unless c.1 == P.dtype do throw "peer copy stored cell dtype mismatch"
     return .emitGroup ⟨a, st, .store c⟩ [] fun _ =>
-      .ok (if j + 1 < P.srcAddrs.length then again (k + 1) none else done)
+      .ok (if j + 1 < es.length then again (k + 1) none else done)
 
 /-! ## Row and Stepper Metatheorems -/
 
@@ -223,62 +356,78 @@ theorem atomic_add_row_unscoped (x : Primitive.Args) :
     Primitive.Rows.TileScale.«atomic_add».instantiate x = some (.unscopedAtomic x.cells) :=
   rfl
 
-/-- Even event `2 * j`: plain load of `P.srcAddrs[j]` with fail-closed dtype-checking continuation. -/
-theorem step_load {α : Type} {a : Agent} {P : Plan} {j : Nat} {srcAddr dstAddr : Addr}
-    {value : Option Expr.Scalar} {again : Nat → Option Expr.Scalar → α} {done : α}
-    (hs : P.srcAddrs[j]? = some srcAddr) (hd : P.dstAddrs[j]? = some dstAddr) :
-    step a P (2 * j) value again done =
+/-- An empty owned-element list is always refused fail-closed by `PeerCopyCut.step`. -/
+theorem step_nil {α : Type} (a : Agent) (P : Plan) (k : Nat) (value : Option Expr.Scalar)
+    (again : Nat → Option Expr.Scalar → α) (done : α) :
+    step a P [] k value again done = .error "peer copy thread has no element" := rfl
+
+/-- Even event `2 * j`: plain load of `P.srcAddrs[i]` for `es[j]? = some i`, with fail-closed
+dtype-checking continuation. -/
+theorem step_load {α : Type} {a : Agent} {P : Plan} {es : List Nat} {j i : Nat}
+    {srcAddr dstAddr : Addr} {value : Option Expr.Scalar}
+    {again : Nat → Option Expr.Scalar → α} {done : α}
+    (hi : es[j]? = some i)
+    (hs : P.srcAddrs[i]? = some srcAddr) (hd : P.dstAddrs[i]? = some dstAddr) :
+    step a P es (2 * j) value again done =
       .ok (.emitGroup ⟨a, .access .load srcAddr .plain, .noValue⟩ []
         (loadResult P.dtype (again (2 * j + 1)))) := by
   have h2 : 2 * j / 2 = j := by omega
-  simp [step, h2, hs, hd, row_args]; rfl
+  simp [step, h2, hi, hs, hd, row_args]; rfl
 
 /-- Odd event `2 * j + 1`: plain store of the loaded cell `c` (of dtype `P.dtype`) to
-`P.dstAddrs[j]`, advancing to `2 * j + 2` if `j + 1 < P.srcAddrs.length` or resuming `done`. -/
-theorem step_store {α : Type} {a : Agent} {P : Plan} {j : Nat} {srcAddr dstAddr : Addr}
-    {v : Expr.Scalar} {c : MemCell} {again : Nat → Option Expr.Scalar → α} {done : α}
-    (hs : P.srcAddrs[j]? = some srcAddr) (hd : P.dstAddrs[j]? = some dstAddr)
+`P.dstAddrs[i]` for `es[j]? = some i`, advancing to `2 * j + 2` if `j + 1 < es.length` or
+resuming `done`. -/
+theorem step_store {α : Type} {a : Agent} {P : Plan} {es : List Nat} {j i : Nat}
+    {srcAddr dstAddr : Addr} {v : Expr.Scalar} {c : MemCell}
+    {again : Nat → Option Expr.Scalar → α} {done : α}
+    (hi : es[j]? = some i)
+    (hs : P.srcAddrs[i]? = some srcAddr) (hd : P.dstAddrs[i]? = some dstAddr)
     (hc : PutCut.ofScalar v = some c) (hdt : c.1 = P.dtype) :
-    step a P (2 * j + 1) (some v) again done =
+    step a P es (2 * j + 1) (some v) again done =
       .ok (.emitGroup ⟨a, .access .store dstAddr .plain, .store c⟩ []
-        fun _ => .ok (if j + 1 < P.srcAddrs.length then again (2 * j + 2) none else done)) := by
+        fun _ => .ok (if j + 1 < es.length then again (2 * j + 2) none else done)) := by
   have h2 : (2 * j + 1) / 2 = j := by omega
   have h3 : (2 * j + 1) % 2 = 1 := by omega
-  simp [step, h2, h3, hs, hd, row_args, hc, hdt]; rfl
+  simp [step, h2, h3, hi, hs, hd, row_args, hc, hdt]; rfl
 
 /-- Case inversion for a successful `PeerCopyCut.step`. -/
-theorem step_cases {α : Type} {a : Agent} {P : Plan} {k : Nat}
+theorem step_cases {α : Type} {a : Agent} {P : Plan} {es : List Nat} {k : Nat}
     {value : Option Expr.Scalar} {again : Nat → Option Expr.Scalar → α} {done : α}
-    {n : Next (Except String α)} (h : step a P k value again done = .ok n) :
-    ∃ srcAddr dstAddr, P.srcAddrs[k / 2]? = some srcAddr ∧ P.dstAddrs[k / 2]? = some dstAddr ∧
+    {n : Next (Except String α)} (h : step a P es k value again done = .ok n) :
+    ∃ i srcAddr dstAddr, es[k / 2]? = some i ∧ P.srcAddrs[i]? = some srcAddr ∧
+      P.dstAddrs[i]? = some dstAddr ∧
       ((k % 2 = 0 ∧ n = .emitGroup ⟨a, .access .load srcAddr .plain, .noValue⟩ []
           (loadResult P.dtype (again (k + 1)))) ∨
        (k % 2 = 1 ∧ ∃ v c, value = some v ∧ PutCut.ofScalar v = some c ∧ c.1 = P.dtype ∧
           n = .emitGroup ⟨a, .access .store dstAddr .plain, .store c⟩ []
-            fun _ => .ok (if k / 2 + 1 < P.srcAddrs.length then again (k + 1) none else done))) := by
+            fun _ => .ok (if k / 2 + 1 < es.length then again (k + 1) none else done))) := by
   unfold step at h
-  cases hs : P.srcAddrs[k / 2]? with
-  | none => simp [hs] at h
-  | some srcAddr =>
-    cases hd : P.dstAddrs[k / 2]? with
-    | none => simp [hs, hd] at h
-    | some dstAddr =>
-      refine ⟨srcAddr, dstAddr, rfl, rfl, ?_⟩
-      by_cases hk : k % 2 = 0
-      · simp [hs, hd, hk, row_args] at h
-        exact .inl ⟨hk, by cases h; rfl⟩
-      · refine .inr ⟨by omega, ?_⟩
-        cases hv : value with
-        | none => simp [hs, hd, hk, hv, row_args] at h
-        | some v =>
-          cases hc : PutCut.ofScalar v with
-          | none => simp [hs, hd, hk, hv, hc, row_args] at h
-          | some c =>
-            by_cases hdt : c.1 = P.dtype
-            · simp [hs, hd, hk, hv, hc, hdt, row_args] at h
-              exact ⟨v, c, rfl, hc, hdt, by cases h; rfl⟩
-            · have hbeq : (c.1 == P.dtype) = Bool.false := beq_false_of_ne hdt
-              simp [hs, hd, hk, hv, hc, hbeq, row_args, throw, throwThe, MonadExceptOf.throw] at h
+  cases hi : es[k / 2]? with
+  | none => simp [hi] at h
+  | some i =>
+    cases hs : P.srcAddrs[i]? with
+    | none => simp [hi, hs] at h
+    | some srcAddr =>
+      cases hd : P.dstAddrs[i]? with
+      | none => simp [hi, hs, hd] at h
+      | some dstAddr =>
+        refine ⟨i, srcAddr, dstAddr, rfl, hs, hd, ?_⟩
+        by_cases hk : k % 2 = 0
+        · simp [hi, hs, hd, hk, row_args] at h
+          exact .inl ⟨hk, by cases h; rfl⟩
+        · refine .inr ⟨by omega, ?_⟩
+          cases hv : value with
+          | none => simp [hi, hs, hd, hk, hv, row_args] at h
+          | some v =>
+            cases hc : PutCut.ofScalar v with
+            | none => simp [hi, hs, hd, hk, hv, hc, row_args] at h
+            | some c =>
+              by_cases hdt : c.1 = P.dtype
+              · simp [hi, hs, hd, hk, hv, hc, hdt, row_args] at h
+                exact ⟨v, c, rfl, hc, hdt, by cases h; rfl⟩
+              · have hbeq : (c.1 == P.dtype) = Bool.false := beq_false_of_ne hdt
+                simp [hi, hs, hd, hk, hv, hc, hbeq, row_args, throw, throwThe,
+                  MonadExceptOf.throw] at h
 
 private theorem plain_load_no_syncEdge (reach : ShmemReach) (p q : Addr) (a : Agent)
     (x : Agent × Event) :
@@ -301,16 +450,16 @@ private theorem plain_store_no_syncEdge (reach : ShmemReach) (p q : Addr) (a : A
 /-- **W1 No-SyncEdge.** Every event emitted by `PeerCopyCut.step` is a singleton emission
 (`ms = []`, hence satisfying `CASGroup`) issued by `a` in `.plain` mode, and can never be the
 source or target of any `SyncEdge`. -/
-theorem step_no_syncEdge {α : Type} {a a' : Agent} {P : Plan} {k : Nat}
+theorem step_no_syncEdge {α : Type} {a a' : Agent} {P : Plan} {es : List Nat} {k : Nat}
     {value : Option Expr.Scalar} {again : Nat → Option Expr.Scalar → α} {done : α}
     {e : Event} {d : AccessValue} {ms : List Emission}
     {cont : List (Option MemCell) → Except String α}
-    (h : step a P k value again done = .ok (.emitGroup ⟨a', e, d⟩ ms cont)) :
+    (h : step a P es k value again done = .ok (.emitGroup ⟨a', e, d⟩ ms cont)) :
     ms = [] ∧ CASGroup ⟨a', e, d⟩ ms ∧ a' = a ∧
       (∃ ak p, e = .access ak p .plain) ∧
       ∀ reach p x, ¬ SyncEdge reach p (a', e) x ∧
         ¬ SyncEdge reach p x (a', e) := by
-  obtain ⟨srcAddr, dstAddr, -, -, ⟨-, heq⟩ | ⟨-, _, _, -, -, -, heq⟩⟩ := step_cases h
+  obtain ⟨_, srcAddr, dstAddr, -, -, -, ⟨-, heq⟩ | ⟨-, _, _, -, -, -, heq⟩⟩ := step_cases h
   · cases heq
     exact ⟨rfl, .inl rfl, rfl, ⟨.load, srcAddr, rfl⟩,
       fun reach p x => plain_load_no_syncEdge reach p srcAddr a x⟩
@@ -327,7 +476,7 @@ open Lean VeriTile.Dist VeriTile.TileLang.Exec
 open VeriTile.Triton (MemCell TileDType)
 
 /-- Evaluate an optional `src_pe`/`dst_pe` keyword lexically, refusing a non-literal `-1` (matching
-`PutOpNode::is_distributed` / `GetOpNode::is_distributed`). -/
+`IsRemotePE` in `src/op/distributed_utils.h:21-26`). -/
 private noncomputable def peerCopyPeArg (q : Cursor) (peerArg : Option Value) :
     Except String (Option Int) := do
   let pe ← q.peArg peerArg
@@ -338,8 +487,9 @@ private noncomputable def peerCopyPeArg (q : Cursor) (peerArg : Option Value) :
   return pe
 
 /-- Validate a peer `T.copy(src, dst, src_pe=..., dst_pe=...)` call in the memory-erased frame
-`q.frame (.single default)`, producing a `PeerCopyCut.Plan` with non-empty equal-length pairwise
-disjoint remapped address lists and shared supported dtype. -/
+`q.frame (.single default)`, producing a `PeerCopyCut.Plan` with non-empty contiguous
+16-byte-aligned whole-chunk remapped address lists, at most one remote PE, no remote shared side,
+pairwise disjoint source and destination addresses, and shared chunk-supported dtype. -/
 noncomputable def peerCopyPlan (q : Cursor) (a : Agent) (args : List Argument) :
     Except String PeerCopyCut.Plan := do
   let parsed ← PeerCopyCut.parseArgs args
@@ -350,19 +500,31 @@ noncomputable def peerCopyPlan (q : Cursor) (a : Agent) (args : List Argument) :
     throw "peer copy source and destination shapes differ"
   unless decide (s.dtype = d.dtype) && s.int64 == d.int64 do
     throw "peer copy source and destination dtypes differ"
-  unless PutCut.supported s.dtype do
-    throw "unsupported peer copy dtype"
+  let some c := PutVec.chunk s.dtype s.int64 | throw "unsupported peer copy dtype"
   let rawSrc := s.addrs
   let rawDst := d.addrs
   unless !rawSrc.isEmpty do
     throw "empty peer copy region"
+  unless PeerCopyCut.isContiguous s && PeerCopyCut.isContiguous d do
+    throw "SIMT remote copy requires contiguous source and destination regions"
+  unless rawSrc.length % c = 0 do
+    throw "peer copy size is not a multiple of 16 bytes"
+  unless s.base.offset % c = 0 && d.base.offset % c = 0 do
+    throw "peer copy offset is not 16-byte aligned"
   let srcPe ← peerCopyPeArg q parsed.srcPe
   let dstPe ← peerCopyPeArg q parsed.dstPe
+  if PeerCopyCut.isRemotePe srcPe && PeerCopyCut.isRemotePe dstPe then
+    throw "SIMT remote copy cannot specify both src_pe and dst_pe"
   let srcAddrs ← rawSrc.mapM (MemCut.peer a q.names · srcPe)
   let dstAddrs ← rawDst.mapM (MemCut.peer a q.names · dstPe)
+  if PeerCopyCut.isRemotePe srcPe || PeerCopyCut.isRemotePe dstPe then
+    if PeerCopyCut.isSharedSpace s.base.space || PeerCopyCut.isSharedSpace d.base.space then
+      throw "remote T.copy to or from shared memory may lower to TMA (E-TS4)"
+    unless PeerCopyCut.isGlobalSpace s.base.space && PeerCopyCut.isGlobalSpace d.base.space do
+      throw "SIMT remote copy requires global source and destination buffers"
   unless PeerCopyCut.disjoint srcAddrs dstAddrs do
     throw "peer copy source and destination overlap"
-  return ⟨srcAddrs, dstAddrs, s.dtype, s.int64⟩
+  return ⟨srcAddrs, dstAddrs, s.dtype, s.int64, c⟩
 
 /-- Keep the peer-copy statement at the head of `todo` with progress counter `k` and optional
 loaded value `v`. -/
@@ -373,12 +535,18 @@ def peerCopyNext (q : Cursor) (s : Statement) (k : Nat) (v : Option Expr.Scalar)
 def peerCopyDone (q : Cursor) : Cursor :=
   { q with names := PeerCopyCut.clear q.names }
 
-/-- Resolve one event of a peer `T.copy` call. The plan is resolved from bindings with the reserved
-peer-copy bindings stripped, so every event of the call sees the same plan. -/
+/-- Resolve one event of thread `t`'s owned elements (`PeerCopyCut.elems B P.chunk n t`,
+16-byte `int4` chunks `j % B = t` in a block of `B = SyncCut.threadsOf q.names` threads) of a peer
+`T.copy` call. The plan is resolved from bindings with the reserved peer-copy bindings stripped, so
+every event of the call sees the same plan. -/
 noncomputable def resolvePeerCopy (q : Cursor) (s : Statement) (a : Agent) (args : List Argument) :
     Except String (Next (Except String Cursor)) := do
+  let .thread _ _ t := a | throw "peer copy needs a thread agent"
+  let B ← SyncCut.threadsOf q.names
+  unless t < B do throw "peer copy thread index out of range"
   let P ← q.peerCopyDone.peerCopyPlan a args
-  PeerCopyCut.step a P (← PeerCopyCut.stepOf q.names) (q.names.lookup PeerCopyCut.valueName)
+  PeerCopyCut.step a P (PeerCopyCut.elems B P.chunk P.srcAddrs.length t)
+    (← PeerCopyCut.stepOf q.names) (q.names.lookup PeerCopyCut.valueName)
     (q.peerCopyNext s) q.peerCopyDone
 
 /-- Named fail-closed refusal for `T.atomic_add` (W6 unscoped atomic, `Rows.TileScale.«atomic_add»`). -/
@@ -386,8 +554,8 @@ def resolveAtomicAddRefusal : Except String (Next (Except String Cursor)) :=
   .error PeerCopyCut.atomicAddRefusal
 
 /-- Additive cut resolver extending frozen `Cursor.resolveCut` with peer `T.copy`
-(`resolvePeerCopy`) and named W6 refusal for `T.atomic_add` (`resolveAtomicAddRefusal`). Every
-other statement delegates unchanged to `Cursor.resolveCut`. -/
+(`resolvePeerCopy`) and named W6 refusal for `T.atomic_add` (`resolveAtomicAddRefusal`, both
+statement and assignment forms). Every other statement delegates unchanged to `Cursor.resolveCut`. -/
 noncomputable def resolveCutWithPeerCopy (q : Cursor) (s : Statement) (a : Agent)
     (layout : Addr → Option Frontend.SignalRegion.Reading) :
     Except String (Next (Except String Cursor)) :=
@@ -395,7 +563,7 @@ noncomputable def resolveCutWithPeerCopy (q : Cursor) (s : Statement) (a : Agent
   | .invoke `T.copy args =>
     if PeerCopyCut.isPeerCopyArgs args then q.resolvePeerCopy s a args
     else q.resolveCut s a layout
-  | .invoke `T.atomic_add _ => resolveAtomicAddRefusal
+  | .invoke `T.atomic_add _ | .assign _ (.call `T.atomic_add _) => resolveAtomicAddRefusal
   | _ => q.resolveCut s a layout
 
 /-! ### `Cursor` `PeerCopy` Instantiations via `ResolverProgram` -/
@@ -432,11 +600,19 @@ theorem resolveCutWithPeerCopy_peerCopy (q : Cursor) (a : Agent)
       q.resolvePeerCopy (.invoke `T.copy args) a args := by
   simp [resolveCutWithPeerCopy, h]
 
-/-- Every `T.atomic_add` call (with or without `dst_pe`) is refused fail-closed with the named W6
-unscoped-atomic error. -/
+/-- Every statement-form `T.atomic_add` call (with or without `dst_pe`) is refused fail-closed with
+the named W6 unscoped-atomic error. -/
 theorem resolveCutWithPeerCopy_atomic_add_refused (q : Cursor) (a : Agent)
     (layout : Addr → Option Frontend.SignalRegion.Reading) (args : List Argument) :
     q.resolveCutWithPeerCopy (.invoke `T.atomic_add args) a layout =
+      .error PeerCopyCut.atomicAddRefusal :=
+  rfl
+
+/-- Every assignment-form `T.atomic_add` call (`old = T.atomic_add(...)`) is also refused
+fail-closed by `resolveCutWithPeerCopy` with the named W6 unscoped-atomic error. -/
+theorem resolveCutWithPeerCopy_atomic_add_assign_refused (q : Cursor) (a : Agent)
+    (layout : Addr → Option Frontend.SignalRegion.Reading) (lhs : Place) (args : List Argument) :
+    q.resolveCutWithPeerCopy (.assign lhs (.call `T.atomic_add args)) a layout =
       .error PeerCopyCut.atomicAddRefusal :=
   rfl
 
@@ -458,6 +634,14 @@ theorem resolveCutWithPeerCopy_other (q : Cursor) (s : Statement) (a : Agent)
       · subst hatom
         simp [PeerCopyCut.isPeerCopyOrAtomicAdd, PeerCopyCut.isAtomicAdd] at h
       · simp [resolveCutWithPeerCopy, hcopy, hatom]
+  | assign lhs rhs =>
+    cases rhs with
+    | call fn args =>
+      by_cases hatom : fn = `T.atomic_add
+      · subst hatom
+        simp [PeerCopyCut.isPeerCopyOrAtomicAdd, PeerCopyCut.isAtomicAdd] at h
+      · simp [resolveCutWithPeerCopy, hatom]
+    | _ => rfl
   | _ => rfl
 
 /-- `peerCopyPlan` depends only on `names`, `fixed`, and `floats`. -/
@@ -482,12 +666,14 @@ private theorem list_mapM_length {α β : Type} {f : α → Except String β} :
     cases h2
     simp [list_mapM_length hys']
 
-/-- Every admitted `peerCopyPlan` has non-empty equal-length source and destination address lists
-that are pairwise disjoint (`∀ x ∈ P.srcAddrs, x ∉ P.dstAddrs`) and have a supported dtype. -/
+/-- Every admitted `peerCopyPlan` has positive 16-byte chunk length `P.chunk`, non-empty
+equal-length whole-chunk source and destination address lists (`P.srcAddrs.length % P.chunk = 0`),
+pairwise disjoint (`∀ x ∈ P.srcAddrs, x ∉ P.dstAddrs`), and a chunk-supported dtype. -/
 theorem peerCopyPlan_invariants {q : Cursor} {a : Agent} {args : List Argument}
     {P : PeerCopyCut.Plan} (h : q.peerCopyPlan a args = .ok P) :
-    0 < P.srcAddrs.length ∧ P.srcAddrs.length = P.dstAddrs.length ∧
-      (∀ x ∈ P.srcAddrs, x ∉ P.dstAddrs) ∧ PutCut.supported P.dtype = Bool.true := by
+    0 < P.chunk ∧ 0 < P.srcAddrs.length ∧ P.srcAddrs.length = P.dstAddrs.length ∧
+      P.srcAddrs.length % P.chunk = 0 ∧ (∀ x ∈ P.srcAddrs, x ∉ P.dstAddrs) ∧
+      PutVec.chunk P.dtype P.int64 = some P.chunk ∧ PutCut.supported P.dtype = Bool.true := by
   unfold peerCopyPlan at h
   obtain ⟨parsed, -, h⟩ := Expr.bind_ok h
   obtain ⟨s, -, h⟩ := Expr.bind_ok h
@@ -501,49 +687,106 @@ theorem peerCopyPlan_invariants {q : Cursor} {a : Agent} {args : List Argument}
     | «false» => simp [hdt] at h
     | «true» =>
       simp only [hdt, ↓reduceIte] at h
-      cases hsup : PutCut.supported s.dtype with
-      | «false» => simp [hsup] at h
-      | «true» =>
-        simp only [hsup, ↓reduceIte] at h
+      cases hch : PutVec.chunk s.dtype s.int64 with
+      | none => simp [hch] at h
+      | some c =>
+        simp only [hch] at h
         cases hne : s.addrs.isEmpty with
         | «true» => simp [hne] at h
         | «false» =>
           simp only [hne, Bool.not_false, ↓reduceIte] at h
-          obtain ⟨srcPe, -, h⟩ := Expr.bind_ok h
-          obtain ⟨dstPe, -, h⟩ := Expr.bind_ok h
-          obtain ⟨srcAddrs, hms, h⟩ := Expr.bind_ok h
-          obtain ⟨dstAddrs, hmd, h⟩ := Expr.bind_ok h
-          cases hdisj : PeerCopyCut.disjoint srcAddrs dstAddrs with
-          | «false» => simp [hdisj] at h
+          cases hctg : (PeerCopyCut.isContiguous s && PeerCopyCut.isContiguous d) with
+          | «false» => simp [hctg] at h
           | «true» =>
-            simp only [hdisj, ↓reduceIte, Except.ok.injEq] at h
-            subst h
-            have hls : srcAddrs.length = s.addrs.length := list_mapM_length hms
-            have hld : dstAddrs.length = d.addrs.length := list_mapM_length hmd
-            have hpos : 0 < s.addrs.length := by
-              cases hs' : s.addrs with
-              | nil => simp [hs'] at hne
-              | cons _ _ => simp
-            have haddEq : s.addrs.length = d.addrs.length := by
-              simp [Expr.Region.addrs, hextEq]
-            dsimp only
-            exact ⟨by omega, by omega, PeerCopyCut.disjoint_iff.mp hdisj, hsup⟩
+            simp only [hctg, ↓reduceIte] at h
+            by_cases hdvd : s.addrs.length % c = 0
+            · simp only [hdvd, ↓reduceIte] at h
+              cases hal : (decide (s.base.offset % c = 0) && decide (d.base.offset % c = 0)) with
+              | «false» => simp [hal] at h
+              | «true» =>
+                simp only [hal, ↓reduceIte] at h
+                obtain ⟨srcPe, -, h⟩ := Expr.bind_ok h
+                obtain ⟨dstPe, -, h⟩ := Expr.bind_ok h
+                cases hboth : (PeerCopyCut.isRemotePe srcPe && PeerCopyCut.isRemotePe dstPe) with
+                | «true» => simp [hboth] at h
+                | «false» =>
+                  simp only [hboth, Bool.false_eq_true, ↓reduceIte] at h
+                  obtain ⟨srcAddrs, hms, h⟩ := Expr.bind_ok h
+                  obtain ⟨dstAddrs, hmd, h⟩ := Expr.bind_ok h
+                  have hpost : (if PeerCopyCut.disjoint srcAddrs dstAddrs = Bool.true then
+                        Except.ok { srcAddrs := srcAddrs, dstAddrs := dstAddrs, dtype := s.dtype,
+                                    int64 := s.int64, chunk := c }
+                      else Except.error "peer copy source and destination overlap") =
+                        (Except.ok P : Except String PeerCopyCut.Plan) := by
+                    cases hrem : (PeerCopyCut.isRemotePe srcPe || PeerCopyCut.isRemotePe dstPe) with
+                    | «false» =>
+                      simp only [hrem, Bool.false_eq_true, ↓reduceIte] at h
+                      exact h
+                    | «true» =>
+                      simp only [hrem, ↓reduceIte] at h
+                      cases hsh : (PeerCopyCut.isSharedSpace s.base.space ||
+                          PeerCopyCut.isSharedSpace d.base.space) with
+                      | «true» => simp [hsh] at h
+                      | «false» =>
+                        simp only [hsh, Bool.false_eq_true, ↓reduceIte] at h
+                        cases hgl : (PeerCopyCut.isGlobalSpace s.base.space &&
+                            PeerCopyCut.isGlobalSpace d.base.space) with
+                        | «false» => simp [hgl] at h
+                        | «true» =>
+                          simp only [hgl, ↓reduceIte] at h
+                          exact h
+                  cases hdisj : PeerCopyCut.disjoint srcAddrs dstAddrs with
+                  | «false» => simp [hdisj] at hpost
+                  | «true» =>
+                    simp only [hdisj, ↓reduceIte, Except.ok.injEq] at hpost
+                    subst hpost
+                    have hls : srcAddrs.length = s.addrs.length := list_mapM_length hms
+                    have hld : dstAddrs.length = d.addrs.length := list_mapM_length hmd
+                    have hpos : 0 < s.addrs.length := by
+                      cases hs' : s.addrs with
+                      | nil => simp [hs'] at hne
+                      | cons _ _ => simp
+                    have haddEq : s.addrs.length = d.addrs.length := by
+                      simp [Expr.Region.addrs, hextEq]
+                    dsimp only
+                    exact ⟨PutVec.chunk_pos hch, by omega, by omega, by rw [hls]; exact hdvd,
+                      PeerCopyCut.disjoint_iff.mp hdisj, hch, PeerCopyCut.supported_of_chunk hch⟩
+            · simp [hdvd] at h
 
 theorem peerCopyPlan_disjoint {q : Cursor} {a : Agent} {args : List Argument}
     {P : PeerCopyCut.Plan} (h : q.peerCopyPlan a args = .ok P) :
     ∀ x ∈ P.srcAddrs, x ∉ P.dstAddrs :=
-  (peerCopyPlan_invariants h).2.2.1
+  (peerCopyPlan_invariants h).2.2.2.2.1
 
-theorem resolvePeerCopy_inv {q : Cursor} {s : Statement} {a : Agent} {args : List Argument}
+/-- **ValidWork, peer `T.copy`.** Every successful `resolvePeerCopy` is issued by a thread `t < B`
+in a `B`-thread block and steps on thread `t`'s owned elements
+`PeerCopyCut.elems B P.chunk P.srcAddrs.length t`. -/
+theorem resolvePeerCopy_spec {q : Cursor} {s : Statement} {a : Agent} {args : List Argument}
     {n : Next (Except String Cursor)} (h : q.resolvePeerCopy s a args = .ok n) :
-    ∃ P k, q.peerCopyDone.peerCopyPlan a args = .ok P ∧
+    ∃ cta g t B P k, a = .thread cta g t ∧ SyncCut.threadsOf q.names = .ok B ∧ t < B ∧
+      q.peerCopyDone.peerCopyPlan a args = .ok P ∧
       PeerCopyCut.stepOf q.names = .ok k ∧
-      PeerCopyCut.step a P k (q.names.lookup PeerCopyCut.valueName)
-        (q.peerCopyNext s) q.peerCopyDone = .ok n := by
+      PeerCopyCut.step a P (PeerCopyCut.elems B P.chunk P.srcAddrs.length t) k
+        (q.names.lookup PeerCopyCut.valueName) (q.peerCopyNext s) q.peerCopyDone = .ok n := by
   unfold resolvePeerCopy at h
-  obtain ⟨P, hP, h⟩ := Expr.bind_ok h
-  obtain ⟨k, hk, h⟩ := Expr.bind_ok h
-  exact ⟨P, k, hP, hk, h⟩
+  split at h
+  · rename_i cta g t
+    dsimp only [Bind.bind, Except.bind] at h
+    obtain ⟨B, hB, h⟩ := Expr.bind_ok h
+    split at h; swap; · cases h
+    rename_i ht
+    obtain ⟨P, hP, h⟩ := Expr.bind_ok h
+    obtain ⟨k, hk, h⟩ := Expr.bind_ok h
+    exact ⟨cta, g, t, B, P, k, rfl, hB, ht, hP, hk, h⟩
+  · cases h
+
+/-- `resolvePeerCopy` refuses any non-thread agent fail-closed. -/
+theorem resolvePeerCopy_nonThread {q : Cursor} {s : Statement} {a : Agent} {args : List Argument}
+    (ha : ∀ c g t, a ≠ .thread c g t) :
+    q.resolvePeerCopy s a args = .error "peer copy needs a thread agent" := by
+  cases a with
+  | thread c g t => exact absurd rfl (ha c g t)
+  | _ => rfl
 
 /-- **W1 No-SyncEdge, `resolvePeerCopy`.** Every emitted peer-copy event is a singleton `.plain`
 access issued by `a`, satisfying `CASGroup`, and never participates in any `SyncEdge`. -/
@@ -555,14 +798,15 @@ theorem resolvePeerCopy_no_syncEdge {q : Cursor} {s : Statement} {a a' : Agent}
       (∃ ak p, e = .access ak p .plain) ∧
       ∀ reach p x, ¬ SyncEdge reach p (a', e) x ∧
         ¬ SyncEdge reach p x (a', e) := by
-  obtain ⟨_, _, -, -, hstep⟩ := resolvePeerCopy_inv h
+  obtain ⟨_, _, _, _, _, _, -, -, -, -, -, hstep⟩ := resolvePeerCopy_spec h
   exact PeerCopyCut.step_no_syncEdge hstep
 
-private theorem peerCopy_step_conts {α : Type} {a : Agent} {P : PeerCopyCut.Plan} {k : Nat}
+private theorem peerCopy_step_conts {α : Type} {a : Agent} {P : PeerCopyCut.Plan}
+    {es : List Nat} {k : Nat}
     {value : Option Expr.Scalar} {again : Nat → Option Expr.Scalar → α} {done : α}
-    {n : Next (Except String α)} (h : PeerCopyCut.step a P k value again done = .ok n) :
+    {n : Next (Except String α)} (h : PeerCopyCut.step a P es k value again done = .ok n) :
     Conts (fun x => (∃ k' v, x = again k' v) ∨ x = done) n := by
-  obtain ⟨_, _, -, -, ⟨-, rfl⟩ | ⟨-, _, _, -, -, -, rfl⟩⟩ := PeerCopyCut.step_cases h
+  obtain ⟨_, _, _, -, -, -, ⟨-, rfl⟩ | ⟨-, _, _, -, -, -, rfl⟩⟩ := PeerCopyCut.step_cases h
   · intro vs x hx
     match vs, hx with
     | [some c], hx =>
@@ -584,7 +828,7 @@ floating semantics, and all non-reserved bindings. -/
 theorem resolvePeerCopy_keeps {q : Cursor} {s : Statement} {a : Agent} {args : List Argument}
     {n : Next (Except String Cursor)} (h : q.resolvePeerCopy s a args = .ok n) :
     Conts (fun q' => KeepsSignals q q' ∧ PeerCopyCut.clear q'.names = PeerCopyCut.clear q.names) n := by
-  obtain ⟨_, _, -, -, hs⟩ := resolvePeerCopy_inv h
+  obtain ⟨_, _, _, _, _, _, -, -, -, -, -, hs⟩ := resolvePeerCopy_spec h
   have hc := peerCopy_step_conts hs
   cases n with
   | finish => trivial
@@ -601,7 +845,7 @@ theorem resolvePeerCopy_readFree {ctx : Context} {q : Cursor} {s : Statement} {a
     {args : List Argument} {n : Next (Except String Cursor)}
     (hrf : ReadFreeCode ctx q.signals (s :: q.todo)) (h : q.resolvePeerCopy s a args = .ok n) :
     Conts (ReadFree ctx) n := by
-  obtain ⟨_, _, -, -, hs⟩ := resolvePeerCopy_inv h
+  obtain ⟨_, _, _, _, _, _, -, -, -, -, -, hs⟩ := resolvePeerCopy_spec h
   have hc := peerCopy_step_conts hs
   cases n with
   | finish => trivial
@@ -642,8 +886,8 @@ theorem resolvePeerCopy_scoped {q : Cursor} {s : Statement} {a : Agent} {args : 
     {n : Next (Except String Cursor)} (hs : Expr.Scoped a q.names)
     (h : q.resolvePeerCopy s a args = .ok n) :
     Conts (fun q' => Expr.Scoped a q'.names) n := by
-  obtain ⟨_, _, -, -, hstep⟩ := resolvePeerCopy_inv h
-  obtain ⟨_, _, -, -, ⟨-, rfl⟩ | ⟨-, _, _, -, -, -, rfl⟩⟩ := PeerCopyCut.step_cases hstep
+  obtain ⟨_, _, _, _, _, _, -, -, -, -, -, hstep⟩ := resolvePeerCopy_spec h
+  obtain ⟨_, _, _, -, -, -, ⟨-, rfl⟩ | ⟨-, _, _, -, -, -, rfl⟩⟩ := PeerCopyCut.step_cases hstep
   · intro vs q' hq
     match vs, hq with
     | [some c], hq =>
@@ -669,21 +913,58 @@ private theorem after_empty_pc {ctx : Worker} {p : Cursor} (hc : p.code = [])
   have hl : p.localPrefix = .ok [] := by simp [localPrefix, hc, Macro.anyNestedList]
   simp [after, effect, hl, hp, LocalWord.writeback, Fx.seq, Fx.ok, stmtsFx, bind, Except.bind]
 
-/-- **WorkRuns, peer `T.copy`.** At a peer `T.copy` cut at event `2 * j` with
-`P.srcAddrs[j]? = some srcAddr` and `P.dstAddrs[j]? = some dstAddr`, `cutAfterWithPeerCopy` emits
+private theorem lookup_clear_ne_pc {names : List (Name × Expr.Scalar)} {k : Name}
+    (hk : PeerCopyCut.reserved k = Bool.false) :
+    (PeerCopyCut.clear names).lookup k = names.lookup k := by
+  induction names with
+  | nil => rfl
+  | cons x xs ih =>
+    obtain ⟨n, v⟩ := x
+    by_cases hkn : k == n
+    · have heq : k = n := beq_iff_eq.mp hkn
+      subst heq
+      simp [PeerCopyCut.clear, hk, List.lookup]
+    · simp only [PeerCopyCut.clear, List.filter_cons]
+      split
+      · simp only [List.lookup, hkn]; exact ih
+      · simp only [List.lookup, hkn]; exact ih
+
+private theorem threadsOf_bindState (k : Nat) (v : Option Expr.Scalar)
+    (names : List (Name × Expr.Scalar)) :
+    SyncCut.threadsOf (PeerCopyCut.bindState k v (PeerCopyCut.clear names)) =
+      SyncCut.threadsOf names := by
+  have h1 : (SyncCut.threadsName == PeerCopyCut.stepName) = Bool.false := by decide
+  have h2 : (SyncCut.threadsName == PeerCopyCut.valueName) = Bool.false := by decide
+  have hres : PeerCopyCut.reserved SyncCut.threadsName = Bool.false := by decide
+  unfold SyncCut.threadsOf
+  cases v with
+  | none =>
+    simp [PeerCopyCut.bindState, List.lookup, h1, lookup_clear_ne_pc hres]
+  | some w =>
+    simp [PeerCopyCut.bindState, List.lookup, h1, h2, lookup_clear_ne_pc hres]
+
+/-- **WorkRuns, peer `T.copy`.** At a peer `T.copy` cut of thread `t < B` at event `2 * j` with
+owned element `i = (PeerCopyCut.elems B P.chunk P.srcAddrs.length t)[j]`,
+`P.srcAddrs[i]? = some srcAddr`, and `P.dstAddrs[i]? = some dstAddr`, `cutAfterWithPeerCopy` emits
 the plain load of `srcAddr`. For every returned cell of dtype `P.dtype` carrying `v` via
 `PutCut.toScalar`, the continuation has an empty local prefix and its cut is the plain store of
 that exact cell to `dstAddr`. After the store the cursor advances to event `2 * j + 2` if
-`j + 1 < P.srcAddrs.length`, or resumes `ss` with the reserved bindings cleared. -/
+`j + 1 < (PeerCopyCut.elems B P.chunk P.srcAddrs.length t).length`, or resumes `ss` with the
+reserved bindings cleared. -/
 theorem peerCopy_pair {ctx : Worker} {p : Cursor}
     {layout : Addr → Option Frontend.SignalRegion.Reading} {f : Expr.Frame} {ss : List Statement}
-    {args : List Argument} {j : Nat} {P : PeerCopyCut.Plan} {srcAddr dstAddr : Addr}
+    {args : List Argument} {cta : Cta} {g t B j i : Nat} {P : PeerCopyCut.Plan}
+    {srcAddr dstAddr : Addr}
+    (hag : ctx.agent = .thread cta g t)
     (hterm : p.terminal = none)
     (hrest : p.rest = .invoke `T.copy args :: ss)
     (hpc : PeerCopyCut.isPeerCopyArgs args = Bool.true)
+    (hB : SyncCut.threadsOf f.names = .ok B)
+    (ht : t < B)
     (hP : (start f ss p.signals).peerCopyDone.peerCopyPlan ctx.agent args = .ok P)
     (hk : PeerCopyCut.stepOf f.names = .ok (2 * j))
-    (hs : P.srcAddrs[j]? = some srcAddr) (hd : P.dstAddrs[j]? = some dstAddr) :
+    (hi : (PeerCopyCut.elems B P.chunk P.srcAddrs.length t)[j]? = some i)
+    (hs : P.srcAddrs[i]? = some srcAddr) (hd : P.dstAddrs[i]? = some dstAddr) :
     ∃ k1, p.cutAfterWithPeerCopy ctx layout f =
         .ok (.emitGroup ⟨ctx.agent, .access .load srcAddr .plain, .noValue⟩ [] k1) ∧
       ∀ cell v, cell.1 = P.dtype → PutCut.toScalar cell = some v →
@@ -694,7 +975,7 @@ theorem peerCopy_pair {ctx : Worker} {p : Cursor}
             ∀ ws, ∃ p2, k2 ws = .ok p2 ∧ p2.signals = p.signals ∧ p2.fixed = f.fixed ∧
               p2.floats = f.floats ∧ p2.pending = none ∧ p2.terminal = none ∧
               PeerCopyCut.clear p2.names = PeerCopyCut.clear f.names ∧
-              (if j + 1 < P.srcAddrs.length then
+              (if j + 1 < (PeerCopyCut.elems B P.chunk P.srcAddrs.length t).length then
                 p2.todo = .invoke `T.copy args :: ss ∧ PeerCopyCut.stepOf p2.names = .ok (2 * j + 2)
               else p2.todo = ss ∧ p2.names = PeerCopyCut.clear f.names) := by
   let s : Statement := .invoke `T.copy args
@@ -703,11 +984,14 @@ theorem peerCopy_pair {ctx : Worker} {p : Cursor}
     simp [cutAfterWithPeerCopy, cutAfterWith, hterm, hrest, resolveCutWithPeerCopy_peerCopy _ _ _ hpc,
       q, s]
   have hk' : PeerCopyCut.stepOf q.names = .ok (2 * j) := hk
+  have hB' : SyncCut.threadsOf q.names = .ok B := hB
   have hP' : q.peerCopyDone.peerCopyPlan ctx.agent args = .ok P := hP
   have hload : q.resolvePeerCopy s ctx.agent args =
       .ok (.emitGroup ⟨ctx.agent, .access .load srcAddr .plain, .noValue⟩ []
         (PeerCopyCut.loadResult P.dtype (q.peerCopyNext s (2 * j + 1)))) := by
-    simp only [resolvePeerCopy, hP', hk', bind, Except.bind, PeerCopyCut.step_load hs hd]
+    rw [hag] at hP' ⊢
+    simp only [resolvePeerCopy, hB', ht, ↓reduceIte, hP', hk', bind, Except.bind, pure, Except.pure,
+      PeerCopyCut.step_load hi hs hd]
   refine ⟨_, h1.trans hload, fun cell v hdt hcv => ⟨q.peerCopyNext s (2 * j + 1) (some v), ?_, ?_, ?_, ?_⟩⟩
   · simp [PeerCopyCut.loadResult, hdt, hcv]
   · simp [code, peerCopyNext, q, s, site_peerCopy _ hpc]
@@ -721,6 +1005,11 @@ theorem peerCopy_pair {ctx : Worker} {p : Cursor}
         simp [p1, rest, peerCopyNext, q, s, start, site_peerCopy _ hpc]
       simp only [cutAfterWithPeerCopy, cutAfterWith, hr1]
       exact resolveCutWithPeerCopy_peerCopy _ _ _ hpc
+    have hB1 : SyncCut.threadsOf q1.names = .ok B := by
+      change SyncCut.threadsOf
+        (PeerCopyCut.bindState (2 * j + 1) (some v) (PeerCopyCut.clear f.names)) = .ok B
+      rw [threadsOf_bindState]
+      exact hB
     have hP1 : q1.peerCopyDone.peerCopyPlan ctx.agent args = .ok P := by
       rw [← hP]
       apply peerCopyPlan_congr
@@ -735,10 +1024,11 @@ theorem peerCopy_pair {ctx : Worker} {p : Cursor}
     have hc := PutCut.ofScalar_toScalar hcv
     have hst : q1.resolvePeerCopy s ctx.agent args =
         .ok (.emitGroup ⟨ctx.agent, .access .store dstAddr .plain, .store cell⟩ []
-          fun _ => .ok (if j + 1 < P.srcAddrs.length then
+          fun _ => .ok (if j + 1 < (PeerCopyCut.elems B P.chunk P.srcAddrs.length t).length then
             q1.peerCopyNext s (2 * j + 2) none else q1.peerCopyDone)) := by
-      simp only [resolvePeerCopy, hP1, hk1, hv1, bind, Except.bind,
-        PeerCopyCut.step_store hs hd hc hdt]
+      rw [hag] at hP1 ⊢
+      simp only [resolvePeerCopy, hB1, ht, ↓reduceIte, hP1, hk1, hv1, bind, Except.bind, pure,
+        Except.pure, PeerCopyCut.step_store hi hs hd hc hdt]
     refine ⟨_, h2.trans hst, fun _ => ⟨_, rfl, ?_⟩⟩
     have hn1 : PeerCopyCut.clear q1.names = PeerCopyCut.clear f.names := by
       simp [q1, p1, q, peerCopyNext, start, frame,
@@ -873,7 +1163,18 @@ private theorem noPC_of_replayable :
     simp only [List.all_cons, Bool.and_eq_true] at h
     refine noPC_cons.mpr ⟨?_, noPC_of_replayable h.2⟩
     cases s with
-    | assign p v => rfl
+    | assign p v =>
+      cases p with
+      | «variable» _ =>
+        cases v with
+        | call fn args =>
+          by_cases hfn : fn = `T.atomic_add
+          · subst hfn
+            simp [Unroll.replayable, Unroll.replayValue] at h
+          · simp [Macro.anyNested, PeerCopyCut.isPeerCopyOrAtomicAdd,
+              PeerCopyCut.isPeerCopy, PeerCopyCut.isAtomicAdd, hfn]
+        | _ => rfl
+      | _ => simp [Unroll.replayable] at h
     | _ => simp [Unroll.replayable] at h
 
 private theorem noPC_unit (i : Name) (v : Nat) {B : List Statement} (h : noPC B) :
@@ -1613,9 +1914,22 @@ end Unroll
 #axiomsClean VeriTile.TileLang.Scale.PeerCopyCut.clear_bindState
 #axiomsClean VeriTile.TileLang.Scale.PeerCopyCut.stepOf_bindState
 #axiomsClean VeriTile.TileLang.Scale.PeerCopyCut.lookup_value_bindState
+#axiomsClean VeriTile.TileLang.Scale.PeerCopyCut.owner_lt
+#axiomsClean VeriTile.TileLang.Scale.PeerCopyCut.mem_elems
+#axiomsClean VeriTile.TileLang.Scale.PeerCopyCut.owner_of_dvd
+#axiomsClean VeriTile.TileLang.Scale.PeerCopyCut.mem_elems_of_dvd
+#axiomsClean VeriTile.TileLang.Scale.PeerCopyCut.elems_disjoint
+#axiomsClean VeriTile.TileLang.Scale.PeerCopyCut.elems_complete
+#axiomsClean VeriTile.TileLang.Scale.PeerCopyCut.elems_lt
+#axiomsClean VeriTile.TileLang.Scale.PeerCopyCut.elems_empty_of_ge_chunks
+#axiomsClean VeriTile.TileLang.Scale.PeerCopyCut.elems_nodup
+#axiomsClean VeriTile.TileLang.Scale.PeerCopyCut.elems_pairwise_lt
+#axiomsClean VeriTile.TileLang.Scale.PeerCopyCut.supported_of_chunk
+#axiomsClean VeriTile.TileLang.Scale.PeerCopyCut.isContiguous_iff
 #axiomsClean VeriTile.TileLang.Scale.PeerCopyCut.disjoint_iff
 #axiomsClean VeriTile.TileLang.Scale.PeerCopyCut.row_args
 #axiomsClean VeriTile.TileLang.Scale.PeerCopyCut.atomic_add_row_unscoped
+#axiomsClean VeriTile.TileLang.Scale.PeerCopyCut.step_nil
 #axiomsClean VeriTile.TileLang.Scale.PeerCopyCut.step_load
 #axiomsClean VeriTile.TileLang.Scale.PeerCopyCut.step_store
 #axiomsClean VeriTile.TileLang.Scale.PeerCopyCut.step_cases
@@ -1624,11 +1938,13 @@ end Unroll
 #axiomsClean VeriTile.TileLang.Scale.Cursor.site_atomicAdd
 #axiomsClean VeriTile.TileLang.Scale.Cursor.resolveCutWithPeerCopy_peerCopy
 #axiomsClean VeriTile.TileLang.Scale.Cursor.resolveCutWithPeerCopy_atomic_add_refused
+#axiomsClean VeriTile.TileLang.Scale.Cursor.resolveCutWithPeerCopy_atomic_add_assign_refused
 #axiomsClean VeriTile.TileLang.Scale.Cursor.resolveCutWithPeerCopy_other
 #axiomsClean VeriTile.TileLang.Scale.Cursor.peerCopyPlan_congr
 #axiomsClean VeriTile.TileLang.Scale.Cursor.peerCopyPlan_invariants
 #axiomsClean VeriTile.TileLang.Scale.Cursor.peerCopyPlan_disjoint
-#axiomsClean VeriTile.TileLang.Scale.Cursor.resolvePeerCopy_inv
+#axiomsClean VeriTile.TileLang.Scale.Cursor.resolvePeerCopy_spec
+#axiomsClean VeriTile.TileLang.Scale.Cursor.resolvePeerCopy_nonThread
 #axiomsClean VeriTile.TileLang.Scale.Cursor.resolvePeerCopy_no_syncEdge
 #axiomsClean VeriTile.TileLang.Scale.Cursor.resolvePeerCopy_keeps
 #axiomsClean VeriTile.TileLang.Scale.Cursor.resolvePeerCopy_readFree
