@@ -117,6 +117,7 @@ import VeriTile.TileLang.Scale.Uint32GuardCut
 import VeriTile.TileLang.Scale.PeerCopyCut
 import VeriTile.TileLang.Scale.Uint32StoreCut
 import VeriTile.TileLang.Scale.LocalNormalCopy
+import VeriTile.TileLang.Scale.UnifiedScaleLaunch
 
 /-! M6 (#1091), owner's decision of 2026-12-06, item (c): the NVSHMEM `sync` family is not
 lowered to the PE-barrier event that M6 recognizes.
