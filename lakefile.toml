@@ -1460,7 +1460,6 @@ globs = ["bench.tilelang.k19_gemm_rs.+"]
 [[lean_lib]]
 name = "TileScaleTutorials"
 globs = [
-  "bench.tilelang.tutorials.Common",
   "bench.tilelang.tutorials.T01.+",
   "bench.tilelang.tutorials.T02.+",
   "bench.tilelang.tutorials.T03.+",

@@ -140,7 +140,7 @@ In [Proofs/K20Repaired.lean](../bench/dist/tutorials/T08/Proofs/K20Repaired.lean
 In [K11Correct.lean](../bench/tilelang/tutorials/T05/K11Correct.lean):
 
 1. `K11FreshFlags` and `K11FlagsZero` define the same predicate (`∀ r p, flag = 0`), so `k11_post` and `k11_implementsAll_completes` alone would also be satisfied by a no-op kernel. The synchronization guarantee is carried solely by the per-`(src, dst)` thread-pair happens-before theorem `k11_hb_arrival_before_acquire`.
-2. Under [Common.lean](../bench/tilelang/tutorials/Common.lean)'s A5(a) convention, the trailing `T.sync_threads()` lowers to no S4 instruction (its call site is checked separately against `TileLangSync.blockBarrier` by `k11_barriers_lower`). Consequently, the CTA-wide barrier-all property—that a thread on rank `dst` exits only after every peer has arrived—is not proved in the S4 launch.
+2. Under `Common.lean`'s A5(a) convention, the trailing `T.sync_threads()` lowers to no S4 instruction (its call site is checked separately against `TileLangSync.blockBarrier` by `k11_barriers_lower`). Consequently, the CTA-wide barrier-all property—that a thread on rank `dst` exits only after every peer has arrived—is not proved in the S4 launch.
 
 **Update (#3092, 12-29):** after the migration off `Common.lean`, the trailing `T.sync_threads()` is executed in S4 through `Scale.SyncCut` under the 128-thread per-CTA roster `k11Roster` (its memory ordering rests on registered assumption A5(a), `tilescale_barrier_orders_memory`), and the CTA-wide barrier-all join is proved in S4 by `k11_hb_cta_join`.
 
@@ -261,6 +261,19 @@ premises by `rfl'`, so the check passes there.
 
 The resolver on main admits only literal signal subscripts, so a site such as `DD:68`, which
 names the binder `i`, also needs its cut arm (F1) to evaluate the subscript in the scope.
+
+Candidate DL-123 option (b) extension (#2774): when this lands, the DL-123 table row sentence
+"A resolver arm that adds a name, such as a sync arm's phase name, is therefore refused inside an
+admitted loop." is the sentence for the owner to rewrite. `Unroll.exitAt` now also admits
+continuations whose non-lowering user bindings, `fixed`, and `floats` match `g` and whose
+`isLoweringName` (`#`-prefixed) cut-state bindings (such as `SyncCut.phaseName`,
+`PutCut.stepName`, `PutCut.valueName`, and `WarpSyncCut.phaseName`) carry only non-region scalar
+values, propagating those `#`-prefixed lowering bindings out to the enclosing frame while still
+preserving `RegionsIn` / `Expr.Scoped` (`Unroll.exitAt_regionsIn`, `Unroll.exitAt_scoped`) and
+refusing any user-binding change or `#`-prefixed region binding with `Unroll.scopeRefusal`. For
+the lowering arm, `exitAt_run_lowering` only unfolds the continuation through the replayed frame
+`g'`. No theorem shows that `g'` agrees with `c.frame σ`, so the meaning of this arm is declared,
+not proved.
 
 ## DL-121 · Sites nested in loops
 

@@ -62,6 +62,18 @@ def uniformAs (u c : List Name) : List Argument → Bool
   | .pos v :: as | .keyword _ v :: as => uniformV u c v && uniformAs u c as
 end
 
+/-- `T.get_rank()` is CTA-uniform in the cell-aware check (#2774 Q6). -/
+theorem uniformV_get_rank (u c : List Name) :
+    uniformV u c (.call `T.get_rank []) = Bool.true := rfl
+
+/-- `T.get_num_ranks()` is CTA-uniform in the cell-aware check (#2774 Q6). -/
+theorem uniformV_get_num_ranks (u c : List Name) :
+    uniformV u c (.call `T.get_num_ranks []) = Bool.true := rfl
+
+/-- `T.get_thread_binding` is never CTA-uniform in the cell-aware check (#2774 Q6). -/
+theorem uniformV_get_thread_binding (u c : List Name) (args : List Argument) :
+    uniformV u c (.call `T.get_thread_binding args) = Bool.false := rfl
+
 private def drop (u ns : List Name) : List Name := u.filter fun n => !ns.contains n
 
 /-- The cells of `c` that a call may write: those its arguments mention. -/

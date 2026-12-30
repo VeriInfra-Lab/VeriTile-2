@@ -334,13 +334,11 @@ theorem cutAfter_good {ctx : Worker} {p : Cursor}
 
 /-! ## The cut of a unit iteration -/
 
-/-- Leaving an iteration's scope restores the names of the frame the iteration entered from. -/
-theorem exitAt_names {f g : Expr.Frame} {i : Name} {v : Nat} {Rb ss : List Statement}
-    {c q : Cursor} (h : Unroll.exitAt f g i v Rb ss c = .ok q) : q.names = f.names := by
-  unfold Unroll.exitAt at h
-  split at h
-  · cases h; rfl
-  · cases h
+/-- Leaving an iteration's scope preserves `Expr.Scoped` from the enclosing frame (`Unroll.exitAt_scoped`). -/
+theorem exitAt_scoped {a : Agent} {f g : Expr.Frame} {i : Name} {v : Nat} {Rb ss : List Statement}
+    {c q : Cursor} (hs : Expr.Scoped a f.names) (h : Unroll.exitAt f g i v Rb ss c = .ok q) :
+    Expr.Scoped a q.names :=
+  Unroll.exitAt_scoped hs h
 
 private theorem sizeOf_append_right_reach {α : Type} [SizeOf α] (a b : List α) :
     sizeOf b ≤ sizeOf (a ++ b) := by
@@ -406,8 +404,7 @@ theorem cutIn_good {ctx : Worker} (ha : AllocsScoped ctx)
                 | error e => rw [hkv] at hq; cases hq
                 | ok c =>
                   rw [hkv] at hq
-                  rw [exitAt_names (show Unroll.exitAt _ _ _ _ _ _ c = .ok q from hq)]
-                  exact hs
+                  exact exitAt_scoped hs (show Unroll.exitAt _ _ _ _ _ _ c = .ok q from hq)
           · simp only [ht] at hn
             revert hn
             cases hr : (Cursor.start g S p.signals).resolveCut t ctx.agent layout with
@@ -426,8 +423,7 @@ theorem cutIn_good {ctx : Worker} (ha : AllocsScoped ctx)
                 | error e => rw [hkv] at hq; cases hq
                 | ok c =>
                   rw [hkv] at hq
-                  rw [exitAt_names (show Unroll.exitAt _ _ _ _ _ _ c = .ok q from hq)]
-                  exact hs
+                  exact exitAt_scoped hs (show Unroll.exitAt _ _ _ _ _ _ c = .ok q from hq)
         · cases hn
     · exact cutAfter_good hs n hn
   · exact cutAfter_good hs n hn
@@ -715,8 +711,7 @@ theorem cutInWith_good {res : CutResolver}
                 | error e => rw [hkv] at hq; cases hq
                 | ok c =>
                   rw [hkv] at hq
-                  rw [exitAt_names (show Unroll.exitAt _ _ _ _ _ _ c = .ok q from hq)]
-                  exact hs
+                  exact exitAt_scoped hs (show Unroll.exitAt _ _ _ _ _ _ c = .ok q from hq)
           · simp only [ht] at hn
             revert hn
             cases hr : res (Cursor.start g S p.signals) t ctx.agent layout with
@@ -734,8 +729,7 @@ theorem cutInWith_good {res : CutResolver}
                 | error e => rw [hkv] at hq; cases hq
                 | ok c =>
                   rw [hkv] at hq
-                  rw [exitAt_names (show Unroll.exitAt _ _ _ _ _ _ c = .ok q from hq)]
-                  exact hs
+                  exact exitAt_scoped hs (show Unroll.exitAt _ _ _ _ _ _ c = .ok q from hq)
         · cases hn
     · exact cutAfterWith_good hres hs n hn
   · exact cutAfterWith_good hres hs n hn
