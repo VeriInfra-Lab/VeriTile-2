@@ -571,12 +571,7 @@ private theorem eval_mul_int_ok {f : Expr.Frame} {x y : Value} {a b : Int}
     (hx : Expr.eval f x = .ok (.integer a)) (hy : Expr.eval f y = .ok (.integer b))
     (hlo : -(2 ^ 31 : Int) ≤ a * b) (hhi : a * b < 2 ^ 31) :
     Expr.eval f (.binary .mul x y) = .ok (.integer (a * b)) := by
-  rw [Expr.eval]
-  · rw [hx, hy]
-    change (if -(2 ^ 31 : Int) ≤ a * b && a * b < 2 ^ 31 then Except.ok (Expr.Scalar.integer (a * b))
-      else Except.error "signed int32 overflow") = _
-    rw [if_pos (by simp only [hlo, hhi, decide_true, Bool.and_self])]
-  all_goals intro h; cases h
+  rw [eval_mul_int hx hy, if_pos (by simp only [hlo, hhi, decide_true, Bool.and_self])]
 
 private theorem eval_floorDiv_nat {f : Expr.Frame} {x y : Value} {a b : Nat}
     (hx : Expr.eval f x = .ok (.integer a)) (hy : Expr.eval f y = .ok (.integer b))
@@ -639,14 +634,6 @@ private theorem stmtFx_assign_var_fresh {ctx : Worker} {f : Expr.Frame} {n : Nam
   unfold_private VeriTile.TileLang.DSL.Expr VeriTile.TileLang.Expr.assign
   simp [hfix, hnone, pure, Except.pure]
   rfl
-
-private theorem select_dense1_s (base : Addr) (extent : Nat) (dt : TileDType) (i64 : Bool)
-    (idx : Nat) (hidx : idx < extent) :
-    Expr.Region.select ⟨base, Expr.denseAxes [extent], dt, i64⟩ [.point (idx : Int)] =
-      .ok ⟨{ base with offset := base.offset + idx }, [], dt, i64⟩ := by
-  have h0 : (0 : Int) ≤ (idx : Int) := Int.natCast_nonneg idx
-  have h1 : (idx : Int) < (extent : Int) := Int.ofNat_lt.mpr hidx
-  simp [Expr.Region.select, Expr.denseAxes, h0, h1, bind, Except.bind, pure, Except.pure]
 
 private theorem k19_suffix_arith_facts {numLocalRank tiledMSize blockM pidM : Nat}
     (hT : 0 < tiledMSize) (hB : 0 < blockM)
@@ -1092,150 +1079,6 @@ private theorem k19_suffix_step_inner_tiling
     exact hadd
   exact stmtsFx_run_5 hi0 hi1 hi2 hi3 hi4
 
-private theorem k19_suffix_resolveAtom_symbolic
-    (r : Rank) (ctaIdx g t numLocalRank tiledMSize blockM numPidN pidM : Nat)
-    (hseg : pidM / tiledMSize < numLocalRank) :
-    let seg := pidM / tiledMSize
-    let q := Cursor.start
-      ⟨.single default,
-        k19PostPrefixNames r ctaIdx t numLocalRank tiledMSize blockM numPidN pidM,
-        k19SuffixFixed, none⟩
-      [k19GuardBranch] k19Signals
-    ∃ k1,
-      q.resolveCutWithUint32GuardAndStore k19AtomStmt (k19Worker r ctaIdx g t).agent k19Layout =
-        .ok (.emitGroup
-          ⟨(k19Worker r ctaIdx g t).agent,
-            .access .update (counterAddr r seg) (.atomic .gpu .release),
-            .update (CursorEvent.addWord (BitVec.ofInt 32 1))⟩
-          [] k1) ∧
-      ∀ old : Nat, old < 2 ^ 32 →
-        k1 [some (.of .nat old)] =
-          .ok (k19SuffixPostAtomCursor r ctaIdx t numLocalRank tiledMSize blockM numPidN pidM old) := by
-  intro seg q
-  let wordStep : Except String Expr.Region := do
-    let reg ← Expr.Region.select
-      ⟨counterAddr r 0, Expr.denseAxes [numLocalRank], .nat, Bool.false⟩ [.point (seg : Int)]
-    unless reg.axes.isEmpty && (reg.dtype == .int || reg.dtype == .nat) do
-      throw "expected one integer signal cell"
-    return reg
-  have hStep : q.resolveCutWithUint32GuardAndStore k19AtomStmt (k19Worker r ctaIdx g t).agent
-        k19Layout =
-      (do
-        let reg ← wordStep
-        if reg.int64 then throw "expected a 32-bit atom_add target"
-        if reg.dtype == .nat then
-          unless (k19Layout reg.base).isNone do
-            throw "uint32 conflicts with a signed signal layout"
-        else
-          unless k19Layout reg.base = some .int32 do
-            throw "signal layout mismatch"
-        let slot : Expr.Region := ⟨k19ValAddr r ctaIdx t, [], .nat, Bool.false⟩
-        unless slot.axes.isEmpty && slot.dtype == .nat &&
-            slot.base.space == .local (prodCta r ctaIdx) t do
-          throw "expected a thread-private uint32 result cell"
-        let some cut := CursorEvent.atomAdd (k19Worker r ctaIdx g t).agent reg.base
-            "gpu" "release" (BitVec.ofInt 32 1) (fun old =>
-              .ok { q with pending := some ⟨slot.base, old⟩ })
-          | throw "unsupported atom_add order or scope"
-        return cut) := by
-    with_unfolding_all rfl
-  have hsel := select_dense1_s (counterAddr r 0) numLocalRank .nat Bool.false seg hseg
-  have hwordOk : wordStep = .ok ⟨counterAddr r seg, [], .nat, Bool.false⟩ := by
-    dsimp only [wordStep]
-    rw [hsel]
-    dsimp only [bind, Except.bind]
-    simp [counterAddr, pure, Except.pure]
-  rw [hStep, hwordOk]
-  dsimp only [bind, Except.bind]
-  have hsp : ((k19ValAddr r ctaIdx t).space == .local (prodCta r ctaIdx) t) = Bool.true := by
-    simp [k19ValAddr]
-  have hatom : CursorEvent.atomAdd (k19Worker r ctaIdx g t).agent (counterAddr r seg)
-      "gpu" "release" (BitVec.ofInt 32 1)
-      (fun old => .ok { q with pending := some ⟨k19ValAddr r ctaIdx t, old⟩ }) =
-      some (.emitGroup
-        ⟨(k19Worker r ctaIdx g t).agent,
-          .access .update (counterAddr r seg) (.atomic .gpu .release),
-          .update (CursorEvent.addWord (BitVec.ofInt 32 1))⟩
-        []
-        (fun
-          | [some cell] => do
-            let some n := cell.readAs .nat | throw "expected a uint32 atom_add result"
-            unless n < 2 ^ 32 do throw "atom_add result outside uint32"
-            .ok { q with pending := some ⟨k19ValAddr r ctaIdx t, BitVec.ofNat 32 n⟩ }
-          | _ => .error "expected a single event result")) := by
-    with_unfolding_all rfl
-  simp only [k19Layout, Option.isNone_none, hsp, ↓reduceIte, pure, Except.pure]
-  rw [hatom]
-  refine ⟨_, rfl, fun old hold => ?_⟩
-  have hread : (MemCell.of .nat old).readAs .nat = some old := rfl
-  dsimp only
-  rw [hread]
-  dsimp only
-  rw [if_pos hold]
-  rfl
-
-private theorem k19_suffix_resolveSt_symbolic
-    (r : Rank) (ctaIdx g t numLocalRank tiledMSize blockM numPidN pidM : Nat)
-    (hseg : pidM / tiledMSize < numLocalRank) :
-    let seg := pidM / tiledMSize
-    let qDone := k19SuffixDoneCursor r ctaIdx t numLocalRank tiledMSize blockM numPidN pidM
-    qDone.resolveCutWithUint32GuardAndStore k19StStmt (k19Worker r ctaIdx g t).agent k19Layout =
-      .ok (.emitGroup
-        ⟨(k19Worker r ctaIdx g t).agent,
-          .access .store (scatterAddr r seg) (.atomic .gpu .release),
-          .store (.of .nat 1)⟩
-        []
-        (fun _ => .ok qDone)) := by
-  intro seg qDone
-  have hsig : qDone.signals.contains `scatter_signal_buf = Bool.true := rfl
-  have hlu : qDone.names.lookup `scatter_signal_buf =
-      some (.region ⟨scatterAddr r 0, Expr.denseAxes [numLocalRank], .nat, Bool.false⟩) := rfl
-  have hcell : qDone.uint32SignalCell (.index `scatter_signal_buf [.atIndex (.ident `segment)]) =
-      .ok ⟨scatterAddr r seg, [], .nat, Bool.false⟩ := by
-    have hsub : Expr.subscripts (qDone.frame (.single default)) [.atIndex (.ident `segment)] =
-        .ok [.point (seg : Int)] := by
-      with_unfolding_all rfl
-    have hcs : (!([Index.atIndex (.ident `segment)]).isEmpty &&
-        (Params.indicesNames [Index.atIndex (.ident `segment)]).isEmpty) = Bool.true := rfl
-    unfold Cursor.uint32SignalCell
-    dsimp only
-    rw [if_pos hsig, if_pos hcs]
-    dsimp only [bind, Except.bind, pure, Except.pure]
-    rw [hlu, hsub]
-    dsimp only [bind, Except.bind]
-    rw [select_dense1_s (scatterAddr r 0) numLocalRank .nat Bool.false seg hseg]
-    simp [scatterAddr]
-  have hpeer : MemCut.peer (k19Worker r ctaIdx g t).agent qDone.names (scatterAddr r seg) none =
-      .ok (scatterAddr r seg) := by
-    simp [MemCut.peer, scatterAddr, Worker.agent, k19Worker, Agent.rankOf, prodCta]
-  have hval : Uint32StoreCut.uint32StoreCell (.integer 1) = .ok (.of .nat 1) :=
-    Uint32StoreCut.uint32StoreCell_ok_nat (n := 1) (by decide)
-  have hlower : Mem.lower (MemCut.sourceOf qDone.names) .st "gpu" "release"
-      (MemCut.args (k19Worker r ctaIdx g t).agent (scatterAddr r seg)) =
-      some (.lanes [[.access .store (scatterAddr r seg) (.atomic .gpu .release)]]) := by
-    have hsrc : MemCut.sourceOf qDone.names = .tileScale71e7145 := rfl
-    rw [hsrc]; rfl
-  have hStep : qDone.resolveCutWithUint32GuardAndStore k19StStmt (k19Worker r ctaIdx g t).agent
-        k19Layout =
-      (do
-        let reg ← qDone.uint32SignalCell (.index `scatter_signal_buf [.atIndex (.ident `segment)])
-        let p ← MemCut.peer (k19Worker r ctaIdx g t).agent qDone.names reg.base none
-        unless (k19Layout p).isNone do throw "uint32 conflicts with a signed signal layout"
-        let cell ← Uint32StoreCut.uint32StoreCell (.integer 1)
-        let some (.lanes [[e]]) := Mem.lower (MemCut.sourceOf qDone.names) .st "gpu" "release"
-            (MemCut.args (k19Worker r ctaIdx g t).agent p)
-          | throw "unsupported st order or scope"
-        return .emitGroup ⟨(k19Worker r ctaIdx g t).agent, e, .store cell⟩ [] fun _ => .ok qDone) := by
-    with_unfolding_all rfl
-  rw [hStep, hcell]
-  dsimp only [bind, Except.bind]
-  rw [hpeer]
-  dsimp only [bind, Except.bind, k19Layout, Option.isNone_none, ↓reduceIte, pure, Except.pure]
-  rw [hval]
-  dsimp only [bind, Except.bind]
-  rw [hlower]
-  rfl
-
 private theorem walkL_assign_cons (ctx : Worker) (signals : List Name)
     (chk : List Statement → Expr.Frame → Except String Unit)
     (p : Place) (v : Value) (ss after : List Statement) (K : Walk) (lib : Ops.Library)
@@ -1464,142 +1307,6 @@ private theorem k19_suffix_walk_shape
       rfl
   | _ => rfl
 
-private theorem k19_suffix_walk_postAtom_eq
-    (r : Rank) (ctaIdx g t numLocalRank tiledMSize blockM numPidN pidM old : Nat)
-    (σ : DistState) (lib : Ops.Library) :
-    let w := k19Worker r ctaIdx g t
-    let p1 := k19SuffixPostAtomCursor r ctaIdx t numLocalRank tiledMSize blockM numPidN pidM old
-    let g0 : Uint32GuardCut.Uint32CastGuard :=
-      ⟨.eq, `val, [.atIndex (.integer 0)],
-        .binary .sub (.binary .mul (.ident `num_pid_n) (.ident `tiled_m_size)) (.integer 1)⟩
-    (Nested.walkWithUint32GuardAndStore w k19Layout p1 lib).run (p1.frame σ) =
-      ((LocalWord.writeback w p1.pending).run (p1.frame σ) >>= fun f1 =>
-        Uint32GuardCut.evalLocalUint32CastCond w f1 g0 >>= fun
-          | Bool.true =>
-            (fun _ => (f1, [k19StStmt])) <$>
-              Nested.checkWith Cursor.resolveCutWithUint32GuardAndStore w k19Layout p1 [k19StStmt]
-                f1
-          | Bool.false =>
-            (fun _ => (f1, [])) <$>
-              Nested.checkWith Cursor.resolveCutWithUint32GuardAndStore w k19Layout p1 [] f1) := by
-  intro w p1 g0
-  have hbranch : (Macro.anyNestedList (Cursor.site p1.signals) p1.code ||
-      Uint32GuardCut.hasUint32GuardList p1.code) = Bool.true := rfl
-  have hsiteB : Cursor.site p1.signals (.branch expectedThresholdCond [k19StStmt] []) =
-      Bool.false := rfl
-  have hsiteSt : Cursor.site p1.signals
-      (.invoke `T.st
-        [.pos (.index `scatter_signal_buf [.atIndex (.ident `segment)]),
-         .pos (.integer 1),
-         .keyword `scope (.string "gpu"),
-         .keyword `sem (.string "release")]) = Bool.true := rfl
-  have hguard : Uint32GuardCut.uint32CastGuard? expectedThresholdCond = some g0 := rfl
-  unfold Nested.walkWithUint32GuardAndStore
-  rw [if_pos hbranch]
-  dsimp only [Walk.seq]
-  congr 1
-  funext f1
-  show (Nested.walkSWithUint32Guard w p1.signals
-      (Nested.checkWith Cursor.resolveCutWithUint32GuardAndStore w k19Layout p1)
-      k19GuardBranch []
-      (.leaf (Nested.checkWith Cursor.resolveCutWithUint32GuardAndStore w k19Layout p1 []) [])
-      lib).run f1 = _
-  unfold Nested.walkSWithUint32Guard
-  rw [show k19GuardBranch = .branch expectedThresholdCond [k19StStmt] [] from rfl]
-  dsimp only
-  rw [if_neg (by rw [hsiteB]; decide), hguard]
-  dsimp only [Walk.cond]
-  congr 1
-  funext b
-  cases b
-  · rfl
-  · show (Nested.walkSWithUint32Guard w p1.signals
-        (Nested.checkWith Cursor.resolveCutWithUint32GuardAndStore w k19Layout p1)
-        k19StStmt [] _ lib).run f1 = _
-    unfold Nested.walkSWithUint32Guard
-    rw [show k19StStmt = .invoke `T.st
-      [.pos (.index `scatter_signal_buf [.atIndex (.ident `segment)]),
-       .pos (.integer 1),
-       .keyword `scope (.string "gpu"),
-       .keyword `sem (.string "release")] from rfl]
-    dsimp only
-    unfold Nested.plain
-    rw [if_pos hsiteSt]
-    rfl
-
-private theorem evalLocalUint32CastCond_gen
-    {ctx : Worker} {f : Expr.Frame} {g : Uint32GuardCut.Uint32CastGuard} {reg : Expr.Region}
-    {grp t old : Nat} {k : Int}
-    (hth : ctx.thread = some (grp, t))
-    (hres : Uint32GuardCut.resolveUint32Cell f g.buf g.coords = .ok reg)
-    (hsp : reg.base.space = .local ctx.cta t)
-    (hcell : f.memory.cell reg.base = .of .nat old)
-    (hold : old < 2 ^ 31)
-    (hrhs : Expr.eval f g.rhs = .ok (.integer k)) :
-    Uint32GuardCut.evalLocalUint32CastCond ctx f g = .ok (g.op.eval (old : Int) k) := by
-  have hread : Uint32GuardCut.readUint32AsInt32 (.of .nat old) = .ok (old : Int) := by
-    have hr : (MemCell.of .nat old).readAs .nat = some old := rfl
-    unfold Uint32GuardCut.readUint32AsInt32
-    rw [hr]; dsimp only; rw [if_pos hold]; rfl
-  unfold Uint32GuardCut.evalLocalUint32CastCond
-  rw [hth]; dsimp only
-  rw [hres]; dsimp only [bind, Except.bind]
-  rw [if_pos hsp, hcell, hread]; dsimp only [bind, Except.bind]
-  unfold Uint32GuardCut.evalSignedRhs
-  rw [hrhs]; rfl
-
-private theorem k19_suffix_evalLocalCond_ok
-    (r : Rank) (ctaIdx g t numLocalRank tiledMSize blockM numPidN pidM old : Nat)
-    (hK1 : 1 ≤ numPidN * tiledMSize) (hK2 : numPidN * tiledMSize < 2 ^ 31)
-    (hold : old < 2 ^ 31) (σ : DistState) :
-    let w := k19Worker r ctaIdx g t
-    let p1 := k19SuffixPostAtomCursor r ctaIdx t numLocalRank tiledMSize blockM numPidN pidM old
-    let σ1 := σ.putCell (k19ValAddr r ctaIdx t) (.of .nat old)
-    Uint32GuardCut.evalLocalUint32CastCond w (p1.frame σ1)
-      ⟨.eq, `val, [.atIndex (.integer 0)],
-        .binary .sub (.binary .mul (.ident `num_pid_n) (.ident `tiled_m_size)) (.integer 1)⟩ =
-      .ok (decide (old = numPidN * tiledMSize - 1)) := by
-  intro w p1 σ1
-  have hlu : Uint32GuardCut.lookupRegion (p1.frame σ1) `val =
-      .ok ⟨k19ValAddr r ctaIdx t, Expr.denseAxes [1], .nat, Bool.false⟩ := rfl
-  have hsub : Expr.subscripts (p1.frame σ1) [.atIndex (.integer 0)] =
-      .ok [.point ((0 : Nat) : Int)] := by
-    have h0 : Expr.eval (p1.frame σ1) (.integer 0) = .ok (.integer 0) := eval_nat_lit (by decide)
-    rw [Expr.subscripts, h0]
-    with_unfolding_all rfl
-  have hres : Uint32GuardCut.resolveUint32Cell (p1.frame σ1) `val [.atIndex (.integer 0)] =
-      .ok ⟨k19ValAddr r ctaIdx t, [], .nat, Bool.false⟩ := by
-    unfold Uint32GuardCut.resolveUint32Cell
-    rw [hlu]; dsimp only [bind, Except.bind]
-    rw [hsub]; dsimp only [bind, Except.bind]
-    rw [select_dense1_s (k19ValAddr r ctaIdx t) 1 .nat Bool.false 0 (by omega)]
-    simp [k19ValAddr, pure, Except.pure]
-  have hcell : (p1.frame σ1).memory.cell (k19ValAddr r ctaIdx t) = .of .nat old := by
-    simp [Cursor.frame, σ1]
-  have hn : Expr.eval (p1.frame σ1) (.ident `num_pid_n) = .ok (.integer numPidN) :=
-    eval_ident_of_lookup rfl
-  have ht : Expr.eval (p1.frame σ1) (.ident `tiled_m_size) = .ok (.integer tiledMSize) :=
-    eval_ident_of_lookup rfl
-  have h1lit : Expr.eval (p1.frame σ1) (.integer 1) = .ok (.integer 1) := eval_nat_lit (by decide)
-  have hmul : Expr.eval (p1.frame σ1) (.binary .mul (.ident `num_pid_n) (.ident `tiled_m_size)) =
-      .ok (.integer ((numPidN : Int) * tiledMSize)) := by
-    have hprod : ((numPidN * tiledMSize : Nat) : Int) = (numPidN : Int) * tiledMSize :=
-      Nat.cast_mul numPidN tiledMSize
-    exact eval_mul_int_ok hn ht (by omega) (by omega)
-  have hrhs : Expr.eval (p1.frame σ1)
-      (.binary .sub (.binary .mul (.ident `num_pid_n) (.ident `tiled_m_size)) (.integer 1)) =
-      .ok (.integer ((numPidN : Int) * tiledMSize - 1)) := by
-    have hprod : ((numPidN * tiledMSize : Nat) : Int) = (numPidN : Int) * tiledMSize :=
-      Nat.cast_mul numPidN tiledMSize
-    exact eval_sub_int hmul h1lit (by omega) (by omega)
-  rw [evalLocalUint32CastCond_gen (ctx := w) (reg := ⟨k19ValAddr r ctaIdx t, [], .nat, Bool.false⟩)
-    rfl hres rfl hcell hold hrhs]
-  dsimp only [Uint32GuardCut.CmpOp.eval]
-  congr 1
-  have hprod : ((numPidN * tiledMSize : Nat) : Int) = (numPidN : Int) * tiledMSize :=
-    Nat.cast_mul numPidN tiledMSize
-  exact decide_eq_decide.mpr (by omega)
-
 /-- Symbolic execution of the contiguous verbatim post-GEMM barrier suffix
 `k19RawPostGemmSuffix` (`k19RawBody.drop 16` from `References.program`: 4 top-level statements,
 where `[19]`'s branch holds 7 statements plus the nested `T.st`) starting from the hand-built
@@ -1661,7 +1368,13 @@ theorem k19_verbatim_post_gemm_suffix_active_symbolic
       Nat.le_mul_of_pos_right _ hMPRpos
     omega
   obtain ⟨k1, hcut1, hk1⟩ :=
-    k19_suffix_resolveAtom_symbolic r ctaIdx g t numLocalRank tiledMSize blockM numPidN pidM hsegLt
+    k19_resolveAtom_frame r ctaIdx g t numLocalRank seg
+      (Cursor.start
+        ⟨.single default,
+          k19PostPrefixNames r ctaIdx t numLocalRank tiledMSize blockM numPidN pidM,
+          k19SuffixFixed, none⟩
+        [k19GuardBranch] k19Signals)
+      rfl rfl rfl rfl hsegLt
   have hhdr := k19_suffix_step_header r ctaIdx g t numLocalRank tiledMSize blockM numPidN pidM 0
     hT hB hM hpid (by omega) σ lib
   have hinner := k19_suffix_step_inner_tiling r ctaIdx g t numLocalRank tiledMSize blockM numPidN
@@ -1723,20 +1436,13 @@ theorem k19_verbatim_post_gemm_suffix_active_symbolic
       hhdr, except_bind_ok, hcond, except_bind_ok, hinner', except_bind_ok, hchk1, except_map_ok]
   -- Step 2 walk on p1
   have hold32 : old < 2 ^ 32 := Nat.lt_trans hold (Nat.pow_lt_pow_right (by decide) (by decide))
-  have hwb : (LocalWord.writeback w p1.pending).run (p1.frame σ) = .ok (p1.frame σ1) := by
-    have hMod : (BitVec.ofNat 32 old).toNat = old := by
-      rw [BitVec.toNat_ofNat]; exact Nat.mod_eq_of_lt hold32
-    have h0 : (LocalWord.writeback w p1.pending).run (p1.frame σ) =
-        .ok (p1.frame (σ.putCell (k19ValAddr r ctaIdx t) (.of .nat (BitVec.ofNat 32 old).toNat))) := by
-      simp only [LocalWord.writeback, w, k19Worker, p1, k19SuffixPostAtomCursor, k19ValAddr,
-        ↓reduceIte]
-      with_unfolding_all rfl
-    rw [hMod] at h0
-    exact h0
-  have hcond2 := k19_suffix_evalLocalCond_ok r ctaIdx g t numLocalRank tiledMSize blockM numPidN
-    pidM old hK1 hK2 hold σ
-  have hst := k19_suffix_resolveSt_symbolic r ctaIdx g t numLocalRank tiledMSize blockM numPidN
-    pidM hsegLt
+  have hwb : (LocalWord.writeback w p1.pending).run (p1.frame σ) = .ok (p1.frame σ1) :=
+    k19_writeback_of_lt_frame r ctaIdx g t old p1 rfl hold32 σ
+  have hcond2 := k19_evalLocalCond_ok_frame r ctaIdx g t numPidN tiledMSize old (p1.frame σ1)
+    rfl rfl rfl (by simp [Cursor.frame, σ1]) hK1 hK2 hold
+  have hst := k19_resolveSt_frame r ctaIdx g t numLocalRank seg
+    (k19SuffixDoneCursor r ctaIdx t numLocalRank tiledMSize blockM numPidN pidM)
+    rfl rfl rfl rfl hsegLt
   have hchkSt : Nested.checkWith Cursor.resolveCutWithUint32GuardAndStore w k19Layout p1 [k19StStmt]
       (p1.frame σ1) = .ok () := by
     unfold Nested.checkWith
@@ -1751,7 +1457,7 @@ theorem k19_verbatim_post_gemm_suffix_active_symbolic
     with_unfolding_all rfl
   have hwalk2 : (Nested.walkWithUint32GuardAndStore w k19Layout p1 lib).run (p1.frame σ) =
       .ok (p1.frame σ1, if old = numPidN * tiledMSize - 1 then [k19StStmt] else []) := by
-    rw [k19_suffix_walk_postAtom_eq r ctaIdx g t numLocalRank tiledMSize blockM numPidN pidM old σ lib,
+    rw [k19_walk_postAtom_eq_frame w p1 rfl rfl σ lib,
       hwb, except_bind_ok, hcond2, except_bind_ok]
     by_cases heq : old = numPidN * tiledMSize - 1
     · rw [if_pos heq, decide_eq_true heq]; dsimp only; rw [hchkSt, except_map_ok]
@@ -1923,31 +1629,6 @@ theorem k19_verbatim_post_gemm_suffix_footprintSound
     exact k19PostPrefixNames_scoped r ctaIdx g t numLocalRank tiledMSize blockM numPidN pidM
 
 /-! ## Section 4: Concrete Verbatim `Nested.threadLaunchAtWithUint32GuardAndStore` Witnesses -/
-
-private noncomputable def stepProgAt (prog : AgentProgram (Except String Cursor))
-    (pc : Except String Cursor) (σ : DistState) (res : List (Option MemCell)) :
-    Option (Event × AccessValue × Except String Cursor) :=
-  match prog.next pc σ with
-  | .finish => none
-  | .emitGroup m [] k => some (m.event, m.data, k res)
-  | .emitGroup _ (_ :: _) _ => none
-
-private noncomputable def runTwoStepAt (prog : AgentProgram (Except String Cursor))
-    (pc0 : Except String Cursor) (σ0 : DistState) (cellAddr : Addr) (oldVal : Nat) :
-    Option (Event × MemCell × Option (Event × AccessValue) × Bool) :=
-  match stepProgAt prog pc0 σ0 [some (.of .nat oldVal)] with
-  | none => none
-  | some (e1, _, pc1) =>
-    match (prog.segment pc1).run σ0 with
-    | none => none
-    | some τ1 =>
-      match prog.next pc1 σ0 with
-      | .finish => some (e1, τ1.cell cellAddr, none, Bool.true)
-      | .emitGroup m [] k =>
-        let pc2 := k []
-        let doneAfter := match prog.next pc2 τ1 with | .finish => Bool.true | _ => Bool.false
-        some (e1, τ1.cell cellAddr, some (m.event, m.data), doneAfter)
-      | .emitGroup _ (_ :: _) _ => none
 
 /-! ### 4A. Contiguous verbatim post-GEMM suffix (`k19PostGemmSuffix` = `k19BoundBody.drop 16`) -/
 
