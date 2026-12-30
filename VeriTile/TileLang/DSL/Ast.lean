@@ -54,6 +54,7 @@ inductive Parameter where
   | required (id : Name)
   | optional (id : Name) (value : Value)
   | tensor (id : Name) (shape dtype : Value)
+  | scalar (id : Name) (dtype : Value)
   deriving Repr, BEq, ToExpr, Inhabited
 
 inductive Statement where

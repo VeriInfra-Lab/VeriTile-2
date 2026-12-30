@@ -199,7 +199,7 @@ structure Caller where
 private def Caller.binds (c : Caller) : List Name := c.params ++ writtenList c.body
 
 private def paramName : Parameter → Name
-  | .required n | .optional n _ | .tensor n .. => n
+  | .required n | .optional n _ | .tensor n .. | .scalar n _ => n
 
 /-- Instantiate macro `m` at a call with positional `args` in `caller`: the
 statements, and the returned value if the body ends in `return`. -/

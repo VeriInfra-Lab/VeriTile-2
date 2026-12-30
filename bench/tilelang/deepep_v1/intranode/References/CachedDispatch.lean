@@ -136,14 +136,11 @@ def text : String := r#"def program : Program := tilescale {
   }
 }"#
 
--- The actual scalar annotation stops the parser before elaboration.
+-- #2880 Option (a): scalar `rank: T.int32` now parses cleanly into `Parameter.scalar`.
 run_cmd do
   let env ← Lean.getEnv
-  match Lean.Parser.runParserCategory env `command text with
-  | .ok _ => throwError "unexpected acceptance of scalar rank"
-  | .error msg =>
-    unless msg == "<input>:11:48: expected 'T.Tensor'" do
-      throwError "unexpected diagnostic: {msg}"
+  if let .error msg := Lean.Parser.runParserCategory env `command text then
+    throwError "unexpected failure on exact scalar rank quotation: {msg}"
   let control := text.replace "rank: T.int32" "rank: T.Tensor((1,), T.int32)"
   if let .error msg := Lean.Parser.runParserCategory env `command control then
     throwError "tensor parameter control: {msg}"

@@ -470,6 +470,7 @@ private def paramName : Parameter → Name
   | .required n => n
   | .optional n _ => n
   | .tensor n _ _ => n
+  | .scalar n _ => n
 
 private def programIdents (p : Program) : List Name :=
   let fromDef := match p.definition with

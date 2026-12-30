@@ -196,6 +196,7 @@ private def param : Parameter → String
   | .required n => n.toString
   | .optional n v => n.toString ++ "=" ++ value v
   | .tensor n s d => tensor n s d
+  | .scalar n d => n.toString ++ ": " ++ value d
 
 private def indent (s : String) :=
   String.intercalate "\\n" ((s.splitOn "\\n").map ("    " ++ ·))

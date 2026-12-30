@@ -122,7 +122,7 @@ private def classifyNc (args : List Argument) : NcFlag :=
   else .dynamic
 
 private def paramName : Parameter → Name
-  | .required n | .optional n _ | .tensor n _ _ => n
+  | .required n | .optional n _ | .tensor n _ _ | .scalar n _ => n
 
 /-- Formal-parameter bindings for an inlined macro body:
 `some v` binds the parameter to `v`; `none` marks it as conservatively unresolved. -/
@@ -220,7 +220,7 @@ private def bindMacroEnv (params : List Parameter) (args : List Argument) : Opti
         | none =>
             match p with
             | .optional _ dflt => out := out ++ [(pn, some dflt)]
-            | .required _ | .tensor _ _ _ => none
+            | .required _ | .tensor _ _ _ | .scalar _ _ => none
   if idx < pos.length then none
   let validKeys := params.map paramName
   if args.any (fun | .keyword k _ => !validKeys.contains k | .pos _ => false) then none

@@ -14,18 +14,19 @@ applies the patch to the pinned source with `git apply`, checks the patched SHA-
 `check_sources.py` records), compares the Python ASTs and checks every pair of `patchedLines`
 against the patched source. The unpatched `Dispatch` quotation is unchanged.
 
+**Admitted scalar parameter (#2880 Option (a), DL-150/DL-166).** `DD:271`, the scalar
+`rank: T.int32`, now parses and elaborates directly into `Parameter.scalar `rank (.ident `T.int32)`
+without rewrite `P1`.
+
 **Still refused.**
-- `DD:271`, the scalar `rank: T.int32` (DL-150): the signed A3.1 type `Parameter` has no scalar
-  constructor. The owner decides (tier B).
 - `DD:385`, the chained comparison `recv_expert_begin <= T.cast(idx_value, "int32") < recv_expert_end`
   (DL-151). The subset rejects Python comparison chains, as `tests/lean/TileLangPrecedence` checks.
   At the pinned TVM `23bce012`, `ExprEvaluator._eval_compare` evaluates each operand once and
   combines the pairwise comparisons with `And`, so the chain is `(a <= b) and (b < c)` and P2
   matches the toolchain.
 
-`programP1P2` elaborates the exact text after the named rewrites `P1` (`rank` becomes a
-one-element tensor) and `P2` (the chain becomes `a <= b and b < c`, the Python reading) of #2622.
-Neither rewrite changes a statement outside `DD:271` and `DD:385`.
+`programP2` elaborates the exact text after only `P2` (no `P1`), keeping `Parameter.scalar `rank
+(.ident `T.int32)`. `programP1P2` is retained alongside for existing downstream callers.
 
 This is a front-end admission and quotation step only. It makes no execution, simulation or
 hardware claim and changes no ledger row. -/
@@ -193,20 +194,21 @@ def patchedLines : List (Nat × String) :=
 /- Every quoted patched line occurs once in the quotation. -/
 #guard patchedLines.all fun (_, code) => (text.splitOn code).length == 2
 
--- The exact text stops at the scalar annotation (DL-150). With a tensor `rank`, it stops at
--- the chained comparison of DD:385 (DL-151).
+-- #2880 Option (a): exact text parses past `rank: T.int32` and stops directly at the chained
+-- comparison of DD:385 (DL-151).
 run_cmd do
   let env ← Lean.getEnv
   match Lean.Parser.runParserCategory env `command text with
-  | .ok _ => throwError "unexpected acceptance of scalar rank"
-  | .error msg =>
-    unless msg == "<input>:13:41: expected 'T.Tensor'" do
-      throwError "unexpected diagnostic: {msg}"
-  match Lean.Parser.runParserCategory env `command (← rewriteOnce text p1) with
   | .ok _ => throwError "unexpected acceptance of the chained comparison"
   | .error msg =>
     unless msg == "<input>:66:93: expected ')' or ','" do
       throwError "unexpected body diagnostic: {msg}"
+
+run_cmd defineProgram "programP2" text [p2]
+
+#guard match programP2.definition with
+  | .factory _ _ prim _ => prim.params.head? == some (.scalar `rank (.ident `T.int32))
+  | _ => false
 
 run_cmd defineProgram "programP1P2" text [p1, p2]
 

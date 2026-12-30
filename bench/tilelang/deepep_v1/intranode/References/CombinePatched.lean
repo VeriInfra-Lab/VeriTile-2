@@ -22,10 +22,9 @@ them. That is the K28 repaired variant (G3 + G2(a)) of the #2597 plan. It is the
 variant), compares the Python ASTs and checks every pair of `patchedLines` against the patched
 source. The unpatched `Combine` quotation is unchanged.
 
-**Still refused (DL-150).** `DC:121`, the scalar `rank: T.int32`: the signed A3.1 type
-`Parameter` has no scalar constructor. The owner decides (tier B). Until then `programP1`
-elaborates the exact text after the named rewrite `P1` of #2622 (`rank` becomes a one-element
-tensor), which changes one parameter annotation and no statement.
+**Admitted scalar parameter (#2880 Option (a), DL-150/DL-166).** `DC:121`, the scalar
+`rank: T.int32`, now parses and elaborates directly into `Parameter.scalar `rank (.ident `T.int32)`
+with zero rewrites (`program`). `programP1` is retained alongside for existing downstream callers.
 
 The `nc=True` loads of `DC:312` and `DC:333` (the #2605 repair, `NcAdmission.k28Repaired`) are a
 different variant and stay in this quotation.
@@ -243,14 +242,12 @@ of line 265 and joins the three source lines 349–351 of one call. -/
 #guard (text.splitOn "T.ld(warp_retired[i], retired_i, sem=\"acquire\", scope=\"cta\")").length == 3
 #guard (text.splitOn "T.st(warp_channel_head_idx[warp_id, lane_id], T.if_then_else(expected_head < 0, -expected_head - 1, expected_head + 1), sem=\"release\", scope=\"cta\")").length == 2
 
--- The exact text stops at the scalar annotation (DL-150); with a tensor `rank` it parses.
-run_cmd do
-  let env ← Lean.getEnv
-  match Lean.Parser.runParserCategory env `command text with
-  | .ok _ => throwError "unexpected acceptance of scalar rank"
-  | .error msg =>
-    unless msg == "<input>:14:40: expected 'T.Tensor'" do
-      throwError "unexpected diagnostic: {msg}"
+-- #2880 Option (a): exact text elaborates directly with zero rewrites into `Parameter.scalar`.
+run_cmd defineProgram "program" text []
+
+#guard match program.definition with
+  | .factory _ _ prim _ => prim.params.head? == some (.scalar `rank (.ident `T.int32))
+  | _ => false
 
 run_cmd defineProgram "programP1" text [p1]
 

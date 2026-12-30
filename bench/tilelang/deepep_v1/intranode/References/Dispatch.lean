@@ -158,24 +158,18 @@ def text : String := r#"def program : Program := tilescale {
   }
 }"#
 
--- The actual scalar annotation stops the parser before elaboration.
+-- #2880 Option (a): exact text with `rank: T.int32` parses past the signature and stops
+-- directly at the chained comparison of DD:385 (DL-151).
 run_cmd do
   let env ← Lean.getEnv
   match Lean.Parser.runParserCategory env `command text with
-  | .ok _ => throwError "unexpected acceptance of scalar rank"
-  | .error msg =>
-    unless msg == "<input>:13:41: expected 'T.Tensor'" do
-      throwError "unexpected diagnostic: {msg}"
-  let control := text.replace "rank: T.int32" "rank: T.Tensor((1,), T.int32)"
-  -- A tensor gets past the signature. The full body still stops at the chained comparison.
-  match Lean.Parser.runParserCategory env `command control with
   | .ok _ => throwError "unexpected acceptance of the chained comparison"
   | .error msg =>
     unless msg == "<input>:66:93: expected ')' or ','" do
       throwError "unexpected body diagnostic: {msg}"
-  let [header, _] := control.splitOn "with T.Kernel" | throwError "expected one kernel"
+  let [header, _] := text.splitOn "with T.Kernel" | throwError "expected one kernel"
   let stub := header ++ "with T.Kernel(1, threads=1) as bx: { T.sync_threads() } }; return dispatch_main } }"
   if let .error msg := Lean.Parser.runParserCategory env `command stub then
-    throwError "tensor signature control: {msg}"
+    throwError "scalar signature control: {msg}"
 
 end VeriTile.Bench.References.Dispatch

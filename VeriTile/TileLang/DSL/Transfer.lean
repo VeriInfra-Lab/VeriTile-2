@@ -179,9 +179,10 @@ decreasing_by all_goals decreasing_tactic
 
 private def checkProcedure (p : Procedure) : Bool := Id.run do
   if !p.body.any hasCopy then return true
-  let env := p.params.map fun
-    | .tensor n .. => (n, Binding.globalTensor)
-    | .required n | .optional n _ => (n, Binding.parameter)
+  let env := p.params.filterMap fun
+    | .tensor n .. => some (n, Binding.globalTensor)
+    | .required n | .optional n _ => some (n, Binding.parameter)
+    | .scalar .. => none
   return (checkBlock false {env := env} p.body).any Transfers.clear
 
 /-- T7 checks source direction, allocation, arrival and wait for the TileLang
