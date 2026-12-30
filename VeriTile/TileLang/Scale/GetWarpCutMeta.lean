@@ -15,7 +15,7 @@ cursor / nested / unroll metatheorems, and agreement theorems with frozen `Curso
 `PutCutMeta.lean`, `GetBlockCut.lean`, `GetBlockCutMeta.lean`, and every frozen definition
 untouched.
 
-Zero `sorry`, zero `native_decide`, zero `open private`, and `#axiomsClean` on every theorem. -/
+Every theorem is kernel-checked and audited with `#axiomsClean`. -/
 
 namespace VeriTile.TileLang.Scale
 open Lean VeriTile.Dist VeriTile.TileLang.Exec
@@ -26,126 +26,218 @@ open VeriTile.Triton (MemCell)
 namespace GetWarpCut
 
 /-- Distinct lanes own disjoint sets of elements. -/
-theorem elems_disjoint {n l₁ l₂ i : Nat} (hne : l₁ ≠ l₂)
-    (h₁ : i ∈ elems n l₁) : i ∉ elems n l₂ := by
+theorem elems_disjoint {c n l₁ l₂ i : Nat} (hne : l₁ ≠ l₂)
+    (h₁ : i ∈ elems c n l₁) : i ∉ elems c n l₂ := by
   intro h₂
   rw [mem_elems] at h₁ h₂
   exact hne (h₁.2.symm.trans h₂.2)
 
 /-- Every element `i < n` belongs to a unique lane `l < 32`. -/
-theorem elems_complete {n i : Nat} (hi : i < n) :
-    ∃! l, l < 32 ∧ i ∈ elems n l := by
-  refine ⟨owner i, ⟨owner_lt i, mem_elems.mpr ⟨hi, rfl⟩⟩, ?_⟩
+theorem elems_complete {c n i : Nat} (hi : i < n) :
+    ∃! l, l < 32 ∧ i ∈ elems c n l := by
+  refine ⟨owner c i, ⟨owner_lt c i, mem_elems.mpr ⟨hi, rfl⟩⟩, ?_⟩
   rintro l ⟨-, hl⟩
   exact (mem_elems.mp hl).2.symm
 
-/-- Every element in `elems n lane` is below `n`. -/
-theorem elems_lt {n lane i : Nat} (hi : i ∈ elems n lane) : i < n :=
+/-- Every element in `elems c n lane` is below `n`. -/
+theorem elems_lt {c n lane i : Nat} (hi : i ∈ elems c n lane) : i < n :=
   (mem_elems.mp hi).1
 
-/-- Any lane `lane ≥ n` owns no element of an `n`-element copy. -/
-theorem elems_empty_of_ge {n lane : Nat} (hle : n ≤ lane) : elems n lane = [] := by
+/-- Any lane at or above the whole-chunk count `n / c` owns no element of an `n`-element
+whole-chunk copy (`n % c = 0`). -/
+theorem elems_empty_of_ge_chunks {c n lane : Nat} (hmod : n % c = 0)
+    (hle : n / c ≤ lane) : elems c n lane = [] := by
   rw [List.eq_nil_iff_forall_not_mem]
   intro i hi
   obtain ⟨hlt, heq⟩ := mem_elems.mp hi
-  have : owner i ≤ i := Nat.mod_le i 32
+  have hnc : n / c * c = n := by
+    have := Nat.div_add_mod n c
+    rw [hmod, Nat.add_zero, Nat.mul_comm] at this
+    exact this
+  have hdiv : i / c < n / c := Nat.div_lt_of_lt_mul (by rw [Nat.mul_comm, hnc]; exact hlt)
+  have hle_mod : owner c i ≤ i / c := Nat.mod_le (i / c) 32
   omega
 
+/-- On a whole-chunk transfer (`n % c = 0`), `GetWarpCut.elems c n lane` agrees identically
+with `PutBlockCut.elems 32 c n lane`. -/
+theorem elems_eq_putBlockCut {c n lane : Nat} (hmod : n % c = 0) :
+    elems c n lane = PutBlockCut.elems 32 c n lane := by
+  have hnc : n / c * c = n := by
+    have := Nat.div_add_mod n c
+    rw [hmod, Nat.add_zero, Nat.mul_comm] at this
+    exact this
+  unfold elems PutBlockCut.elems
+  apply List.filter_congr
+  intro i hi
+  have hlt : i < n := List.mem_range.mp hi
+  simp [owner, PutBlockCut.owner, hnc, hlt]
+
 /-- Lane 0 always owns element `0` whenever `0 < n`. -/
-theorem elems_nonempty_zero {n : Nat} (hn : 0 < n) : elems n 0 ≠ [] := by
+theorem elems_nonempty_zero {c n : Nat} (hn : 0 < n) : elems c n 0 ≠ [] := by
   intro h
-  have hmem : (0 : Nat) ∈ elems n 0 := mem_elems.mpr ⟨hn, rfl⟩
+  have hmem : (0 : Nat) ∈ elems c n 0 := mem_elems.mpr ⟨hn, by simp [owner]⟩
   rw [h] at hmem
   cases hmem
 
 /-- Each lane's element list has no duplicates. -/
-theorem elems_nodup (n lane : Nat) : (elems n lane).Nodup :=
+theorem elems_nodup (c n lane : Nat) : (elems c n lane).Nodup :=
   (List.nodup_range (n := n)).filter _
 
 /-- Each lane's elements are strictly increasing. -/
-theorem elems_pairwise_lt (n lane : Nat) : (elems n lane).Pairwise (· < ·) :=
+theorem elems_pairwise_lt (c n lane : Nat) : (elems c n lane).Pairwise (· < ·) :=
   List.pairwise_lt_range.filter _
 
-/-- Closed form for `elems n lane` when `lane < 32`: `[lane, lane + 32, ...]`. -/
-private theorem elems_eq_map (n lane : Nat) (hl : lane < 32) :
-    elems n lane = (List.range ((n + 31 - lane) / 32)).map (fun j => lane + 32 * j) := by
-  induction n with
-  | zero =>
-    have h0 : (0 + 31 - lane) / 32 = 0 := by omega
-    simp [elems, h0]
-  | succ k ih =>
-    simp only [elems, List.range_succ, List.filter_append, List.filter_cons, List.filter_nil]
-    rw [← elems, ih]
-    by_cases hmod : owner k = lane
-    · have hbeq : (owner k == lane) = Bool.true := beq_iff_eq.mpr hmod
-      have hdiv : (k + 1 + 31 - lane) / 32 = (k + 31 - lane) / 32 + 1 := by
-        unfold owner at hmod; omega
-      have hval : lane + 32 * ((k + 31 - lane) / 32) = k := by
-        unfold owner at hmod; omega
-      rw [hbeq, if_pos rfl, hdiv, List.range_succ, List.map_append, List.map_cons, List.map_nil, hval]
-    · have hbeq : (owner k == lane) = Bool.false := beq_false_of_ne hmod
-      have hdiv : (k + 1 + 31 - lane) / 32 = (k + 31 - lane) / 32 := by
-        unfold owner at hmod; omega
-      rw [hbeq, hdiv]
-      simp
+private theorem putVec_elem_strictMono {c lane m₁ m₂ : Nat} (hc : 0 < c) (h : m₁ < m₂) :
+    PutVec.elem c lane m₁ < PutVec.elem c lane m₂ := by
+  unfold PutVec.elem
+  have h1 := Nat.div_add_mod m₁ c
+  have h2 := Nat.div_add_mod m₂ c
+  have hr1 : m₁ % c < c := Nat.mod_lt m₁ hc
+  have hr2 : m₂ % c < c := Nat.mod_lt m₂ hc
+  by_cases hq : m₁ / c = m₂ / c
+  · rw [hq] at h1 ⊢
+    omega
+  · have hqle : m₁ / c + 1 ≤ m₂ / c := by
+      have : ¬ (m₂ / c ≤ m₁ / c) := by
+        intro hge
+        have hmul : c * (m₂ / c) ≤ c * (m₁ / c) := Nat.mul_le_mul_left c hge
+        have hne : m₂ / c < m₁ / c := Nat.lt_of_le_of_ne hge (Ne.symm hq)
+        have hstep : c * (m₂ / c + 1) ≤ c * (m₁ / c) := Nat.mul_le_mul_left c hne
+        rw [Nat.mul_add, Nat.mul_one] at hstep
+        omega
+      omega
+    have hmul : (lane + 32 * (m₁ / c) + 1) * c ≤ (lane + 32 * (m₂ / c)) * c :=
+      Nat.mul_le_mul_right c (by omega)
+    rw [Nat.add_mul, Nat.one_mul] at hmul
+    omega
 
-/-- **Index correspondence.** For `lane < 32`, element `j` of `elems n lane` is `lane + 32 * j`
-whenever `lane + 32 * j < n`, and `none` otherwise. -/
-theorem elems_getElem?_eq {n lane j : Nat} (hl : lane < 32) :
-    (elems n lane)[j]? = if lane + 32 * j < n then some (lane + 32 * j) else none := by
-  rw [elems_eq_map n lane hl, List.getElem?_map]
-  by_cases hlt : lane + 32 * j < n
-  · have hj : j < (n + 31 - lane) / 32 := by omega
-    rw [List.getElem?_range hj, if_pos hlt]; rfl
-  · have hj : (n + 31 - lane) / 32 ≤ j := by omega
-    rw [List.getElem?_eq_none (by simp; omega), if_neg hlt]; rfl
+/-- Closed form for `elems c n lane` when `0 < c` and `lane < 32`: the first
+`(elems c n lane).length` values of `PutVec.elem c lane`. -/
+private theorem elems_eq_map_length (c n lane : Nat) (hc : 0 < c) (hl : lane < 32) :
+    elems c n lane = (List.range (elems c n lane).length).map (PutVec.elem c lane) := by
+  induction n with
+  | zero => simp [elems]
+  | succ k ih =>
+    have hstep : elems c (k + 1) lane =
+        elems c k lane ++ if owner c k = lane then [k] else [] := by
+      simp only [elems, List.range_succ, List.filter_append, List.filter_cons, List.filter_nil]
+      by_cases hown : owner c k = lane
+      · simp [hown]
+      · simp [hown]
+    by_cases hown : owner c k = lane
+    · have hk_in : k ∈ elems c (k + 1) lane := mem_elems.mpr ⟨Nat.lt_succ_self k, hown⟩
+      obtain ⟨⟨m, hkm⟩, -⟩ := (mem_elems_iff_lane_elem hc hl).mp hk_in
+      set L := (elems c k lane).length
+      have hmL : m = L := by
+        by_cases hlt : m < L
+        · have hmem : PutVec.elem c lane m ∈ elems c k lane := by
+            rw [ih]
+            exact List.mem_map.mpr ⟨m, List.mem_range.mpr hlt, rfl⟩
+          have := elems_lt hmem
+          omega
+        · by_cases hgt : L < m
+          · have hlt_k : PutVec.elem c lane L < k := by
+              rw [hkm]; exact putVec_elem_strictMono (lane := lane) hc hgt
+            have hmem : PutVec.elem c lane L ∈ elems c k lane :=
+              (mem_elems_iff_lane_elem hc hl).mpr ⟨⟨L, rfl⟩, hlt_k⟩
+            rw [ih] at hmem
+            obtain ⟨j, hj, hjeq⟩ := List.mem_map.mp hmem
+            have hjlt : j < L := List.mem_range.mp hj
+            have := putVec_elem_strictMono (lane := lane) hc hjlt
+            omega
+          · omega
+      rw [hstep, if_pos hown]
+      have hlen : (elems c k lane ++ [k]).length = L + 1 := by simp [L]
+      rw [hlen, List.range_succ, List.map_append, List.map_cons, List.map_nil]
+      conv_lhs => rw [ih]
+      rw [hkm, hmL]
+    · rw [hstep, if_neg hown]
+      simpa using ih
+
+/-- **Index correspondence.** For `0 < c` and `lane < 32`, element `j` of `elems c n lane` is
+`PutVec.elem c lane j` whenever `PutVec.elem c lane j < n`, and `none` otherwise. -/
+theorem elems_getElem?_eq {c n lane j : Nat} (hc : 0 < c) (hl : lane < 32) :
+    (elems c n lane)[j]? =
+      if PutVec.elem c lane j < n then some (PutVec.elem c lane j) else none := by
+  have hmap := elems_eq_map_length c n lane hc hl
+  set L := (elems c n lane).length
+  by_cases hlt : PutVec.elem c lane j < n
+  · have hmem : PutVec.elem c lane j ∈ elems c n lane :=
+      (mem_elems_iff_lane_elem hc hl).mpr ⟨⟨j, rfl⟩, hlt⟩
+    rw [hmap] at hmem
+    obtain ⟨m, hm, hmeq⟩ := List.mem_map.mp hmem
+    have hmL : m < L := List.mem_range.mp hm
+    have hjm : j = m := by
+      by_cases h1 : j < m
+      · have := putVec_elem_strictMono (lane := lane) hc h1; omega
+      · by_cases h2 : m < j
+        · have := putVec_elem_strictMono (lane := lane) hc h2; omega
+        · omega
+    subst hjm
+    rw [if_pos hlt]
+    conv_lhs => rw [hmap]
+    rw [List.getElem?_map, List.getElem?_range hmL]
+    rfl
+  · have hge : L ≤ j := by
+      by_cases hj : j < L
+      · have hmem : PutVec.elem c lane j ∈ elems c n lane := by
+          rw [hmap]
+          exact List.mem_map.mpr ⟨j, List.mem_range.mpr hj, rfl⟩
+        exact absurd (elems_lt hmem) hlt
+      · omega
+    rw [if_neg hlt, List.getElem?_eq_none hge]
+
+/-- An empty element list is always refused by `GetWarpCut.step`. -/
+theorem step_nil {α : Type} (a : Agent) (P : PutCut.Plan) (k : Nat)
+    (value : Option Expr.Scalar) (again : Nat → Option Expr.Scalar → α) (done : α) :
+    step a P [] k value again done = .error "get_warp lane has no element" := rfl
 
 /-- Out-of-range lane/step is always refused by `GetWarpCut.step`. -/
-theorem step_out_of_range {α : Type} {a : Agent} {P : PutCut.Plan} {lane k : Nat}
+theorem step_out_of_range {α : Type} {a : Agent} {P : PutCut.Plan} {es : List Nat} {k : Nat}
     {value : Option Expr.Scalar} {again : Nat → Option Expr.Scalar → α} {done : α}
-    (hge : P.size ≤ lane + 32 * (k / 2)) :
-    step a P lane k value again done = .error "get_warp lane has no element" := by
-  have hnot : ¬ lane + 32 * (k / 2) < P.size := by omega
+    (hge : es.length ≤ k / 2) :
+    step a P es k value again done = .error "get_warp lane has no element" := by
   unfold step
-  simp [hnot]
+  rw [List.getElem?_eq_none hge]
   rfl
 
-/-- Even event `2 * j`: plain load of (possibly remote) source element `lane + 32 * j`. -/
-theorem step_load {α : Type} {a : Agent} {P : PutCut.Plan} {lane j : Nat}
+/-- Even event `2 * j`: plain load of (possibly remote) source element `es[j]`. -/
+theorem step_load {α : Type} {a : Agent} {P : PutCut.Plan} {es : List Nat} {j i : Nat}
     {value : Option Expr.Scalar} {again : Nat → Option Expr.Scalar → α} {done : α}
-    (hi : lane + 32 * j < P.size) :
-    step a P lane (2 * j) value again done =
-      .ok (.emitGroup ⟨a, .access .load (PutCut.shift P.src (lane + 32 * j)) .plain, .noValue⟩ []
+    (hi : es[j]? = some i) :
+    step a P es (2 * j) value again done =
+      .ok (.emitGroup ⟨a, .access .load (PutCut.shift P.src i) .plain, .noValue⟩ []
         (PutCut.loadResult (again (2 * j + 1)))) := by
   have h2 : 2 * j / 2 = j := by omega
   simp [step, h2, hi, row_args]; rfl
 
-/-- Odd event `2 * j + 1`: plain store of the loaded cell to local destination element
-`lane + 32 * j`. -/
-theorem step_store {α : Type} {a : Agent} {P : PutCut.Plan} {lane j : Nat}
+/-- Odd event `2 * j + 1`: plain store of the loaded cell to local destination element `es[j]`. -/
+theorem step_store {α : Type} {a : Agent} {P : PutCut.Plan} {es : List Nat} {j i : Nat}
     {v : Expr.Scalar} {x : MemCell} {again : Nat → Option Expr.Scalar → α} {done : α}
-    (hi : lane + 32 * j < P.size) (hx : PutCut.ofScalar v = some x) :
-    step a P lane (2 * j + 1) (some v) again done =
-      .ok (.emitGroup ⟨a, .access .store (PutCut.shift P.dst (lane + 32 * j)) .plain, .store x⟩ []
-        fun _ => .ok (if lane + 32 * j + 32 < P.size then again (2 * j + 2) none else done)) := by
+    (hi : es[j]? = some i) (hx : PutCut.ofScalar v = some x) :
+    step a P es (2 * j + 1) (some v) again done =
+      .ok (.emitGroup ⟨a, .access .store (PutCut.shift P.dst i) .plain, .store x⟩ []
+        fun _ => .ok (if j + 1 < es.length then again (2 * j + 2) none else done)) := by
   have h2 : (2 * j + 1) / 2 = j := by omega
   have h3 : (2 * j + 1) % 2 = 1 := by omega
   simp [step, h2, hi, row_args, hx, h3]; rfl
 
 /-- One event of `GetWarpCut.step`. -/
-theorem step_spec {α : Type} {a : Agent} {P : PutCut.Plan} {lane k : Nat}
+theorem step_spec {α : Type} {a : Agent} {P : PutCut.Plan} {es : List Nat} {k : Nat}
     {value : Option Expr.Scalar} {again : Nat → Option Expr.Scalar → α} {done : α}
-    {n : Next (Except String α)} (h : step a P lane k value again done = .ok n) :
-    lane + 32 * (k / 2) < P.size ∧
-      ((k % 2 = 0 ∧ n = .emitGroup ⟨a, .access .load (PutCut.shift P.src (lane + 32 * (k / 2))) .plain,
+    {n : Next (Except String α)} (h : step a P es k value again done = .ok n) :
+    ∃ i, es[k / 2]? = some i ∧
+      ((k % 2 = 0 ∧ n = .emitGroup ⟨a, .access .load (PutCut.shift P.src i) .plain,
           .noValue⟩ [] (PutCut.loadResult (again (k + 1)))) ∨
        (k % 2 = 1 ∧ ∃ v x, value = some v ∧ PutCut.ofScalar v = some x ∧
-          n = .emitGroup ⟨a, .access .store (PutCut.shift P.dst (lane + 32 * (k / 2))) .plain,
+          n = .emitGroup ⟨a, .access .store (PutCut.shift P.dst i) .plain,
             .store x⟩ []
-            fun _ => .ok (if lane + 32 * (k / 2) + 32 < P.size then again (k + 1) none else done))) := by
+            fun _ => .ok (if k / 2 + 1 < es.length then again (k + 1) none else done))) := by
   unfold step at h
-  by_cases hi : lane + 32 * (k / 2) < P.size
-  · refine ⟨hi, ?_⟩
+  cases hi : es[k / 2]? with
+  | none => simp [hi] at h
+  | some i =>
+    refine ⟨i, rfl, ?_⟩
     by_cases hk : k % 2 = 0
     · simp [hi, hk, row_args] at h
       exact .inl ⟨hk, by cases h; rfl⟩
@@ -158,8 +250,6 @@ theorem step_spec {α : Type} {a : Agent} {P : PutCut.Plan} {lane k : Nat}
         | some x =>
           simp [hi, hk, hv, hx, row_args] at h
           exact ⟨v, x, rfl, hx, by cases h; rfl⟩
-  · simp [hi] at h
-    cases h
 
 private theorem plain_load_no_syncEdge_gw (reach : ShmemReach) (p q : Addr) (a : Agent)
     (x : Agent × Event) :
@@ -181,15 +271,15 @@ private theorem plain_store_no_syncEdge_gw (reach : ShmemReach) (p q : Addr) (a 
 
 /-- **W1 No-SyncEdge.** Every event emitted by `GetWarpCut.step` is a plain load or plain store
 and can never be the source or target of any `SyncEdge`. -/
-theorem step_no_syncEdge {α : Type} {a a' : Agent} {P : PutCut.Plan} {lane k : Nat}
+theorem step_no_syncEdge {α : Type} {a a' : Agent} {P : PutCut.Plan} {es : List Nat} {k : Nat}
     {value : Option Expr.Scalar} {again : Nat → Option Expr.Scalar → α} {done : α}
     {e : Event} {d : AccessValue} {ms : List Emission}
     {cont : List (Option MemCell) → Except String α}
-    (h : step a P lane k value again done = .ok (.emitGroup ⟨a', e, d⟩ ms cont)) :
+    (h : step a P es k value again done = .ok (.emitGroup ⟨a', e, d⟩ ms cont)) :
     ms = [] ∧ a' = a ∧
       ∀ reach p x, ¬ SyncEdge reach p (a', e) x ∧
         ¬ SyncEdge reach p x (a', e) := by
-  obtain ⟨-, ⟨-, heq⟩ | ⟨-, _, _, -, -, heq⟩⟩ := step_spec h
+  obtain ⟨_, -, ⟨-, heq⟩ | ⟨-, _, _, -, -, heq⟩⟩ := step_spec h
   · cases heq
     exact ⟨rfl, rfl, fun reach p x => plain_load_no_syncEdge_gw reach p _ a x⟩
   · cases heq
@@ -228,23 +318,23 @@ theorem getWarpPlan_congr {q q' : Cursor} (a : Agent) (args : List Argument)
   subst hn hf hl
   rfl
 
-/-- Vectorized `T.get_warp` (`enable_aggressive_vectorize=True`) is refused (DL-113). -/
+/-- Aggressive vectorization (`enable_aggressive_vectorize=True`) is refused conservatively. -/
 theorem getWarpPlan_vectorized {q : Cursor} {a : Agent} {args : List Argument}
     (hb : TileSignature.binds ⟨[`src, `dst, `size, `src_pe, `unroll_factor,
       `enable_aggressive_vectorize], 3, 6⟩ args = Bool.true)
     (hv : GetWarpCut.arg? args `enable_aggressive_vectorize 5 = some (.boolean Bool.true)) :
-    q.getWarpPlan a args = .error "vectorized get_warp is not modelled (DL-113)" := by
+    q.getWarpPlan a args = .error "aggressive vectorization for get_warp is not modelled" := by
   simp [getWarpPlan, hb, hv, bind, Except.bind, pure, Except.pure]
 
 /-- Decompose an admitted `Cursor.getWarpPlan` into its validated fields. -/
 private theorem getWarpPlan_ok_parts {q : Cursor} {a : Agent} {args : List Argument}
-    {P : PutCut.Plan} (h : q.getWarpPlan a args = .ok P) :
+    {P : PutCut.Plan} {c : Nat} (h : q.getWarpPlan a args = .ok (P, c)) :
     TileSignature.binds ⟨[`src, `dst, `size, `src_pe, `unroll_factor,
       `enable_aggressive_vectorize], 3, 6⟩ args = Bool.true ∧
-    (∃ src s c, GetWarpCut.arg? args `src 0 = some src ∧
+    (∃ src s, GetWarpCut.arg? args `src 0 = some src ∧
       PutCut.range (q.frame (.single default)) src P.size = .ok s ∧
       PutVec.chunk s.dtype s.int64 = some c ∧
-      P.src.offset % c = 0 ∧ P.dst.offset % c = 0 ∧
+      P.size % c = 0 ∧ P.src.offset % c = 0 ∧ P.dst.offset % c = 0 ∧
       ∃ pe, q.peArg (GetWarpCut.arg? args `src_pe 3) = .ok pe ∧
         MemCut.peer a q.names s.base pe = .ok P.src) ∧
     (∃ dst d, GetWarpCut.arg? args `dst 1 = some dst ∧
@@ -260,24 +350,25 @@ private theorem getWarpPlan_ok_parts {q : Cursor} {a : Agent} {args : List Argum
     cases h
     have hal : (decide (_ % _ = 0) && decide (_ % _ = 0)) = Bool.true := ‹_›
     simp only [Bool.and_eq_true, decide_eq_true_eq] at hal
-    exact ⟨‹_›, ⟨_, _, _, ‹_›, ‹_›, ‹_›, hal.1, hal.2, _, ‹_›, ‹_›⟩,
+    exact ⟨‹_›, ⟨_, _, ‹_›, ‹_›, ‹_›, ‹_›, hal.1, hal.2, _, ‹_›, ‹_›⟩,
       ⟨_, _, ‹_›, ‹_›, ‹_›⟩, ‹_›, ‹_›, ‹_›⟩
 
-/-- **Plan.** An admitted `T.get_warp` call has positive size, disjoint source and destination
-ranges, and a positive 16-byte chunk length `c` dividing both start offsets. -/
+/-- **Plan.** An admitted `T.get_warp` call has positive 16-byte chunk length `c`, positive
+whole-chunk size (`P.size % c = 0`), chunk-aligned start offsets, and disjoint source and
+destination ranges (DL-157). -/
 theorem getWarpPlan_spec {q : Cursor} {a : Agent} {args : List Argument}
-    {P : PutCut.Plan} (h : q.getWarpPlan a args = .ok P) :
-    0 < P.size ∧ PutCut.disjoint P.src P.dst P.size = Bool.true ∧
-      ∃ c, 0 < c ∧ P.src.offset % c = 0 ∧ P.dst.offset % c = 0 := by
-  obtain ⟨-, ⟨_, _, c, -, -, hch, hs0, hd0, -⟩, -, -, hnpos, hdisj⟩ := getWarpPlan_ok_parts h
-  exact ⟨hnpos, hdisj, c, PutVec.chunk_pos hch, hs0, hd0⟩
+    {P : PutCut.Plan} {c : Nat} (h : q.getWarpPlan a args = .ok (P, c)) :
+    0 < c ∧ 0 < P.size ∧ P.size % c = 0 ∧ P.src.offset % c = 0 ∧ P.dst.offset % c = 0 ∧
+      PutCut.disjoint P.src P.dst P.size = Bool.true := by
+  obtain ⟨-, ⟨_, _, -, -, hch, hszc, hs0, hd0, -⟩, -, -, hnpos, hdisj⟩ := getWarpPlan_ok_parts h
+  exact ⟨PutVec.chunk_pos hch, hnpos, hszc, hs0, hd0, hdisj⟩
 
 /-- Source and destination element cells of an admitted `getWarpPlan` are pairwise distinct. -/
 theorem getWarpPlan_disjoint {q : Cursor} {a : Agent} {args : List Argument}
-    {P : PutCut.Plan} (h : q.getWarpPlan a args = .ok P)
+    {P : PutCut.Plan} {c : Nat} (h : q.getWarpPlan a args = .ok (P, c))
     {i j : Nat} (hi : i < P.size) (hj : j < P.size) :
     PutCut.shift P.src i ≠ PutCut.shift P.dst j :=
-  PutCut.disjoint_ne (getWarpPlan_spec h).2.1 hi hj
+  PutCut.disjoint_ne (getWarpPlan_spec h).2.2.2.2.2 hi hj
 
 private theorem peer_none_local_gw {a : Agent} {names : List (Name × Expr.Scalar)} {p p' : Addr}
     (h : MemCut.peer a names p none = .ok p') :
@@ -310,14 +401,14 @@ private theorem peer_nonneg_space_gw {a : Agent} {names : List (Name × Expr.Sca
 2. When `src_pe` evaluates to a non-negative rank `k`, the source `P.src` lives on `.global k.toNat`.
 3. When `src_pe` is omitted or `-1`, the source `P.src` is also local to `a`. -/
 theorem getWarpPlan_direction {q : Cursor} {a : Agent} {args : List Argument}
-    {P : PutCut.Plan} (h : q.getWarpPlan a args = .ok P) :
+    {P : PutCut.Plan} {c : Nat} (h : q.getWarpPlan a args = .ok (P, c)) :
     (match P.dst.space with | .global r => r = a.rankOf | s => s.cta? = a.cta?) ∧
     (∀ k : Int, 0 ≤ k → q.peArg (GetWarpCut.arg? args `src_pe 3) = .ok (some k) →
       P.src.space = .global k.toNat) ∧
     ((q.peArg (GetWarpCut.arg? args `src_pe 3) = .ok none ∨
         q.peArg (GetWarpCut.arg? args `src_pe 3) = .ok (some (-1))) →
       (match P.src.space with | .global r => r = a.rankOf | s => s.cta? = a.cta?)) := by
-  obtain ⟨-, ⟨_, _, _, -, -, -, -, -, pe, hpe, hs0⟩, ⟨_, _, -, -, hd0⟩, -⟩ :=
+  obtain ⟨-, ⟨_, _, -, -, -, -, -, -, pe, hpe, hs0⟩, ⟨_, _, -, -, hd0⟩, -⟩ :=
     getWarpPlan_ok_parts h
   refine ⟨(peer_none_local_gw hd0).2, ?_, ?_⟩
   · intro k hk hpek
@@ -330,13 +421,13 @@ theorem getWarpPlan_direction {q : Cursor} {a : Agent} {args : List Argument}
     · rw [hneg1] at hpe; cases hpe; exact (peer_neg1_local_gw hs0).2
 
 /-- **ValidWork, `get_warp`.** A successful cut is issued by a thread `t < B` in a block of
-whole warps (`B % 32 = 0`) and is one `GetWarpCut.step` for lane `t % 32`. -/
+whole warps (`B % 32 = 0`) and is one `GetWarpCut.step` on `GetWarpCut.elems c P.size (t % 32)`. -/
 theorem resolveGetWarp_spec {q : Cursor} {s : Statement} {a : Agent} {args : List Argument}
     {n : Next (Except String Cursor)} (h : q.resolveGetWarp s a args = .ok n) :
-    ∃ cta g t B P k, a = .thread cta g t ∧ SyncCut.threadsOf q.names = .ok B ∧
+    ∃ cta g t B P c k, a = .thread cta g t ∧ SyncCut.threadsOf q.names = .ok B ∧
       B % 32 = 0 ∧ t < B ∧
-      q.putDone.getWarpPlan a args = .ok P ∧ PutCut.stepOf q.names = .ok k ∧
-      GetWarpCut.step a P (t % 32) k (q.names.lookup PutCut.valueName)
+      q.putDone.getWarpPlan a args = .ok (P, c) ∧ PutCut.stepOf q.names = .ok k ∧
+      GetWarpCut.step a P (GetWarpCut.elems c P.size (t % 32)) k (q.names.lookup PutCut.valueName)
         (q.putNext s) q.putDone = .ok n := by
   unfold resolveGetWarp at h
   cases a with
@@ -347,9 +438,9 @@ theorem resolveGetWarp_spec {q : Cursor} {s : Statement} {a : Agent} {args : Lis
     · simp only [hW, ↓reduceIte, pure, Except.pure] at h
       by_cases ht : t < B
       · simp only [ht, ↓reduceIte] at h
-        obtain ⟨P, hP, h⟩ := Expr.bind_ok h
+        obtain ⟨⟨P, c⟩, hP, h⟩ := Expr.bind_ok h
         obtain ⟨k, hk, h⟩ := Expr.bind_ok h
-        exact ⟨cta, g, t, B, P, k, rfl, hB, hW, ht, hP, hk, h⟩
+        exact ⟨cta, g, t, B, P, c, k, rfl, hB, hW, ht, hP, hk, h⟩
       · simp [ht] at h
     · simp [hW] at h
   | _ => cases h
@@ -371,7 +462,7 @@ theorem resolveGetWarp_no_syncEdge {q : Cursor} {s : Statement} {a a' : Agent} {
     ms = [] ∧ a' = a ∧
       ∀ reach p x, ¬ SyncEdge reach p (a', e) x ∧
         ¬ SyncEdge reach p x (a', e) := by
-  obtain ⟨_, _, _, _, _, _, -, -, -, -, -, -, hs⟩ := resolveGetWarp_spec h
+  obtain ⟨_, _, _, _, _, _, _, -, -, -, -, -, -, hs⟩ := resolveGetWarp_spec h
   exact GetWarpCut.step_no_syncEdge hs
 
 private theorem afterWithGetWarp_empty {ctx : Worker} {p : Cursor}
@@ -408,33 +499,33 @@ private theorem threadsOf_bind_gw (k : Nat) (v : Option Expr.Scalar)
   | some w => simp [PutCut.bind, List.lookup, h1, h2, lookup_clear_ne_gw hres]
 
 /-- **WorkRuns, `get_warp`.** At a `T.get_warp` cut of thread `t < B` (whole-warp block
-`B % 32 = 0`) at event `2 * j` with element `i = t % 32 + 32 * j < P.size`,
+`B % 32 = 0`) at event `2 * j` with element `i = (GetWarpCut.elems c P.size (t % 32))[j]`,
 `cutAfterWithGetWarp` issues the plain load of (possibly remote) source element `i`; for every
 returned cell of a supported dtype, the continuation has an empty segment (`codeWithGetWarp = []`)
 and its cut is the plain store of exactly that cell to local destination element `i`; after it
-the cursor is at the same call with event `2 * j + 2` if `i + 32 < P.size`, and otherwise at
-the statements after the call with the reserved bindings dropped. -/
+the cursor is at the same call with event `2 * j + 2` if `j + 1` is below the lane's element
+count, and otherwise at the statements after the call with the reserved bindings dropped. -/
 theorem getWarp_pair {ctx : Worker} {p : Cursor}
     {layout : Addr → Option Frontend.SignalRegion.Reading} {f : Expr.Frame} {ss : List Statement}
-    {args : List Argument} {cta : Cta} {g t B j : Nat} {P : PutCut.Plan}
+    {args : List Argument} {cta : Cta} {g t B j c i : Nat} {P : PutCut.Plan}
     (hag : ctx.agent = .thread cta g t) (hterm : p.terminal = none)
     (hrest : p.restWithGetWarp = .invoke `T.get_warp args :: ss)
     (hB : SyncCut.threadsOf f.names = .ok B) (hW : B % 32 = 0) (ht : t < B)
-    (hP : (start f ss p.signals).putDone.getWarpPlan ctx.agent args = .ok P)
+    (hP : (start f ss p.signals).putDone.getWarpPlan ctx.agent args = .ok (P, c))
     (hk : PutCut.stepOf f.names = .ok (2 * j))
-    (hi : t % 32 + 32 * j < P.size) :
+    (hi : (GetWarpCut.elems c P.size (t % 32))[j]? = some i) :
     ∃ k1, p.cutAfterWithGetWarp ctx layout f =
-        .ok (.emitGroup ⟨ctx.agent, .access .load (PutCut.shift P.src (t % 32 + 32 * j)) .plain,
+        .ok (.emitGroup ⟨ctx.agent, .access .load (PutCut.shift P.src i) .plain,
           .noValue⟩ [] k1) ∧
       ∀ cell v, PutCut.toScalar cell = some v → ∃ p1, k1 [some cell] = .ok p1 ∧
         p1.codeWithGetWarp = [] ∧ (∀ σ, p1.afterWithGetWarp ctx σ = .ok (p1.frame σ)) ∧
         ∀ σ, ∃ k2, p1.cutAfterWithGetWarp ctx layout (p1.frame σ) =
-            .ok (.emitGroup ⟨ctx.agent, .access .store (PutCut.shift P.dst (t % 32 + 32 * j)) .plain,
+            .ok (.emitGroup ⟨ctx.agent, .access .store (PutCut.shift P.dst i) .plain,
               .store cell⟩ [] k2) ∧
           ∀ ws, ∃ p2, k2 ws = .ok p2 ∧ p2.signals = p.signals ∧ p2.fixed = f.fixed ∧
             p2.floats = f.floats ∧ p2.pending = none ∧ p2.terminal = none ∧
             PutCut.clear p2.names = PutCut.clear f.names ∧
-            (if t % 32 + 32 * j + 32 < P.size then
+            (if j + 1 < (GetWarpCut.elems c P.size (t % 32)).length then
               p2.todo = .invoke `T.get_warp args :: ss ∧ PutCut.stepOf p2.names = .ok (2 * j + 2)
             else p2.todo = ss ∧ p2.names = PutCut.clear f.names) := by
   let s : Statement := .invoke `T.get_warp args
@@ -443,9 +534,9 @@ theorem getWarp_pair {ctx : Worker} {p : Cursor}
     simp [cutAfterWithGetWarp, hterm, hrest, resolveCutWithGetWarp_getWarp, q, s]
   have hk' : PutCut.stepOf q.names = .ok (2 * j) := hk
   have hB' : SyncCut.threadsOf q.names = .ok B := hB
-  have hP' : q.putDone.getWarpPlan ctx.agent args = .ok P := hP
+  have hP' : q.putDone.getWarpPlan ctx.agent args = .ok (P, c) := hP
   have hload : q.resolveGetWarp s ctx.agent args =
-      .ok (.emitGroup ⟨ctx.agent, .access .load (PutCut.shift P.src (t % 32 + 32 * j)) .plain,
+      .ok (.emitGroup ⟨ctx.agent, .access .load (PutCut.shift P.src i) .plain,
         .noValue⟩ [] (PutCut.loadResult (q.putNext s (2 * j + 1)))) := by
     rw [hag] at hP' ⊢
     simp only [resolveGetWarp, hB', hW, ht, ↓reduceIte, hP', hk', bind, Except.bind, pure,
@@ -467,7 +558,7 @@ theorem getWarp_pair {ctx : Worker} {p : Cursor}
       change SyncCut.threadsOf (PutCut.bind (2 * j + 1) (some v) (PutCut.clear f.names)) = .ok B
       rw [threadsOf_bind_gw]
       exact hB
-    have hP1 : q1.putDone.getWarpPlan ctx.agent args = .ok P := by
+    have hP1 : q1.putDone.getWarpPlan ctx.agent args = .ok (P, c) := by
       rw [← hP]
       apply getWarpPlan_congr
       · simp [q1, p1, q, putDone, putNext, start, frame, PutCut.clear_bind, PutCut.clear_clear]
@@ -479,8 +570,8 @@ theorem getWarp_pair {ctx : Worker} {p : Cursor}
       PutCut.lookup_value_bind (2 * j + 1) v (PutCut.clear q.names)
     have hc := PutCut.ofScalar_toScalar hcv
     have hst : q1.resolveGetWarp s ctx.agent args =
-        .ok (.emitGroup ⟨ctx.agent, .access .store (PutCut.shift P.dst (t % 32 + 32 * j)) .plain,
-          .store cell⟩ [] fun _ => .ok (if t % 32 + 32 * j + 32 < P.size then
+        .ok (.emitGroup ⟨ctx.agent, .access .store (PutCut.shift P.dst i) .plain,
+          .store cell⟩ [] fun _ => .ok (if j + 1 < (GetWarpCut.elems c P.size (t % 32)).length then
             q1.putNext s (2 * j + 2) none else q1.putDone)) := by
       rw [hag] at hP1 ⊢
       simp only [resolveGetWarp, hB1, hW, ht, ↓reduceIte, hP1, hk1, hv1, bind, Except.bind, pure,
@@ -495,11 +586,11 @@ theorem getWarp_pair {ctx : Worker} {p : Cursor}
       · simp [putDone, PutCut.clear_clear, hn1]
       · simp [putDone, hn1]
 
-private theorem getWarp_step_conts {α : Type} {a : Agent} {P : PutCut.Plan} {lane k : Nat}
+private theorem getWarp_step_conts {α : Type} {a : Agent} {P : PutCut.Plan} {es : List Nat} {k : Nat}
     {value : Option Expr.Scalar} {again : Nat → Option Expr.Scalar → α} {done : α}
-    {n : Next (Except String α)} (h : GetWarpCut.step a P lane k value again done = .ok n) :
+    {n : Next (Except String α)} (h : GetWarpCut.step a P es k value again done = .ok n) :
     Conts (fun x => (∃ k' v, x = again k' v) ∨ x = done) n := by
-  obtain ⟨-, ⟨-, rfl⟩ | ⟨-, -, -, -, -, rfl⟩⟩ := GetWarpCut.step_spec h
+  obtain ⟨_, -, ⟨-, rfl⟩ | ⟨-, -, -, -, -, rfl⟩⟩ := GetWarpCut.step_spec h
   · intro vs x hx
     match vs, hx with
     | [some c], hx =>
@@ -518,7 +609,7 @@ private theorem getWarp_step_conts {α : Type} {a : Agent} {P : PutCut.Plan} {la
 theorem resolveGetWarp_keeps {q : Cursor} {s : Statement} {a : Agent} {args : List Argument}
     {n : Next (Except String Cursor)} (h : q.resolveGetWarp s a args = .ok n) :
     Conts (fun q' => KeepsSignals q q' ∧ PutCut.clear q'.names = PutCut.clear q.names) n := by
-  obtain ⟨_, _, _, _, _, _, -, -, -, -, -, -, hs⟩ := resolveGetWarp_spec h
+  obtain ⟨_, _, _, _, _, _, _, -, -, -, -, -, -, hs⟩ := resolveGetWarp_spec h
   have hc := getWarp_step_conts hs
   cases n with
   | finish => trivial
@@ -533,7 +624,7 @@ theorem resolveGetWarp_readFree {ctx : Context} {q : Cursor} {s : Statement} {a 
     {args : List Argument} {n : Next (Except String Cursor)}
     (hrf : ReadFreeCode ctx q.signals (s :: q.todo)) (h : q.resolveGetWarp s a args = .ok n) :
     Conts (ReadFree ctx) n := by
-  obtain ⟨_, _, _, _, _, _, -, -, -, -, -, -, hs⟩ := resolveGetWarp_spec h
+  obtain ⟨_, _, _, _, _, _, _, -, -, -, -, -, -, hs⟩ := resolveGetWarp_spec h
   have hc := getWarp_step_conts hs
   cases n with
   | finish => trivial
@@ -573,8 +664,8 @@ theorem resolveGetWarp_scoped {q : Cursor} {s : Statement} {a : Agent} {args : L
     {n : Next (Except String Cursor)} (hs : Expr.Scoped a q.names)
     (h : q.resolveGetWarp s a args = .ok n) :
     Conts (fun q' => Expr.Scoped a q'.names) n := by
-  obtain ⟨_, _, _, _, _, _, -, -, -, -, -, -, hstep⟩ := resolveGetWarp_spec h
-  obtain ⟨-, ⟨-, rfl⟩ | ⟨-, -, -, -, -, rfl⟩⟩ := GetWarpCut.step_spec hstep
+  obtain ⟨_, _, _, _, _, _, _, -, -, -, -, -, -, hstep⟩ := resolveGetWarp_spec h
+  obtain ⟨_, -, ⟨-, rfl⟩ | ⟨-, -, -, -, -, rfl⟩⟩ := GetWarpCut.step_spec hstep
   · intro vs q' hq
     match vs, hq with
     | [some c], hq =>
@@ -2429,11 +2520,13 @@ end Unroll
 #axiomsClean VeriTile.TileLang.Scale.GetWarpCut.elems_disjoint
 #axiomsClean VeriTile.TileLang.Scale.GetWarpCut.elems_complete
 #axiomsClean VeriTile.TileLang.Scale.GetWarpCut.elems_lt
-#axiomsClean VeriTile.TileLang.Scale.GetWarpCut.elems_empty_of_ge
+#axiomsClean VeriTile.TileLang.Scale.GetWarpCut.elems_empty_of_ge_chunks
+#axiomsClean VeriTile.TileLang.Scale.GetWarpCut.elems_eq_putBlockCut
 #axiomsClean VeriTile.TileLang.Scale.GetWarpCut.elems_nonempty_zero
 #axiomsClean VeriTile.TileLang.Scale.GetWarpCut.elems_nodup
 #axiomsClean VeriTile.TileLang.Scale.GetWarpCut.elems_pairwise_lt
 #axiomsClean VeriTile.TileLang.Scale.GetWarpCut.elems_getElem?_eq
+#axiomsClean VeriTile.TileLang.Scale.GetWarpCut.step_nil
 #axiomsClean VeriTile.TileLang.Scale.GetWarpCut.step_out_of_range
 #axiomsClean VeriTile.TileLang.Scale.GetWarpCut.step_load
 #axiomsClean VeriTile.TileLang.Scale.GetWarpCut.step_store

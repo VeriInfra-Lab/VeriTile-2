@@ -12,18 +12,22 @@ and cursor/nested/unroll wrappers (`Cursor.resolveCutWithGetWarp`,
 frozen definition untouched.
 
 At the tutorial pin `71e71457`, `T.get_warp(src, dst, size, src_pe=-1, unroll_factor=4,
-enable_aggressive_vectorize=False)` (`tilelang/language/distributed/comm.py:31-66`) pulls
+enable_aggressive_vectorize=False)` (`tilelang/language/distributed/comm.py:31-52`,
+`src/op/remote_copy.cc:180-200`, `src/tl_templates/cuda/distributed/copy.h:27-69`) pulls
 `size` elements from remote `src` on `src_pe` (or the caller's own rank/CTA when `src_pe` is
 omitted or the literal `-1`, matching `GetOpNode::is_distributed`) into local `dst` on the
 caller's rank or CTA (including CTA shared staging buffers).
 
-In the scalar warp copy (`enable_aggressive_vectorize=False`, matching `PutCut`), lane
-`lane = t % 32` of a 32-thread warp owns the elements `i < size` with `i % 32 = lane`
-(equivalently `lane + 32 * j < size`), and issues them in increasing order, each as one plain
-load of the (possibly remote) source element and then one plain store of the loaded cell to
-the local destination element, read off the signed W1 row `Rows.TileScale.«get_warp»`
-(zero `SyncEdge`, no cross-lane completion). Vectorized `enable_aggressive_vectorize=True` is
-refused (DL-113). Because frozen `Cursor.site` does not recognize `T.get_warp`, this module
+At pin `71e71457`, `T.get_warp` always lowers to `tl::cp_warp<N, U, flag>` -> `cp_warp_impl`
+moving 16-byte `int4` vectorized chunks (DL-157): with `c = 16 / sizeof(dtype)` elements per
+chunk (`PutVec.chunk`), the transfer consists of `size / c` whole chunks (`size % c = 0`,
+equivalently `sizeof(dtype) * size % 16 = 0`; non-whole-chunk sizes are refused fail-closed).
+Lane `lane = t % 32` of a 32-thread warp owns chunk `j < size / c` iff `j % 32 = lane` (so
+element `i < size` belongs to lane `(i / c) % 32`), and issues its chunks in increasing order,
+each chunk as `c` plain load/store pairs (element indices `j * c + r` for `r < c`, matching
+`PutVec.elem c lane m`), read off the signed W1 row `Rows.TileScale.«get_warp»` (zero
+`SyncEdge`, no cross-lane completion). Passing `enable_aggressive_vectorize=True` is refused
+conservatively. Because frozen `Cursor.site` does not recognize `T.get_warp`, this module
 provides the strictly additive site predicate `Cursor.siteWithGetWarp` and site-aware
 `Cursor`, `Nested`, and `Unroll` layers so `T.get_warp` works at top level, inside branches,
 and inside `T.serial` loops. -/
@@ -40,30 +44,31 @@ def arg? (args : List Argument) (key : Name) (index : Nat) : Option Value :=
     | .keyword k v => if k == key then some v else none
     | _ => none
 
-/-- The warp lane (`0 .. 31`) that copies element `i` of a scalar `T.get_warp` (`i % 32`). -/
-def owner (i : Nat) : Nat := i % 32
+/-- The warp lane (`0 .. 31`) that copies element `i` of a 16-byte chunked `T.get_warp`
+whose chunks hold `c = 16 / sizeof(dtype)` elements (`(i / c) % 32`, DL-157). -/
+def owner (c i : Nat) : Nat := (i / c) % 32
 
-/-- The elements lane `lane` copies in an `n`-element `T.get_warp`, in increasing order. -/
-def elems (n lane : Nat) : List Nat := (List.range n).filter fun i => owner i == lane
+/-- The elements lane `lane` copies in an `n`-element `T.get_warp` with `c` elements per
+16-byte chunk, in increasing order. -/
+def elems (c n lane : Nat) : List Nat := (List.range n).filter fun i => owner c i == lane
 
-/-- Event `k` of lane `lane`: the plain load from (possibly remote) `P.src` (even `k`) or
-the plain store to local `P.dst` (odd `k`) of element `lane + 32 * (k / 2)`, read off the
-signed W1 row `Rows.TileScale.«get_warp»`. After a store, `again` continues with the lane's
-next element, or `done` resumes after its last. A lane with no element is refused. -/
-def step {α : Type} (a : Agent) (P : PutCut.Plan) (lane k : Nat)
+/-- Event `k` of a lane whose owned elements are `es`: the plain load from (possibly remote)
+`P.src` (even `k`) or the plain store to local `P.dst` (odd `k`) of element `es[k / 2]`, read
+off the signed W1 row `Rows.TileScale.«get_warp»`. After a store, `again` continues with the
+lane's next element, or `done` resumes after its last. A lane with no element is refused. -/
+def step {α : Type} (a : Agent) (P : PutCut.Plan) (es : List Nat) (k : Nat)
     (value : Option Expr.Scalar) (again : Nat → Option Expr.Scalar → α) (done : α) :
     Except String (Next (Except String α)) := do
-  let i := lane + 32 * (k / 2)
-  unless i < P.size do throw "get_warp lane has no element"
+  let some i := es[k / 2]? | throw "get_warp lane has no element"
   let some (.lanes [[ld, st]]) := Primitive.Rows.TileScale.«get_warp».instantiate (P.args a i)
     | throw "unexpected get_warp row instance"
   if k % 2 = 0 then
     return .emitGroup ⟨a, ld, .noValue⟩ [] (PutCut.loadResult (again (k + 1)))
   else
     let some v := value | throw "missing get_warp value"
-    let some c := PutCut.ofScalar v | throw "unsupported get_warp value"
-    return .emitGroup ⟨a, st, .store c⟩ [] fun _ =>
-      .ok (if i + 32 < P.size then again (k + 1) none else done)
+    let some x := PutCut.ofScalar v | throw "unsupported get_warp value"
+    return .emitGroup ⟨a, st, .store x⟩ [] fun _ =>
+      .ok (if k / 2 + 1 < es.length then again (k + 1) none else done)
 
 /-- The row's one lane is the plain load of the source cell and the plain store of the
 destination cell (`Comm.copy_lane_eq_ld_st`). -/
@@ -74,18 +79,19 @@ theorem row_args (P : PutCut.Plan) (a : Agent) (i : Nat) :
   rfl
 
 /-- Every element's owner is a lane of a 32-thread warp. -/
-theorem owner_lt (i : Nat) : owner i < 32 :=
-  Nat.mod_lt i (by omega)
+theorem owner_lt (c i : Nat) : owner c i < 32 :=
+  Nat.mod_lt _ (by omega)
 
-/-- **Partition.** Element `i < n` is copied by lane `lane` exactly when `owner i = lane`. -/
-theorem mem_elems {n lane i : Nat} : i ∈ elems n lane ↔ i < n ∧ owner i = lane := by
+/-- **Partition.** Element `i < n` is copied by lane `lane` exactly when `owner c i = lane`. -/
+theorem mem_elems {c n lane i : Nat} : i ∈ elems c n lane ↔ i < n ∧ owner c i = lane := by
   simp [elems]
 
-/-- **Agreement with `PutCut.lane_elem_iff`.** For `lane < 32`, `elems n lane` holds exactly
-the elements `lane + 32 * j < n`. -/
-theorem mem_elems_iff_lane_elem {n lane i : Nat} (hl : lane < 32) :
-    i ∈ elems n lane ↔ (∃ j, i = lane + 32 * j) ∧ i < n := by
-  rw [mem_elems, owner, PutCut.lane_elem_iff hl]
+/-- **Agreement with `PutVec.lane_elem_iff`.** For `0 < c` and `lane < 32`, `elems c n lane`
+holds exactly the elements `PutVec.elem c lane m < n` (the `c`-element chunks `j` with
+`j % 32 = lane`, DL-157). -/
+theorem mem_elems_iff_lane_elem {c n lane i : Nat} (hc : 0 < c) (hl : lane < 32) :
+    i ∈ elems c n lane ↔ (∃ m, i = PutVec.elem c lane m) ∧ i < n := by
+  rw [mem_elems, owner, ← PutVec.lane_elem_iff hc hl]
 
 end VeriTile.TileLang.Scale.GetWarpCut
 
@@ -158,20 +164,23 @@ noncomputable def getWarpSize (q : Cursor) : Option Value → Except String Nat
   | none => .error "expected a literal or launch-bound get_warp size"
 
 /-- `T.get_warp(src, dst, size, src_pe=-1, unroll_factor=4, enable_aggressive_vectorize=False)`
-(`tilelang/language/distributed/comm.py:31-66` at `71e71457`): the source range moved to
-`src_pe` (or local when `src_pe` is omitted or literal `-1`), and the local destination range
-on the caller's rank or CTA (including CTA shared staging buffers). `size` is evaluated by
-`getWarpSize` and must be positive; `unroll_factor` (when present) must be a positive literal;
-vectorized `enable_aggressive_vectorize=True` is refused (DL-113). Both start offsets must be
-16-byte chunk-aligned (`PutVec.chunk`) and the two ranges disjoint. -/
+(`tilelang/language/distributed/comm.py:31-52`, `src/op/remote_copy.cc:180-200`,
+`src/tl_templates/cuda/distributed/copy.h:27-69` at `71e71457`): the source range moved to
+`src_pe` (or local when `src_pe` is omitted or literal `-1`), the local destination range on
+the caller's rank or CTA (including CTA shared staging buffers), and the 16-byte chunk length
+`c = 16 / sizeof(dtype)` (`PutVec.chunk`, DL-157). `size` is evaluated by `getWarpSize`, must
+be positive, and must be a whole multiple of 16 bytes (`size % c = 0`, equivalently
+`sizeof(dtype) * size % 16 = 0`); `unroll_factor` (when present) must be a positive literal;
+`enable_aggressive_vectorize=True` is refused conservatively. Both start offsets must be
+16-byte chunk-aligned (`offset % c = 0`) and the two ranges disjoint. -/
 noncomputable def getWarpPlan (q : Cursor) (a : Agent) (args : List Argument) :
-    Except String PutCut.Plan := do
+    Except String (PutCut.Plan × Nat) := do
   unless (TileSignature.binds ⟨[`src, `dst, `size, `src_pe, `unroll_factor,
       `enable_aggressive_vectorize], 3, 6⟩ args) do
     throw "invalid get_warp arguments"
   match GetWarpCut.arg? args `enable_aggressive_vectorize 5 with
   | none | some (.boolean Bool.false) => pure ()
-  | some (.boolean Bool.true) => throw "vectorized get_warp is not modelled (DL-113)"
+  | some (.boolean Bool.true) => throw "aggressive vectorization for get_warp is not modelled"
   | some _ => throw "expected a literal enable_aggressive_vectorize"
   match GetWarpCut.arg? args `unroll_factor 4 with
   | none => pure ()
@@ -186,6 +195,7 @@ noncomputable def getWarpPlan (q : Cursor) (a : Agent) (args : List Argument) :
   unless decide (s.dtype = d.dtype) && s.int64 == d.int64 do
     throw "get_warp source and destination dtypes differ"
   let some c := PutVec.chunk s.dtype s.int64 | throw "unsupported get_warp dtype"
+  unless n % c = 0 do throw "get_warp size is not a multiple of 16 bytes"
   let peerArg := GetWarpCut.arg? args `src_pe 3
   let pe ← q.peArg peerArg
   -- `GetOpNode::is_distributed`: only the literal `-1` is local.
@@ -195,19 +205,19 @@ noncomputable def getWarpPlan (q : Cursor) (a : Agent) (args : List Argument) :
   let d0 ← MemCut.peer a q.names d.base none
   unless s0.offset % c = 0 && d0.offset % c = 0 do throw "get_warp range is not 16-byte aligned"
   unless PutCut.disjoint s0 d0 n do throw "get_warp ranges are not disjoint"
-  return ⟨s0, d0, n⟩
+  return (⟨s0, d0, n⟩, c)
 
-/-- One event of thread `t`'s lane `t % 32` in a block of whole 32-thread warps
-(`SyncCut.threadsOf`, `B % 32 = 0`, `t < B`). The reserved bindings and resumption are those
-of `resolvePutWarp`. -/
+/-- One event of thread `t`'s lane `t % 32` (`GetWarpCut.elems c P.size (t % 32)`) in a block
+of whole 32-thread warps (`SyncCut.threadsOf`, `B % 32 = 0`, `t < B`). The reserved bindings
+and resumption are those of `resolvePutWarpVec`. -/
 noncomputable def resolveGetWarp (q : Cursor) (s : Statement) (a : Agent) (args : List Argument) :
     Except String (Next (Except String Cursor)) := do
   let .thread _ _ t := a | throw "get_warp needs a thread agent"
   let B ← SyncCut.threadsOf q.names
   unless B % 32 = 0 do throw "get_warp needs a block of whole warps"
   unless t < B do throw "get_warp thread outside the block"
-  let P ← q.putDone.getWarpPlan a args
-  GetWarpCut.step a P (t % 32) (← PutCut.stepOf q.names)
+  let (P, c) ← q.putDone.getWarpPlan a args
+  GetWarpCut.step a P (GetWarpCut.elems c P.size (t % 32)) (← PutCut.stepOf q.names)
     (q.names.lookup PutCut.valueName) (q.putNext s) q.putDone
 
 /-- Additive cut resolver extending untouched `Cursor.resolveCut` with `T.get_warp`
