@@ -993,6 +993,8 @@ globs = [
   "tests.lean.TileScaleGetBlockRaceAndLoop",
   "tests.lean.TileScaleCursorMultimem",
   "tests.lean.TileScaleLocalNormalCopy",
+  "tests.lean.TileScaleSwizzle2d",
+  "tests.lean.TileScaleTileOriginCopy",
   "tests.lean.TileScaleThreadReturn",
   "tests.lean.TileScaleThreadReturnLaunch",
   "tests.lean.TileScaleScalarRewrite",
