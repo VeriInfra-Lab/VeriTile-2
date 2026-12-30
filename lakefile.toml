@@ -1016,6 +1016,7 @@ globs = [
   "tests.lean.TileScalePutBlockCutMeta",
   "tests.lean.TileScaleThreadReturn",
   "tests.lean.TileScaleScalarRewrite",
+  "tests.lean.TileScaleCastRewrite",
   "tests.lean.TileScaleLoopControl",
   "tests.lean.TileScaleArgs",
   "tests.lean.TileLangSync",
