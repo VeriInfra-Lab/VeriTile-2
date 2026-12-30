@@ -39,8 +39,10 @@ body consists of exactly four statements:
   of the extracted body after the bench-local rewrite `promoteLocalRank` (`promotedBody`) and a
   hand-written `#threads` prefix (`launchBody`), with hand-supplied launch arguments
   (`numRanks = 2`, exact 1D grid `[numBlocks]`, `threads`) via bench-local `boundLaunchWithP2P`
-  (not the front end's `UnifiedLaunch` / `rewrittenLaunchAt`). No equivalence between
-  `promotedBody` and `verbatimBody` is claimed.
+  (not the front end's `UnifiedLaunch` / `rewrittenLaunchAt`). Observable-event equivalence
+  between `promotedBody` and `verbatimBody` (relative to the bench-local `uint64` cell model) is
+  proved separately in `bench.tilelang.p2p.PromoteLocalRankEquiv`
+  (`p2pVerbatimLaunch_bisim_p2pGenLaunch`).
 - **Exact-divisibility grid restriction (`M mod block_M = 0`)**: `p2pScaleArgs` sets the 1D tensor
   extent to `M = numBlocks * block_M` with exact grid `[numBlocks]`, restricting attention to
   `M mod block_M = 0`. The pin's `T.ceildiv(M, block_M)` grid also admits a partial last block,
@@ -209,8 +211,9 @@ def substZeroIndexStmt (nm : Name) : Statement → Statement
 
 /-- Bench-local AST rewrite promoting the 1-element thread-local rank pattern
 `nm = T.alloc_local([1], _); nm[0] = T.get_rank(); rest` to
-`nm = T.get_rank(); rest[nm[0] := nm]`. No equivalence between the promoted body and the
-verbatim body is claimed. -/
+`nm = T.get_rank(); rest[nm[0] := nm]`. Observable-event equivalence between the promoted body
+and the verbatim body (relative to the bench-local `uint64` cell model) is proved separately in
+`bench.tilelang.p2p.PromoteLocalRankEquiv` (`p2pVerbatimLaunch_bisim_p2pGenLaunch`). -/
 def promoteLocalRank : List Statement → List Statement
   | .assign (.variable nm) (.call `T.alloc_local [.pos (.list [.integer 1]), _]) ::
     .assign (.index nm' [.atIndex (.integer 0)]) (.call `T.get_rank []) :: rest =>
@@ -665,8 +668,9 @@ theorem p2pThreads_at (numBlocks block_M threads : Nat) (pe : Fin 2) (bx : Fin n
 `UnifiedLaunch`/`rewrittenLaunchAt`) on `launchBody` (the bench-local `promoteLocalRank` rewrite
 of `verbatimBody` plus a hand-written `#threads` prefix), with hand-supplied launch arguments
 (`numRanks = 2`, exact grid `[numBlocks]`, `threads`, requiring `M mod block_M = 0`; partial last
-blocks from `T.ceildiv(M, block_M)` are not modeled). No equivalence between `promotedBody` and
-`verbatimBody` is claimed. -/
+blocks from `T.ceildiv(M, block_M)` are not modeled). Observable-event equivalence between
+`promotedBody` and `verbatimBody` (relative to the bench-local `uint64` cell model) is proved
+separately in `bench.tilelang.p2p.PromoteLocalRankEquiv` (`p2pVerbatimLaunch_bisim_p2pGenLaunch`). -/
 noncomputable def p2pGenLaunch (numBlocks block_M threads : Nat) (w : CellWrites) (σ : DistState) :
     Dist.Launch (Except String Cursor) :=
   boundLaunchWithP2P (p2pEnv w) σ (p2pThreads numBlocks block_M threads) launchBody []
