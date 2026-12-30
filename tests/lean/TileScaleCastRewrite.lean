@@ -10,23 +10,34 @@ Covers:
    `recv_expert_begin <= T.cast(idx_value, "int32") and T.cast(idx_value, "int32") < recv_expert_end`
    on `.int64` `idx_value`: in-range match (`true`), in-range miss (`false`), boundary values
    `-2^31` and `2^31 - 1` succeed, while raw unrewritten expression fails closed.
-2. **D4/D5 `T.cast(peer_stage[0, 0], accum_dtype)`** with `dtypeAliases := [(`accum_dtype, "float32")]`
-   on both `.fp16` and `.bf16` cells under `RoundingModel.triv`, plus mixed
-   `fp16 + T.cast(bf16, "float32")` succeeding where raw `fp16 + bf16` fails.
-3. **`T.Cast(T.int32, x)` and `T.Cast(T.float32, x)`** (swapped arg order), plus `int64` casts.
+2. **Comparison-operand `int32` spellings and `int64` casts**:
+   `T.cast(x, "int32")`, `T.Cast(T.int32, x)`, `T.cast(x, T.int32)`, `T.Cast("int32", x)` across
+   all six comparisons (`==`, `!=`, `<`, `<=`, `>`, `>=`), plus `int64` casts (`T.cast(x, "int64")`,
+   `T.Cast(T.int64, x)`) including conservative fail-closed overflow on `.integer` multiplication.
+3. **Negative controls (exact error strings):**
+   - Non-comparison `int32` casts stay untouched and fail closed with
+     `.error "unsupported scalar expression"`:
+     - `T.cast(idx_value, "int32") + 2147483647` on `idx_value := .int64 1` (proved theorem).
+     - `T.Cast(T.int32, idx_value) * 2` on `idx_value := .int64 1` (proved theorem).
+     - Standalone `T.cast(idx_value, "int32")`, arithmetic nested inside comparison
+       (`T.cast(idx_value, "int32") + 1 < 10`), and `-`, `//`, `%`.
+   - Floating-point casts (`T.cast(x, "float32")`, `T.Cast(T.float32, x)`, `"float16"`,
+     `"bfloat16"`) stay untouched and fail closed with `.error "unsupported scalar expression"`
+     (proved theorems for `"float32"` and `T.float32`).
+   - Extra keyword arguments (`T.cast(idx_value, "int32", sat=False)`) and variable dtype aliases
+     (`accum_dtype`, `unknown_dtype`) stay untouched even in comparison positions and fail closed
+     with `.error "unsupported scalar expression"`.
+   - `idx_value = 2^31` and `idx_value = -2^31 - 1` in comparisons ->
+     `.error "signed int32 overflow"`.
+   - `0 <= T.cast(bf16_val, "int32")` -> `.error "unsupported operator on floating operands"`.
+   - `0 <= T.cast(true, "int32")` -> `.error "incompatible scalar operands"`.
+   - `0 <= T.cast(val[0], "int32")` on a `TileDType.nat` (`uint32`) buffer fails closed with
+     `.error "unsupported buffer element dtype"`.
 4. **End-to-end launch witnesses:** `rewrittenLaunchAtWithCast` and `unrollThreadLaunchLibWithCast`
    on a K25-style branch guard with `T.cast(idx_value, "int32")` + `T.st` (both taken and untaken
    branches, exact emitted store event, plus refusal without cast rewrite), cast-free definitional
    equality, and concrete `FootprintSound` / `program_frame` witnesses.
-5. **Negative controls (exact error strings):**
-   - `idx_value = 2^31` and `idx_value = -2^31 - 1` -> `.error "signed int32 overflow"`.
-   - `T.cast(bf16_val, "int32")` -> `.error "unsupported operator on floating operands"`.
-   - `T.cast(true, "int32")` -> `.error "incompatible scalar operands"`.
-   - Narrowing / unsupported casts (`"float16"`, `"bfloat16"`, `"uint32"`, unresolved `unknown_dtype`)
-     stay untouched and fail closed with `.error "unsupported scalar expression"`.
-   - `T.cast(val[0], "int32")` on a `TileDType.nat` (`uint32`) buffer fails closed with
-     `.error "unsupported buffer element dtype"`.
-6. **Audits:** `#axiomsClean` on every `CastRewrite` theorem and key test witnesses, plus
+5. **Audits:** `#axiomsClean` on every `CastRewrite` theorem and key test witnesses, plus
    `#guard_msgs in #print_trust_assumptions` = `none`. -/
 
 namespace TileScaleCastRewriteTests
@@ -44,7 +55,7 @@ private def dd385Guard : Value :=
     (.binary .lt dd385Cast (.ident `recv_expert_end))
 
 private def dd385GuardRewritten : Value :=
-  CastRewrite.rewriteCastV [] dd385Guard
+  CastRewrite.rewriteCastV dd385Guard
 
 private def dd385Frame (lo hi idxVal : Int) : Expr.Frame :=
   { names := [(`recv_expert_begin, .integer lo), (`recv_expert_end, .integer hi),
@@ -77,117 +88,28 @@ private def evalInt32 (f : Expr.Frame) (v : Value) : Except String Int := do
 #guard decide (evalBool (dd385Frame 8 16 8) dd385GuardRewritten = .ok Bool.true)
 #guard decide (evalBool (dd385Frame 8 16 16) dd385GuardRewritten = .ok Bool.false)
 
--- Signed int32 boundary values `-2^31` and `2^31 - 1` succeed.
-#guard decide (evalInt64 (dd385Frame 0 10 (-2147483648)) (CastRewrite.rewriteCastV [] dd385Cast) =
-  .ok (-2147483648))
-#guard decide (evalInt64 (dd385Frame 0 10 2147483647) (CastRewrite.rewriteCastV [] dd385Cast) =
-  .ok 2147483647)
+-- Signed int32 boundary values `-2^31` and `2^31 - 1` succeed in comparisons.
 #guard decide (evalBool (dd385Frame (-2147483648) 2147483647 (-2147483648)) dd385GuardRewritten =
   .ok Bool.true)
 #guard decide (evalBool (dd385Frame (-2147483648) 2147483647 2147483647) dd385GuardRewritten =
   .ok Bool.false)
+#guard decide (evalBool (dd385Frame 0 10 (-2147483648))
+    (CastRewrite.rewriteCastV (.binary .eq dd385Cast (.binary .sub (.neg (.integer 2147483647)) (.integer 1)))) =
+  .ok Bool.true)
+#guard decide (evalBool (dd385Frame 0 10 2147483647)
+    (CastRewrite.rewriteCastV (.binary .eq dd385Cast (.integer 2147483647))) =
+  .ok Bool.true)
 
-/-! ## 2. Positive witness: D4/D5 `T.cast(peer_stage[0, 0], accum_dtype)` and mixed `fp16 + bf16` -/
-
-private def d45Aliases : List (Name × String) := [(`accum_dtype, "float32")]
-
-private def peerCellExpr : Value :=
-  .index `peer_stage [.atIndex (.integer 0), .atIndex (.integer 0)]
-
-private def d45CastExpr : Value :=
-  .call `T.cast [.pos peerCellExpr, .pos (.ident `accum_dtype)]
-
-private def d45CastRewritten : Value :=
-  CastRewrite.rewriteCastV d45Aliases d45CastExpr
-
-private theorem d45CastRewritten_eq :
-    d45CastRewritten = CastRewrite.castFloat32Expr peerCellExpr := by
-  simp [d45CastRewritten, d45CastExpr, peerCellExpr, d45Aliases,
-    CastRewrite.rewriteCastV, CastRewrite.rewriteCastArgs, CastRewrite.rewriteCastIdx,
-    CastRewrite.extractCast?, CastRewrite.targetDType?, CastRewrite.targetDTypeOfString,
-    CastRewrite.emitCast]
-
-private def peerAddr : Addr := ⟨.global 0, ⟨"peer_stage"⟩, 0⟩
-
-private noncomputable def peerFrame (dt : FloatDType) (r : ℝ) : Expr.Frame :=
-  let mem := (DistState.single default).putCell peerAddr
-    (MemCell.of dt.toTileDType (dt.ofReal r))
-  let reg : Expr.Region :=
-    { base := peerAddr, axes := Expr.denseAxes [2, 2], dtype := dt.toTileDType, int64 := Bool.false }
-  { names := [(`peer_stage, .region reg)]
-    fixed := [`peer_stage]
-    memory := mem
-    floats := some (Expr.Floats.real .triv) }
-
-private theorem peer_read_fp16 (r : ℝ) :
-    Expr.eval (peerFrame .fp16 r) peerCellExpr = .ok (.float .fp16 (some r)) := by
-  unfold peerFrame peerCellExpr
-  with_unfolding_all rfl
-
-private theorem peer_read_bf16 (r : ℝ) :
-    Expr.eval (peerFrame .bf16 r) peerCellExpr = .ok (.float .bf16 (some r)) := by
-  unfold peerFrame peerCellExpr
-  with_unfolding_all rfl
-
-/-- D4/D5 witness on `.fp16` `peer_stage[0, 0]` under `RoundingModel.triv`. -/
-theorem d45_cast_fp16_triv (r : ℝ) :
-    Expr.eval (peerFrame .fp16 r) d45CastRewritten = .ok (.float .fp32 (some r)) := by
-  rw [d45CastRewritten_eq, CastRewrite.eval_castFloat32_fp16 (R := .triv) rfl (peer_read_fp16 r)]
-  rfl
-
-/-- D4/D5 witness on `.bf16` `peer_stage[0, 0]` under `RoundingModel.triv`. -/
-theorem d45_cast_bf16_triv (r : ℝ) :
-    Expr.eval (peerFrame .bf16 r) d45CastRewritten = .ok (.float .fp32 (some r)) := by
-  rw [d45CastRewritten_eq, CastRewrite.eval_castFloat32_bf16 (R := .triv) rfl (peer_read_bf16 r)]
-  rfl
-
-private noncomputable def mixedFloatFrame (a b : ℝ) : Expr.Frame :=
-  { names := [(`x16, .float .fp16 (some a)), (`y16, .float .bf16 (some b))]
-    fixed := []
-    memory := DistState.single default
-    floats := some (Expr.Floats.real .triv) }
-
-/-- Raw `fp16 + bf16` fails closed in `Expr.eval`. -/
-theorem mixed_fp16_bf16_raw_fails (a b : ℝ) :
-    Expr.eval (mixedFloatFrame a b) (.binary .add (.ident `x16) (.ident `y16)) =
-      .error "float16 against bfloat16 needs an explicit cast" := by
-  unfold mixedFloatFrame
-  with_unfolding_all rfl
-
-/-- Mixed `fp16 + T.cast(bf16, "float32")` succeeds after `CastRewrite` and computes `a + b`
-in `.fp32` under `RoundingModel.triv`. -/
-theorem mixed_fp16_cast_bf16_succeeds (a b : ℝ) :
-    Expr.eval (mixedFloatFrame a b)
-      (CastRewrite.rewriteCastV []
-        (.binary .add (.ident `x16) (.call `T.cast [.pos (.ident `y16), .pos (.string "float32")]))) =
-      .ok (.float .fp32 (some (a + b))) := by
-  have hrew : CastRewrite.rewriteCastV []
-      (.binary .add (.ident `x16) (.call `T.cast [.pos (.ident `y16), .pos (.string "float32")])) =
-      .binary .add (.ident `x16) (CastRewrite.castFloat32Expr (.ident `y16)) := by
-    simp [CastRewrite.rewriteCastV, CastRewrite.rewriteCastArgs, CastRewrite.extractCast?,
-      CastRewrite.targetDType?, CastRewrite.targetDTypeOfString, CastRewrite.emitCast]
-  rw [hrew]
-  have hx : Expr.eval (mixedFloatFrame a b) (.ident `x16) = .ok (.float .fp16 (some a)) := by
-    unfold mixedFloatFrame; with_unfolding_all rfl
-  have hy0 : Expr.eval (mixedFloatFrame a b) (.ident `y16) = .ok (.float .bf16 (some b)) := by
-    unfold mixedFloatFrame; with_unfolding_all rfl
-  have hy : Expr.eval (mixedFloatFrame a b) (CastRewrite.castFloat32Expr (.ident `y16)) =
-      .ok (.float .fp32 (some b)) := by
-    rw [CastRewrite.eval_castFloat32_bf16 (R := .triv) rfl hy0]
-    rfl
-  rw [Expr.eval]
-  · rw [hx, hy]
-    unfold mixedFloatFrame
-    with_unfolding_all rfl
-  all_goals intro h; cases h
-
-/-! ## 3. Positive witness: `T.Cast(T.int32, x)`, `T.Cast(T.float32, x)`, and `int64` casts -/
+/-! ## 2. Positive witness: comparison-operand `int32` spellings and `int64` casts -/
 
 private def capCastInt32 : Value :=
   .call `T.Cast [.pos (.ident `T.int32), .pos (.ident `idx_value)]
 
-private def capCastFloat32 : Value :=
-  .call `T.Cast [.pos (.ident `T.float32), .pos (.ident `y16)]
+private def identCastInt32 : Value :=
+  .call `T.cast [.pos (.ident `idx_value), .pos (.ident `T.int32)]
+
+private def capStrCastInt32 : Value :=
+  .call `T.Cast [.pos (.string "int32"), .pos (.ident `idx_value)]
 
 private def castInt64ExprTest : Value :=
   .call `T.cast [.pos (.ident `recv_expert_begin), .pos (.string "int64")]
@@ -195,80 +117,223 @@ private def castInt64ExprTest : Value :=
 private def capCastInt64ExprTest : Value :=
   .call `T.Cast [.pos (.ident `T.int64), .pos (.ident `idx_value)]
 
-#guard CastRewrite.rewriteCastV [] capCastInt32 == CastRewrite.castInt32Expr (.ident `idx_value)
-#guard CastRewrite.rewriteCastV [] capCastFloat32 == CastRewrite.castFloat32Expr (.ident `y16)
-#guard decide (evalInt64 (dd385Frame 8 16 12) (CastRewrite.rewriteCastV [] capCastInt32) = .ok 12)
-#guard decide (evalInt32 (dd385Frame 8 16 12) (CastRewrite.rewriteCastV [] castInt64ExprTest) = .ok 8)
-#guard decide (evalInt64 (dd385Frame 8 16 12) (CastRewrite.rewriteCastV [] capCastInt64ExprTest) = .ok 12)
+-- All 4 `int32` cast spellings lower cleanly as direct operands of all 6 comparisons.
+#guard CastRewrite.rewriteCastV (.binary .lt capCastInt32 (.integer 16)) ==
+  .binary .lt (CastRewrite.castInt32Expr (.ident `idx_value)) (.integer 16)
+#guard decide (evalBool (dd385Frame 8 16 12)
+    (CastRewrite.rewriteCastV (.binary .lt capCastInt32 (.integer 16))) = .ok Bool.true)
+#guard decide (evalBool (dd385Frame 8 16 12)
+    (CastRewrite.rewriteCastV (.binary .le (.integer 8) identCastInt32)) = .ok Bool.true)
+#guard decide (evalBool (dd385Frame 8 16 12)
+    (CastRewrite.rewriteCastV (.binary .gt capStrCastInt32 (.integer 10))) = .ok Bool.true)
+#guard decide (evalBool (dd385Frame 8 16 12)
+    (CastRewrite.rewriteCastV (.binary .ge dd385Cast (.integer 12))) = .ok Bool.true)
+#guard decide (evalBool (dd385Frame 8 16 12)
+    (CastRewrite.rewriteCastV (.binary .eq capCastInt32 dd385Cast)) = .ok Bool.true)
+#guard decide (evalBool (dd385Frame 8 16 12)
+    (CastRewrite.rewriteCastV (.binary .ne capCastInt32 (.integer 13))) = .ok Bool.true)
 
-/-- Swapped-order `T.Cast(T.float32, y16)` widens `.bf16` to `.fp32` under `RoundingModel.triv`. -/
-theorem capCastFloat32_bf16_triv (a b : ℝ) :
-    Expr.eval (mixedFloatFrame a b) (CastRewrite.rewriteCastV [] capCastFloat32) =
-      .ok (.float .fp32 (some b)) := by
-  have hrew : CastRewrite.rewriteCastV [] capCastFloat32 =
-      CastRewrite.castFloat32Expr (.ident `y16) := by
-    simp [capCastFloat32, CastRewrite.rewriteCastV, CastRewrite.rewriteCastArgs,
-      CastRewrite.extractCast?, CastRewrite.targetDType?, CastRewrite.emitCast]
+-- `int64` casts lower everywhere and retain conservative overflow refusal on `.integer` inputs.
+#guard decide (evalInt32 (dd385Frame 8 16 12) (CastRewrite.rewriteCastV castInt64ExprTest) = .ok 8)
+#guard decide (evalInt64 (dd385Frame 8 16 12) (CastRewrite.rewriteCastV capCastInt64ExprTest) = .ok 12)
+
+private def int64MulOverflowProbe : Value :=
+  .binary .mul
+    (.call `T.cast [.pos (.ident `recv_expert_begin), .pos (.string "int64")])
+    (.call `T.cast [.pos (.ident `recv_expert_end), .pos (.string "int64")])
+
+-- Conservative fail-closed behavior: `T.cast(a, "int64") * T.cast(b, "int64")` on `.integer` values
+-- overflowing `2^31` is refused with `"signed int32 overflow"` (over-refusal only).
+#guard decide (evalInt32 (dd385Frame 100000 100000 0)
+    (CastRewrite.rewriteCastV int64MulOverflowProbe) = .error "signed int32 overflow")
+
+/-! ## 3. Negative controls (non-comparison `int32`, `float32`, kwargs, aliases, overflow, types) -/
+
+-- Exact probe: `idx_value := .int64 1`, `T.cast(idx_value, "int32") + 2147483647` must stay
+-- untouched and fail closed with `"unsupported scalar expression"`.
+private def int32AddProbe : Value :=
+  .binary .add dd385Cast (.integer 2147483647)
+
+/-- Non-comparison `T.cast(idx_value, "int32") + 2147483647` stays untouched by `rewriteCastV` and
+fails closed in `Expr.eval` with `"unsupported scalar expression"`. -/
+theorem neg_int32_add_probe :
+    CastRewrite.rewriteCastV int32AddProbe = int32AddProbe ∧
+    Expr.eval (dd385Frame 0 10 1) (CastRewrite.rewriteCastV int32AddProbe) =
+      .error "unsupported scalar expression" := by
+  have hrew : CastRewrite.rewriteCastV int32AddProbe = int32AddProbe := by
+    simp [int32AddProbe, dd385Cast, CastRewrite.rewriteCastV, CastRewrite.rewriteCastArgs,
+      CastRewrite.isComparisonOp, CastRewrite.extractCast?, CastRewrite.targetDType?,
+      CastRewrite.targetDTypeOfString]
+  refine ⟨hrew, ?_⟩
   rw [hrew]
-  have hy : Expr.eval (mixedFloatFrame a b) (.ident `y16) = .ok (.float .bf16 (some b)) := by
-    unfold mixedFloatFrame; with_unfolding_all rfl
-  rw [CastRewrite.eval_castFloat32_bf16 (R := .triv) rfl hy]
-  rfl
+  have hcast : Expr.eval (dd385Frame 0 10 1) dd385Cast =
+      .error "unsupported scalar expression" := by
+    unfold dd385Cast dd385Frame
+    with_unfolding_all rfl
+  unfold int32AddProbe
+  rw [Expr.eval]
+  · rw [hcast]; rfl
+  all_goals intro h; cases h
 
-/-! ## 4. Negative controls (exact error strings) -/
+-- Second arithmetic probe: `T.Cast(T.int32, idx_value) * 2` must stay untouched and fail closed.
+private def int32MulProbe : Value :=
+  .binary .mul capCastInt32 (.integer 2)
 
--- Out-of-range `.int64` (`2^31` and `-2^31 - 1`) fails closed with `"signed int32 overflow"`.
-#guard decide (evalInt64 (dd385Frame 0 10 2147483648) (CastRewrite.rewriteCastV [] dd385Cast) =
-  .error "signed int32 overflow")
-#guard decide (evalInt64 (dd385Frame 0 10 (-2147483649)) (CastRewrite.rewriteCastV [] dd385Cast) =
-  .error "signed int32 overflow")
+/-- Non-comparison `T.Cast(T.int32, idx_value) * 2` stays untouched by `rewriteCastV` and fails
+closed in `Expr.eval` with `"unsupported scalar expression"`. -/
+theorem neg_int32_mul_probe :
+    CastRewrite.rewriteCastV int32MulProbe = int32MulProbe ∧
+    Expr.eval (dd385Frame 0 10 1) (CastRewrite.rewriteCastV int32MulProbe) =
+      .error "unsupported scalar expression" := by
+  have hrew : CastRewrite.rewriteCastV int32MulProbe = int32MulProbe := by
+    simp [int32MulProbe, capCastInt32, CastRewrite.rewriteCastV, CastRewrite.rewriteCastArgs,
+      CastRewrite.isComparisonOp, CastRewrite.extractCast?, CastRewrite.targetDType?]
+  refine ⟨hrew, ?_⟩
+  rw [hrew]
+  unfold int32MulProbe capCastInt32 dd385Frame
+  with_unfolding_all rfl
+
+-- Other non-comparison positions for `int32` cast also stay untouched and fail closed.
+#guard CastRewrite.rewriteCastV dd385Cast == dd385Cast
+#guard CastRewrite.rewriteCastV capCastInt32 == capCastInt32
+#guard decide (evalInt32 (dd385Frame 0 10 1) (CastRewrite.rewriteCastV dd385Cast) =
+  .error "unsupported scalar expression")
+#guard decide (evalBool (dd385Frame 0 10 1)
+    (CastRewrite.rewriteCastV (.binary .lt (.binary .add dd385Cast (.integer 1)) (.integer 10))) =
+  .error "unsupported scalar expression")
+#guard decide (evalInt32 (dd385Frame 0 10 1)
+    (CastRewrite.rewriteCastV (.binary .sub dd385Cast (.integer 1))) =
+  .error "unsupported scalar expression")
+#guard decide (evalInt32 (dd385Frame 0 10 1)
+    (CastRewrite.rewriteCastV (.binary .floorDiv dd385Cast (.integer 2))) =
+  .error "unsupported scalar expression")
+#guard decide (evalInt32 (dd385Frame 0 10 1)
+    (CastRewrite.rewriteCastV (.binary .mod dd385Cast (.integer 2))) =
+  .error "unsupported scalar expression")
+
+-- Floating-point casts (`"float32"`, `T.float32`, `"float16"`, `"bfloat16"`) are refused here.
+private noncomputable def mixedFloatFrame (a b : ℝ) : Expr.Frame :=
+  { names := [(`x16, .float .fp16 (some a)), (`y16, .float .bf16 (some b))]
+    fixed := []
+    memory := DistState.single default
+    floats := some (Expr.Floats.real .triv) }
+
+private def castFloat32Str : Value :=
+  .call `T.cast [.pos (.ident `y16), .pos (.string "float32")]
+
+private def capCastFloat32Ident : Value :=
+  .call `T.Cast [.pos (.ident `T.float32), .pos (.ident `y16)]
+
+/-- `T.cast(y16, "float32")` stays untouched by `rewriteCastV` and fails closed with
+`"unsupported scalar expression"`. -/
+theorem neg_castFloat32_str_refused (a b : ℝ) :
+    CastRewrite.rewriteCastV castFloat32Str = castFloat32Str ∧
+    Expr.eval (mixedFloatFrame a b) (CastRewrite.rewriteCastV castFloat32Str) =
+      .error "unsupported scalar expression" := by
+  have hrew : CastRewrite.rewriteCastV castFloat32Str = castFloat32Str := by
+    simp [castFloat32Str, CastRewrite.rewriteCastV, CastRewrite.rewriteCastArgs,
+      CastRewrite.extractCast?, CastRewrite.targetDType?, CastRewrite.targetDTypeOfString]
+  refine ⟨hrew, ?_⟩
+  rw [hrew]
+  unfold castFloat32Str mixedFloatFrame
+  with_unfolding_all rfl
+
+/-- `T.Cast(T.float32, y16)` stays untouched by `rewriteCastV` and fails closed with
+`"unsupported scalar expression"`. -/
+theorem neg_capCastFloat32_ident_refused (a b : ℝ) :
+    CastRewrite.rewriteCastV capCastFloat32Ident = capCastFloat32Ident ∧
+    Expr.eval (mixedFloatFrame a b) (CastRewrite.rewriteCastV capCastFloat32Ident) =
+      .error "unsupported scalar expression" := by
+  have hrew : CastRewrite.rewriteCastV capCastFloat32Ident = capCastFloat32Ident := by
+    simp [capCastFloat32Ident, CastRewrite.rewriteCastV, CastRewrite.rewriteCastArgs,
+      CastRewrite.extractCast?, CastRewrite.targetDType?]
+  refine ⟨hrew, ?_⟩
+  rw [hrew]
+  unfold capCastFloat32Ident mixedFloatFrame
+  with_unfolding_all rfl
+
+-- Extra keyword argument `sat=False` stays untouched even inside a comparison and fails closed.
+private def castInt32SatFalse : Value :=
+  .call `T.cast [.pos (.ident `idx_value), .pos (.string "int32"),
+    .keyword `sat (.boolean Bool.false)]
+
+private def cmpCastInt32SatFalse : Value :=
+  .binary .le (.integer 0) castInt32SatFalse
+
+#guard CastRewrite.rewriteCastV castInt32SatFalse == castInt32SatFalse
+#guard CastRewrite.rewriteCastV cmpCastInt32SatFalse == cmpCastInt32SatFalse
+#guard decide (evalBool (dd385Frame 0 10 1) (CastRewrite.rewriteCastV cmpCastInt32SatFalse) =
+  .error "unsupported scalar expression")
+
+-- Out-of-range `.int64` (`2^31` and `-2^31 - 1`) in comparisons fails closed with
+-- `"signed int32 overflow"`.
 #guard decide (evalBool (dd385Frame 0 10 2147483648) dd385GuardRewritten =
   .error "signed int32 overflow")
-#guard decide (evalInt64 (dd385Frame 0 10 2147483648) (CastRewrite.rewriteCastV [] capCastInt32) =
+#guard decide (evalBool (dd385Frame 0 10 (-2147483649)) dd385GuardRewritten =
+  .error "signed int32 overflow")
+#guard decide (evalBool (dd385Frame 0 10 2147483648)
+    (CastRewrite.rewriteCastV (.binary .lt capCastInt32 (.integer 10))) =
+  .error "signed int32 overflow")
+#guard decide (evalBool (dd385Frame 0 10 (-2147483649))
+    (CastRewrite.rewriteCastV (.binary .lt capCastInt32 (.integer 10))) =
   .error "signed int32 overflow")
 
-/-- `T.cast(bf16_val, "int32")` fails closed with `"unsupported operator on floating operands"`. -/
-theorem neg_castInt32_bf16 (a b : ℝ) :
+/-- `0 <= T.cast(bf16_val, "int32")` fails closed with `"unsupported operator on floating operands"`. -/
+theorem neg_castInt32_bf16_in_cmp (a b : ℝ) :
     Expr.eval (mixedFloatFrame a b)
-      (CastRewrite.rewriteCastV [] (.call `T.cast [.pos (.ident `y16), .pos (.string "int32")])) =
+      (CastRewrite.rewriteCastV
+        (.binary .le (.integer 0) (.call `T.cast [.pos (.ident `y16), .pos (.string "int32")]))) =
       .error "unsupported operator on floating operands" := by
-  have hrew : CastRewrite.rewriteCastV []
-      (.call `T.cast [.pos (.ident `y16), .pos (.string "int32")]) =
-      CastRewrite.castInt32Expr (.ident `y16) := by
-    simp [CastRewrite.rewriteCastV, CastRewrite.rewriteCastArgs, CastRewrite.extractCast?,
-      CastRewrite.targetDType?, CastRewrite.targetDTypeOfString, CastRewrite.emitCast]
+  have hrew : CastRewrite.rewriteCastV
+      (.binary .le (.integer 0) (.call `T.cast [.pos (.ident `y16), .pos (.string "int32")])) =
+      .binary .le (.integer 0) (CastRewrite.castInt32Expr (.ident `y16)) := by
+    simp [CastRewrite.rewriteCastV, CastRewrite.rewriteCastArgs, CastRewrite.isComparisonOp,
+      CastRewrite.rewriteDirectInt32, CastRewrite.extractCast?, CastRewrite.targetDType?,
+      CastRewrite.targetDTypeOfString]
   rw [hrew]
   have hy : Expr.eval (mixedFloatFrame a b) (.ident `y16) = .ok (.float .bf16 (some b)) := by
     unfold mixedFloatFrame; with_unfolding_all rfl
-  exact CastRewrite.eval_castInt32_float_error rfl hy
+  have herr := CastRewrite.eval_castInt32_float_error rfl hy
+  have h0 : Expr.eval (mixedFloatFrame a b) (.integer 0) = .ok (.integer 0) := by
+    with_unfolding_all rfl
+  rw [Expr.eval]
+  · rw [h0, herr]; rfl
+  all_goals intro h; cases h
 
--- `T.cast(true, "int32")` fails closed with `"incompatible scalar operands"`.
-#guard decide (evalInt32 (dd385Frame 0 10 0)
-    (CastRewrite.rewriteCastV [] (.call `T.cast [.pos (.boolean Bool.true), .pos (.string "int32")])) =
+-- `0 <= T.cast(true, "int32")` fails closed with `"incompatible scalar operands"`.
+#guard decide (evalBool (dd385Frame 0 10 0)
+    (CastRewrite.rewriteCastV
+      (.binary .le (.integer 0) (.call `T.cast [.pos (.boolean Bool.true), .pos (.string "int32")]))) =
   .error "incompatible scalar operands")
 
--- Narrowing / unsupported casts stay untouched and fail closed with `"unsupported scalar expression"`.
+-- Narrowing / unsupported casts and variable dtype aliases stay untouched and fail closed.
 private def narrowFp16 : Value :=
   .call `T.cast [.pos (.ident `idx_value), .pos (.string "float16")]
 private def narrowBf16 : Value :=
   .call `T.cast [.pos (.ident `idx_value), .pos (.string "bfloat16")]
 private def castUint32 : Value :=
   .call `T.cast [.pos (.ident `idx_value), .pos (.string "uint32")]
+private def castAccumAlias : Value :=
+  .call `T.cast [.pos (.ident `idx_value), .pos (.ident `accum_dtype)]
 private def castUnknownDType : Value :=
   .call `T.cast [.pos (.ident `idx_value), .pos (.ident `unknown_dtype)]
 
-#guard CastRewrite.rewriteCastV [] narrowFp16 == narrowFp16
-#guard CastRewrite.rewriteCastV [] narrowBf16 == narrowBf16
-#guard CastRewrite.rewriteCastV [] castUint32 == castUint32
-#guard CastRewrite.rewriteCastV [] castUnknownDType == castUnknownDType
+#guard CastRewrite.rewriteCastV narrowFp16 == narrowFp16
+#guard CastRewrite.rewriteCastV narrowBf16 == narrowBf16
+#guard CastRewrite.rewriteCastV castUint32 == castUint32
+#guard CastRewrite.rewriteCastV castAccumAlias == castAccumAlias
+#guard CastRewrite.rewriteCastV castUnknownDType == castUnknownDType
 
-#guard decide (evalInt32 (dd385Frame 0 10 1) (CastRewrite.rewriteCastV [] narrowFp16) =
+#guard decide (evalInt32 (dd385Frame 0 10 1) (CastRewrite.rewriteCastV narrowFp16) =
   .error "unsupported scalar expression")
-#guard decide (evalInt32 (dd385Frame 0 10 1) (CastRewrite.rewriteCastV [] narrowBf16) =
+#guard decide (evalInt32 (dd385Frame 0 10 1) (CastRewrite.rewriteCastV narrowBf16) =
   .error "unsupported scalar expression")
-#guard decide (evalInt32 (dd385Frame 0 10 1) (CastRewrite.rewriteCastV [] castUint32) =
+#guard decide (evalInt32 (dd385Frame 0 10 1) (CastRewrite.rewriteCastV castUint32) =
   .error "unsupported scalar expression")
-#guard decide (evalInt32 (dd385Frame 0 10 1) (CastRewrite.rewriteCastV [] castUnknownDType) =
+#guard decide (evalBool (dd385Frame 0 10 1)
+    (CastRewrite.rewriteCastV (.binary .le (.integer 0) castAccumAlias)) =
+  .error "unsupported scalar expression")
+#guard decide (evalInt32 (dd385Frame 0 10 1) (CastRewrite.rewriteCastV castUnknownDType) =
   .error "unsupported scalar expression")
 
 -- Honest `uint32` (`TileDType.nat`) boundary: `Expr.read` refuses reading a `.nat` buffer cell.
@@ -283,13 +348,14 @@ private def natBufFrame : Expr.Frame :=
     memory := mem
     floats := none }
 
-private def castNatCell : Value :=
-  .call `T.cast [.pos (.index `val [.atIndex (.integer 0)]), .pos (.string "int32")]
+private def castNatCellCmp : Value :=
+  .binary .le (.integer 0)
+    (.call `T.cast [.pos (.index `val [.atIndex (.integer 0)]), .pos (.string "int32")])
 
-#guard decide (evalInt32 natBufFrame (CastRewrite.rewriteCastV [] castNatCell) =
+#guard decide (evalBool natBufFrame (CastRewrite.rewriteCastV castNatCellCmp) =
   .error "unsupported buffer element dtype")
 
-/-! ## 5. End-to-end launch witnesses (`rewrittenLaunchAtWithCast` and `unrollThreadLaunchLibWithCast`) -/
+/-! ## 4. End-to-end launch witnesses (`rewrittenLaunchAtWithCast` and `unrollThreadLaunchLibWithCast`) -/
 
 private def cta0 : Cta := ⟨0, [0]⟩
 private def flagAddr : Addr := ⟨.global 0, ⟨"flag"⟩, 0⟩
@@ -336,12 +402,12 @@ private def k25BranchExpected : List Statement :=
       [stFlag] []]
 
 private theorem k25BranchRewritten_eq :
-    CastRewrite.rewriteCastL [] k25BranchBody = k25BranchExpected := by
+    CastRewrite.rewriteCastL k25BranchBody = k25BranchExpected := by
   simp [k25BranchBody, k25Prefix, dd385Guard, dd385Cast, k25BranchExpected, stFlag,
     CastRewrite.rewriteCastL, CastRewrite.rewriteCastS, CastRewrite.rewriteCastPlace,
     CastRewrite.rewriteCastV, CastRewrite.rewriteCastArgs, CastRewrite.rewriteCastIdx,
-    CastRewrite.extractCast?, CastRewrite.targetDType?, CastRewrite.targetDTypeOfString,
-    CastRewrite.emitCast]
+    CastRewrite.isComparisonOp, CastRewrite.rewriteDirectInt32,
+    CastRewrite.extractCast?, CastRewrite.targetDType?, CastRewrite.targetDTypeOfString]
 
 private def σTaken : DistState := (DistState.single default).putCell idxAddr (MemCell.of .int 10)
 private def σUntaken : DistState := (DistState.single default).putCell idxAddr (MemCell.of .int 20)
@@ -351,7 +417,7 @@ private theorem k25BranchExpected_launchBody :
   rfl
 
 private theorem k25BranchRewritten_launchBody :
-    Nested.launchBody [] (CastRewrite.rewriteCastL [] k25BranchBody) =
+    Nested.launchBody [] (CastRewrite.rewriteCastL k25BranchBody) =
       .ok (none, k25BranchExpected) := by
   rw [k25BranchRewritten_eq]
   exact k25BranchExpected_launchBody
@@ -393,10 +459,10 @@ private def isFinish : Next (Except String Cursor) → Bool
   | _ => Bool.false
 
 private theorem k25Taken_start (plan : Ops.FillPlan) (env : Launch Unit) :
-    (CastRewrite.rewrittenLaunchAtWithCast [] plan env σTaken
+    (CastRewrite.rewrittenLaunchAtWithCast plan env σTaken
       (singleThread k25Args) [] k25BranchBody []).start k25Args.threadAgent =
       some k25TakenStart := by
-  have h := CastRewrite.rewrittenLaunchAtWithCast_start_pre (dtypeAliases := [])
+  have h := CastRewrite.rewrittenLaunchAtWithCast_start_pre
     (plan := plan) (env := env) (σ := σTaken)
     (threads := singleThread k25Args) (outer := []) (body := k25BranchBody)
     (signals := []) (floats := none) (a := k25Args)
@@ -408,10 +474,10 @@ private theorem k25Taken_start (plan : Ops.FillPlan) (env : Launch Unit) :
   rfl
 
 private theorem k25Untaken_start (plan : Ops.FillPlan) (env : Launch Unit) :
-    (CastRewrite.rewrittenLaunchAtWithCast [] plan env σUntaken
+    (CastRewrite.rewrittenLaunchAtWithCast plan env σUntaken
       (singleThread k25Args) [] k25BranchBody []).start k25Args.threadAgent =
       some k25UntakenStart := by
-  have h := CastRewrite.rewrittenLaunchAtWithCast_start_pre (dtypeAliases := [])
+  have h := CastRewrite.rewrittenLaunchAtWithCast_start_pre
     (plan := plan) (env := env) (σ := σUntaken)
     (threads := singleThread k25Args) (outer := []) (body := k25BranchBody)
     (signals := []) (floats := none) (a := k25Args)
@@ -426,7 +492,7 @@ private theorem k25Untaken_start (plan : Ops.FillPlan) (env : Launch Unit) :
 segment succeeds, and `.next` emits the exact sys-release `T.st` store of `1` to `flag[0]`,
 continuing with `[]`. -/
 theorem k25_rewrittenLaunchAtWithCast_taken (plan : Ops.FillPlan) (env : Launch Unit) :
-    let L := CastRewrite.rewrittenLaunchAtWithCast [] plan env σTaken
+    let L := CastRewrite.rewrittenLaunchAtWithCast plan env σTaken
       (singleThread k25Args) [] k25BranchBody []
     let prog := L.program k25Args.threadAgent
     L.start k25Args.threadAgent = some k25TakenStart ∧
@@ -434,7 +500,7 @@ theorem k25_rewrittenLaunchAtWithCast_taken (plan : Ops.FillPlan) (env : Launch 
     nextStoreInfo (prog.next k25TakenStart σTaken) =
       some (k25Args.threadAgent, .access .store flagAddr (.atomic .sys .release),
         MemCell.of .int 1, some []) := by
-  have hprog := CastRewrite.rewrittenLaunchAtWithCast_program (dtypeAliases := [])
+  have hprog := CastRewrite.rewrittenLaunchAtWithCast_program
     (plan := plan) (env := env) (σ := σTaken)
     (threads := singleThread k25Args) (outer := []) (body := k25BranchBody)
     (signals := []) (floats := none) (a := k25Args)
@@ -446,13 +512,13 @@ theorem k25_rewrittenLaunchAtWithCast_taken (plan : Ops.FillPlan) (env : Launch 
 /-- **Untaken branch on `rewrittenLaunchAtWithCast`**: launch starts at the cast-rewritten cursor,
 segment succeeds, and `.next` finishes without emitting a store. -/
 theorem k25_rewrittenLaunchAtWithCast_untaken (plan : Ops.FillPlan) (env : Launch Unit) :
-    let L := CastRewrite.rewrittenLaunchAtWithCast [] plan env σUntaken
+    let L := CastRewrite.rewrittenLaunchAtWithCast plan env σUntaken
       (singleThread k25Args) [] k25BranchBody []
     let prog := L.program k25Args.threadAgent
     L.start k25Args.threadAgent = some k25UntakenStart ∧
     (prog.segment k25UntakenStart).run σUntaken = some σUntaken ∧
     isFinish (prog.next k25UntakenStart σUntaken) = Bool.true := by
-  have hprog := CastRewrite.rewrittenLaunchAtWithCast_program (dtypeAliases := [])
+  have hprog := CastRewrite.rewrittenLaunchAtWithCast_program
     (plan := plan) (env := env) (σ := σUntaken)
     (threads := singleThread k25Args) (outer := []) (body := k25BranchBody)
     (signals := []) (floats := none) (a := k25Args)
@@ -481,7 +547,7 @@ branch, segment succeeds, and `.next` emits the exact sys-release `T.st` store e
 theorem k25_unrollThreadLaunchLibWithCast_taken (plan : Ops.FillPlan) (env : Launch Unit) :
     let lib : ScaleArgs → Ops.Library :=
       fun a => Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding plan
-    let L := CastRewrite.unrollThreadLaunchLibWithCast [] env σTaken
+    let L := CastRewrite.unrollThreadLaunchLibWithCast env σTaken
       (singleThread k25Args) k25BranchBody [] none lib
     L.start k25Args.threadAgent = some k25TakenStart ∧
     ((L.program k25Args.threadAgent).segment k25TakenStart).run σTaken = some σTaken ∧
@@ -489,7 +555,7 @@ theorem k25_unrollThreadLaunchLibWithCast_taken (plan : Ops.FillPlan) (env : Lau
       some (k25Args.threadAgent, .access .store flagAddr (.atomic .sys .release),
         MemCell.of .int 1, some []) := by
   dsimp only
-  have hstart : (CastRewrite.unrollThreadLaunchLibWithCast [] env σTaken
+  have hstart : (CastRewrite.unrollThreadLaunchLibWithCast env σTaken
       (singleThread k25Args) k25BranchBody [] none
       (fun a => Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding
         plan)).start k25Args.threadAgent = some k25TakenStart := by
@@ -501,7 +567,7 @@ theorem k25_unrollThreadLaunchLibWithCast_taken (plan : Ops.FillPlan) (env : Lau
       (by simp [singleThread]) k25BranchExpected_uniform
     rw [h, WarpShuffle.generatedStart_none (by decide +kernel) (by decide +kernel)]
     rfl
-  have hprog : (CastRewrite.unrollThreadLaunchLibWithCast [] env σTaken
+  have hprog : (CastRewrite.unrollThreadLaunchLibWithCast env σTaken
       (singleThread k25Args) k25BranchBody [] none
       (fun a => Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding
         plan)).program k25Args.threadAgent =
@@ -517,13 +583,13 @@ theorem k25_unrollThreadLaunchLibWithCast_taken (plan : Ops.FillPlan) (env : Lau
 theorem k25_unrollThreadLaunchLibWithCast_untaken (plan : Ops.FillPlan) (env : Launch Unit) :
     let lib : ScaleArgs → Ops.Library :=
       fun a => Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding plan
-    let L := CastRewrite.unrollThreadLaunchLibWithCast [] env σUntaken
+    let L := CastRewrite.unrollThreadLaunchLibWithCast env σUntaken
       (singleThread k25Args) k25BranchBody [] none lib
     L.start k25Args.threadAgent = some k25UntakenStart ∧
     ((L.program k25Args.threadAgent).segment k25UntakenStart).run σUntaken = some σUntaken ∧
     isFinish ((L.program k25Args.threadAgent).next k25UntakenStart σUntaken) = Bool.true := by
   dsimp only
-  have hstart : (CastRewrite.unrollThreadLaunchLibWithCast [] env σUntaken
+  have hstart : (CastRewrite.unrollThreadLaunchLibWithCast env σUntaken
       (singleThread k25Args) k25BranchBody [] none
       (fun a => Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding
         plan)).start k25Args.threadAgent = some k25UntakenStart := by
@@ -535,7 +601,7 @@ theorem k25_unrollThreadLaunchLibWithCast_untaken (plan : Ops.FillPlan) (env : L
       (by simp [singleThread]) k25BranchExpected_uniform
     rw [h, WarpShuffle.generatedStart_none (by decide +kernel) (by decide +kernel)]
     rfl
-  have hprog : (CastRewrite.unrollThreadLaunchLibWithCast [] env σUntaken
+  have hprog : (CastRewrite.unrollThreadLaunchLibWithCast env σUntaken
       (singleThread k25Args) k25BranchBody [] none
       (fun a => Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding
         plan)).program k25Args.threadAgent =
@@ -547,31 +613,31 @@ theorem k25_unrollThreadLaunchLibWithCast_untaken (plan : Ops.FillPlan) (env : L
   · rw [hprog]; rfl'
   · rw [hprog]; rfl'
 
-/-! ## 6. Cast-free identity, `FootprintSound`, and `program_frame` witnesses -/
+/-! ## 5. Cast-free identity, `FootprintSound`, and `program_frame` witnesses -/
 
 private def castFreeBody : List Statement := [stFlag]
 
 /-- Cast-free bodies are definitionally unchanged on `rewrittenLaunchAtWithCast`. -/
-theorem castFree_rewrittenLaunchAt_eq (aliases : List (Name × String)) (plan : Ops.FillPlan)
+theorem castFree_rewrittenLaunchAt_eq (plan : Ops.FillPlan)
     (env : Launch Unit) (σ : DistState) (threads : Agent → Option ScaleArgs)
     (outer signals : List Name) :
-    CastRewrite.rewrittenLaunchAtWithCast aliases plan env σ threads outer castFreeBody signals =
+    CastRewrite.rewrittenLaunchAtWithCast plan env σ threads outer castFreeBody signals =
       Nested.rewrittenLaunchAt plan env σ threads outer castFreeBody signals :=
   CastRewrite.rewrittenLaunchAtWithCast_of_not_hasCast (by decide +kernel)
 
 /-- Cast-free bodies are definitionally unchanged on `unrollThreadLaunchLibWithCast`. -/
-theorem castFree_unrollThreadLaunchLib_eq (aliases : List (Name × String))
+theorem castFree_unrollThreadLaunchLib_eq
     (env : Launch Unit) (σ : DistState) (threads : Agent → Option ScaleArgs)
     (signals : List Name) (lib : ScaleArgs → Ops.Library) :
-    CastRewrite.unrollThreadLaunchLibWithCast aliases env σ threads castFreeBody signals none lib =
+    CastRewrite.unrollThreadLaunchLibWithCast env σ threads castFreeBody signals none lib =
       Unroll.threadLaunchLib env σ threads castFreeBody signals none lib :=
   CastRewrite.unrollThreadLaunchLibWithCast_of_not_hasCast (by decide +kernel)
 
 /-- Cast-free bodies are definitionally unchanged on `unrollThreadLaunchWithCast`. -/
-theorem castFree_unrollThreadLaunch_eq (aliases : List (Name × String))
+theorem castFree_unrollThreadLaunch_eq
     (env : Launch Unit) (σ : DistState) (threads : Agent → Option ScaleArgs)
     (signals : List Name) :
-    CastRewrite.unrollThreadLaunchWithCast aliases env σ threads castFreeBody signals =
+    CastRewrite.unrollThreadLaunchWithCast env σ threads castFreeBody signals =
       Unroll.threadLaunch env σ threads castFreeBody signals :=
   CastRewrite.unrollThreadLaunchWithCast_of_not_hasCast (by decide +kernel)
 
@@ -580,7 +646,7 @@ theorem k25_rewrittenLaunchAtWithCast_footprintSound (plan : Ops.FillPlan) (env 
     (actor : Agent) (pc : Except String Cursor)
     (hs : ∀ a p, singleThread k25Args actor = some a → pc = .ok p →
       Expr.Scoped a.threadAgent p.names) :
-    (((CastRewrite.rewrittenLaunchAtWithCast [] plan env σTaken
+    (((CastRewrite.rewrittenLaunchAtWithCast plan env σTaken
       (singleThread k25Args) [] k25BranchBody []).program actor).segment pc).FootprintSound :=
   CastRewrite.rewrittenLaunchAtWithCast_footprints k25BranchRewritten_launchBody actor pc hs
 
@@ -588,7 +654,7 @@ theorem k25_rewrittenLaunchAtWithCast_footprintSound (plan : Ops.FillPlan) (env 
 theorem k25_unrollThreadLaunchLibWithCast_footprintSound (plan : Ops.FillPlan) (env : Launch Unit)
     (pc : Except String Cursor)
     (hs : ∀ p, pc = .ok p → Expr.Scoped k25Args.threadAgent p.names) :
-    (((CastRewrite.unrollThreadLaunchLibWithCast [] env σTaken (singleThread k25Args)
+    (((CastRewrite.unrollThreadLaunchLibWithCast env σTaken (singleThread k25Args)
       k25BranchBody [] none
       (fun a => Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding
         plan)).program k25Args.threadAgent).segment pc).FootprintSound :=
@@ -598,39 +664,34 @@ theorem k25_unrollThreadLaunchLibWithCast_footprintSound (plan : Ops.FillPlan) (
 /-- Concrete `program_frame` witness on `rewrittenLaunchAtWithCast` for `k25BranchBody`. -/
 theorem k25_rewrittenLaunchAtWithCast_frame (plan : Ops.FillPlan) (env : Launch Unit)
     {p : Cursor} (hs : Expr.Scoped k25Args.threadAgent p.names) {σ₁ τ σ' : DistState}
-    (hrun : (((CastRewrite.rewrittenLaunchAtWithCast [] plan env σTaken
+    (hrun : (((CastRewrite.rewrittenLaunchAtWithCast plan env σTaken
         (singleThread k25Args) [] k25BranchBody []).program
         k25Args.threadAgent).segment (.ok p)).run σ₁ = some σ')
     (hag : DistState.AgreesOn
-      ((((CastRewrite.rewrittenLaunchAtWithCast [] plan env σTaken
+      ((((CastRewrite.rewrittenLaunchAtWithCast plan env σTaken
           (singleThread k25Args) [] k25BranchBody []).program
           k25Args.threadAgent).segment (.ok p)).reads σ₁) σ₁ τ)
     (hl : DistState.SameLocal k25Args.threadAgent σ₁ τ) :
-    (∀ q, q ∉ (((CastRewrite.rewrittenLaunchAtWithCast [] plan env σTaken
+    (∀ q, q ∉ (((CastRewrite.rewrittenLaunchAtWithCast plan env σTaken
         (singleThread k25Args) [] k25BranchBody []).program
         k25Args.threadAgent).segment (.ok p)).writes σ₁ → σ'.cell q = σ₁.cell q) ∧
-    ((CastRewrite.rewrittenLaunchAtWithCast [] plan env σTaken
+    ((CastRewrite.rewrittenLaunchAtWithCast plan env σTaken
         (singleThread k25Args) [] k25BranchBody []).program
         k25Args.threadAgent).next (.ok p) τ =
-      ((CastRewrite.rewrittenLaunchAtWithCast [] plan env σTaken
+      ((CastRewrite.rewrittenLaunchAtWithCast plan env σTaken
           (singleThread k25Args) [] k25BranchBody []).program
           k25Args.threadAgent).next (.ok p) σ₁ := by
   have hf := CastRewrite.rewrittenLaunchAtWithCast_program_frame k25BranchRewritten_launchBody
     (by simp [singleThread]) hs hrun hag hl
   exact ⟨hf.1, hf.2.2.2.2⟩
 
-/-! ## 7. Axiom & trust-assumption audits -/
+/-! ## 6. Axiom & trust-assumption audits -/
 
 #axiomsClean CastRewrite.rewriteCastV_of_not_hasCast
 #axiomsClean CastRewrite.rewriteCastL_of_not_hasCast
 #axiomsClean CastRewrite.rewriteCastV_unsupported_unchanged
-#axiomsClean CastRewrite.eval_castFloat32_fp16
-#axiomsClean CastRewrite.eval_castFloat32_bf16
-#axiomsClean CastRewrite.eval_castFloat32_fp32
-#axiomsClean CastRewrite.eval_castFloat32_int
-#axiomsClean CastRewrite.eval_castFloat32_int64
-#axiomsClean CastRewrite.eval_castFloat32_bool_error
-#axiomsClean CastRewrite.eval_castFloat32_noFloats_error
+#axiomsClean CastRewrite.rewriteCastV_int32_outside_cmp_unchanged
+#axiomsClean CastRewrite.rewriteDirectInt32_unsupported_unchanged
 #axiomsClean CastRewrite.eval_castInt32_int
 #axiomsClean CastRewrite.eval_castInt32_int64_inRange
 #axiomsClean CastRewrite.eval_castInt32_int64_overflow
@@ -652,11 +713,11 @@ theorem k25_rewrittenLaunchAtWithCast_frame (plan : Ops.FillPlan) (env : Launch 
 #axiomsClean CastRewrite.unrollThreadLaunchWithCast_of_not_hasCast
 #axiomsClean CastRewrite.unrollThreadLaunchWithCast_sound_lib
 #axiomsClean CastRewrite.unrollThreadLaunchWithCast_program_frame
-#axiomsClean d45_cast_fp16_triv
-#axiomsClean d45_cast_bf16_triv
-#axiomsClean mixed_fp16_cast_bf16_succeeds
-#axiomsClean capCastFloat32_bf16_triv
-#axiomsClean neg_castInt32_bf16
+#axiomsClean neg_int32_add_probe
+#axiomsClean neg_int32_mul_probe
+#axiomsClean neg_castFloat32_str_refused
+#axiomsClean neg_capCastFloat32_ident_refused
+#axiomsClean neg_castInt32_bf16_in_cmp
 #axiomsClean k25_rewrittenLaunchAtWithCast_taken
 #axiomsClean k25_rewrittenLaunchAtWithCast_untaken
 #axiomsClean k25_without_cast_fails
@@ -672,10 +733,16 @@ info: Trust assumptions used by CastRewrite.eval_castInt32_int64_overflow:
 #guard_msgs in #print_trust_assumptions CastRewrite.eval_castInt32_int64_overflow
 
 /--
-info: Trust assumptions used by CastRewrite.eval_castFloat32_bf16:
+info: Trust assumptions used by neg_int32_add_probe:
   none
 -/
-#guard_msgs in #print_trust_assumptions CastRewrite.eval_castFloat32_bf16
+#guard_msgs in #print_trust_assumptions neg_int32_add_probe
+
+/--
+info: Trust assumptions used by neg_castFloat32_str_refused:
+  none
+-/
+#guard_msgs in #print_trust_assumptions neg_castFloat32_str_refused
 
 /--
 info: Trust assumptions used by CastRewrite.rewrittenLaunchAtWithCast_program_frame:
@@ -688,11 +755,5 @@ info: Trust assumptions used by k25_rewrittenLaunchAtWithCast_taken:
   none
 -/
 #guard_msgs in #print_trust_assumptions k25_rewrittenLaunchAtWithCast_taken
-
-/--
-info: Trust assumptions used by d45_cast_bf16_triv:
-  none
--/
-#guard_msgs in #print_trust_assumptions d45_cast_bf16_triv
 
 end TileScaleCastRewriteTests

@@ -5,18 +5,19 @@ import VeriTile.TileLang.Scale.CursorMetaWorker
 `Nested` / `Unroll` launch composition.
 
 Leaves `DSL/Expr.lean`, `ScalarRewrite.lean`, `LaunchRewrite.lean`, and every signed/frozen
-definition untouched. Rewrites both `T.cast(val, dtype)` and `T.Cast(dtype, val)` (with optional
-`dtypeAliases` such as `(`accum_dtype, "float32")` for D4/D5 `T.cast(peer_stage[i, j], accum_dtype)`)
-for three admitted widening / range-checked target dtypes:
+definition untouched. Rewrites both `T.cast(val, dtype)` and `T.Cast(dtype, val)` for literal
+integer target dtypes (`"int32"`, `"int64"`, `T.int32`, `T.int64`) only; variable dtype aliases
+(`accum_dtype`, etc.) and extra keyword arguments (such as `sat=False`) are refused fail-closed.
 
-1. **`"float32"` / `T.float32`**: rewrites `T.cast(x', "float32")` to `.binary .add (.decimal "0.0") x'`.
-   Under `Expr.Floats.real R`, `Expr.eval` computes `.float .fp32 (R.roundW .fp32 v)` for `.fp16`,
-   `.bf16`, `.integer`, and `.int64`, is the exact identity `.float .fp32 v` on `.fp32`, and fails
-   closed on `.boolean` (`"incompatible scalar operands"`) and when `f.floats = none`
-   (`"floating-point evaluation needs Program.evalFloatThread"`).
+Floating-point casts (`"float32"`, `"float16"`, `"bfloat16"`) are refused here; floating-point
+semantics wait for upstream and are tracked under the FP tickets (owner lists 71/72).
 
-2. **`"int32"` / `T.int32`**: rewrites `T.cast(x', "int32")` to the fail-closed signed int32
-   range guard:
+Admitted integer target dtypes:
+
+1. **`"int32"` / `T.int32` (comparison-operand-only)**: admitted **only** as a direct operand of a
+   comparison (`.binary cmp lhs rhs` where `cmp ∈ {.eq, .ne, .lt, .le, .gt, .ge}`). Rewrites
+   `T.cast(x', "int32")` / `T.Cast(T.int32, x')` (and `T.cast(x', T.int32)` / `T.Cast("int32", x')`)
+   in those direct comparison positions to the fail-closed signed int32 range guard:
    ```
    intX     := x' // 1
    minI32   := -2147483647 - 1
@@ -26,12 +27,17 @@ for three admitted widening / range-checked target dtypes:
    T.if_then_else(inRange, intX, overflow)
    ```
    - On `.integer i` with `-2^31 ≤ i < 2^31`, evaluates to `.integer i`.
-   - On `.int64 i` with `-2^31 ≤ i < 2^31`, evaluates to `.int64 i`. Note that `Expr.eval` retains
-     the `.int64` scalar tag rather than narrowing the tag to `.integer`, so comparisons such as
-     K25 `DD:385` (`recv_expert_begin <= T.cast(idx_value, "int32") and
-     T.cast(idx_value, "int32") < recv_expert_end`) and int64 arithmetic behave identically, while
-     assigning the result directly to an `int32` `T.alloc_var` remains refused by `Expr.assign`'s
-     strict scalar-tag check.
+   - On `.int64 i` with `-2^31 ≤ i < 2^31`, evaluates to `.int64 i`. Because `Expr.eval` retains
+     the `.int64` scalar tag rather than narrowing it to `.integer`, restricting `int32` casts to
+     direct operands of comparisons (which are tag-insensitive between `.integer` and `.int64` in
+     `Expr.eval`) handles patterns such as K25 `DD:385`
+     (`recv_expert_begin <= T.cast(idx_value, "int32") and
+     T.cast(idx_value, "int32") < recv_expert_end`) while preventing over-acceptance in arithmetic
+     positions (`+`, `-`, `*`, `//`, `%`, etc.), where an `.int64` tag would evaluate at int64
+     width instead of checking signed int32 overflow.
+   - Every occurrence of `T.cast(_, "int32")` / `T.Cast(T.int32, _)` outside a direct comparison
+     operand (arithmetic, top-level assignments, standalone `if` conditions, call arguments, etc.)
+     is left untouched so `Expr.eval` fails closed with `"unsupported scalar expression"`.
    - On `.int64 i` with `-2^63 ≤ i < 2^63` and `i < -2^31 ∨ 2^31 ≤ i`, evaluates `overflow` and
      fails closed with `"signed int32 overflow"` (never silently wraps or ignores truncation).
    - On `.float ..` (with `f.floats = some F`), `intX` fails closed with
@@ -40,15 +46,16 @@ for three admitted widening / range-checked target dtypes:
    - Although `x'` appears in both `inRange` and `intX`, `Expr.eval` is pure and read-only
      (`f.memory` is unchanged and `Expr.evalReads` of `x'` is identical across occurrences).
 
-3. **`"int64"` / `T.int64`**: rewrites `T.cast(x', "int64")` to `.binary .floorDiv x' (.integer 1)`.
+2. **`"int64"` / `T.int64`**: rewrites `T.cast(x', "int64")` / `T.Cast(T.int64, x')` (and
+   `T.cast(x', T.int64)` / `T.Cast("int64", x')`) to `.binary .floorDiv x' (.integer 1)`.
    Preserves exact integer values for `.integer` and `.int64` and fails closed on floats and
-   booleans. Note that `Expr.eval` has no pure int32-to-int64 tag widener without an int64 operand,
-   so `.integer` inputs retain the `.integer` tag and still widen to `.int64` whenever combined
-   with any `.int64` operand via `Expr.binary`.
+   booleans. `T.cast(a, "int64")` on an `.integer` value retains `.integer`, so
+   `T.cast(a, "int64") * T.cast(b, "int64")` overflowing `2^31` is refused fail-closed
+   (`"signed int32 overflow"`), which is conservative (over-refusal only, never over-acceptance).
 
-All other casts (`"float16"`, `"bfloat16"`, `"uint32"`, `"bool"`, unknown dtypes, wrong arity, or
-unresolved dtype identifiers) are left unchanged so `Expr.eval` continues to fail closed with
-`"unsupported scalar expression"`.
+All other casts (`"float32"`, `"float16"`, `"bfloat16"`, `"uint32"`, `"bool"`, unknown dtypes,
+variable dtype aliases, extra keyword arguments, or wrong arity) are left unchanged so `Expr.eval`
+continues to fail closed with `"unsupported scalar expression"`.
 
 **`uint32` (`TileDType.nat`) boundary:** `Expr.read` refuses reading a `TileDType.nat` buffer cell
 (`"unsupported buffer element dtype"`), so `T.cast(old_cnt, "int32")` on a `uint32` `T.atom_add`
@@ -62,48 +69,48 @@ namespace CastRewrite
 
 /-! ## 1. Target dtype recognition and cast emission -/
 
-/-- UNSIGNED (#2596). Admitted widening / range-checked scalar cast targets. -/
+/-- UNSIGNED (#2596). Admitted integer scalar cast targets. -/
 inductive CastTarget where
-  | float32
   | int32
   | int64
   deriving Repr, BEq, DecidableEq
 
-/-- UNSIGNED (#2596). Parse a TileLang dtype string into an admitted `CastTarget`. -/
+/-- UNSIGNED (#2596). Parse a literal TileLang integer dtype string into an admitted `CastTarget`.
+Floating-point dtypes (`"float32"`, `"float16"`, `"bfloat16"`), `"uint32"`, `"bool"`, and unknown
+strings return `none`. -/
 def targetDTypeOfString : String → Option CastTarget
-  | "float32" => some .float32
   | "int32" => some .int32
   | "int64" => some .int64
   | _ => none
 
-/-- UNSIGNED (#2596). Recognize an admitted target dtype spelling, resolving optional identifier
-aliases (`dtypeAliases`, e.g. `(`accum_dtype, "float32")`). Narrowing float dtypes (`"float16"`,
-`"bfloat16"`), `"uint32"`, `"bool"`, and unknown or unbound identifiers return `none`. -/
-def targetDType? (dtypeAliases : List (Name × String) := []) : Value → Option CastTarget
+/-- UNSIGNED (#2596). Recognize an admitted literal integer target dtype spelling (`"int32"`,
+`"int64"`, `T.int32`, `T.int64`). Floating-point dtypes, `"uint32"`, `"bool"`, and variable dtype
+aliases return `none`. -/
+def targetDType? : Value → Option CastTarget
   | .string s => targetDTypeOfString s
-  | .ident `T.float32 => some .float32
   | .ident `T.int32 => some .int32
   | .ident `T.int64 => some .int64
-  | .ident n => (dtypeAliases.lookup n).bind targetDTypeOfString
   | _ => none
 
-/-- UNSIGNED (#2596). Extract `(arg, target)` from `T.cast(val, dtype)` or `T.Cast(dtype, val)`. -/
-def extractCast? (dtypeAliases : List (Name × String) := []) (callee : Name)
-    (args : List Argument) : Option (Value × CastTarget) :=
+/-- UNSIGNED (#2596). Extract `(arg, target)` from exact-arity `T.cast(val, dtype)` or
+`T.Cast(dtype, val)` with no extra keyword arguments. -/
+def extractCast? (callee : Name) (args : List Argument) : Option (Value × CastTarget) :=
   match callee, args with
   | `T.cast, [.pos x, .pos ty]
   | `T.cast, [.pos x, .keyword `dtype ty]
   | `T.cast, [.keyword `value x, .keyword `dtype ty] =>
-    (targetDType? dtypeAliases ty).map (x, ·)
+    (targetDType? ty).map (x, ·)
   | `T.Cast, [.pos ty, .pos x]
   | `T.Cast, [.pos ty, .keyword `value x]
   | `T.Cast, [.keyword `dtype ty, .keyword `value x] =>
-    (targetDType? dtypeAliases ty).map (x, ·)
+    (targetDType? ty).map (x, ·)
   | _, _ => none
 
-/-- UNSIGNED (#2596). `float32` cast lowering: `0.0 + x`. -/
-def castFloat32Expr (x : Value) : Value :=
-  .binary .add (.decimal "0.0") x
+/-- UNSIGNED (#2596). Whether a `Binary` operator is a tag-insensitive comparison
+(`==`, `!=`, `<`, `<=`, `>`, `>=`) in `Expr.eval`. -/
+def isComparisonOp : Binary → Bool
+  | .eq | .ne | .lt | .le | .gt | .ge => Bool.true
+  | _ => Bool.false
 
 /-- UNSIGNED (#2596). Fail-closed `int32` cast lowering with signed 32-bit range guard. -/
 def castInt32Expr (x : Value) : Value :=
@@ -118,12 +125,14 @@ def castInt32Expr (x : Value) : Value :=
 def castInt64Expr (x : Value) : Value :=
   .binary .floorDiv x (.integer 1)
 
-/-- UNSIGNED (#2596). Emit the source-to-source replacement for an admitted `CastTarget`. -/
-def emitCast (t : CastTarget) (x : Value) : Value :=
-  match t with
-  | .float32 => castFloat32Expr x
-  | .int32 => castInt32Expr x
-  | .int64 => castInt64Expr x
+/-- UNSIGNED (#2596). Lower a direct `int32` cast appearing immediately as an operand of a
+comparison operator; leave all other expressions unchanged. -/
+def rewriteDirectInt32 : Value → Value
+  | .call callee args =>
+    match extractCast? callee args with
+    | some (x', .int32) => castInt32Expr x'
+    | _ => .call callee args
+  | v => v
 
 /-! ## 2. Cast-occurrence predicates -/
 
@@ -188,440 +197,350 @@ end
 /-! ## 3. Source-to-source cast rewrite pass -/
 
 mutual
-/-- UNSIGNED (#2596). Recursively rewrite admitted `T.cast` / `T.Cast` calls in a `Value`,
-leaving unadmitted casts untouched. -/
-def rewriteCastV (dtypeAliases : List (Name × String) := []) : Value → Value
+/-- UNSIGNED (#2596). Recursively rewrite admitted `T.cast` / `T.Cast` calls in a `Value`:
+`int64` casts are lowered everywhere, `int32` casts are lowered **only** as direct operands of
+comparisons (`==`, `!=`, `<`, `<=`, `>`, `>=`), and all other casts stay untouched. -/
+def rewriteCastV : Value → Value
   | .ident n => .ident n
   | .integer n => .integer n
   | .decimal s => .decimal s
   | .string s => .string s
   | .boolean b => .boolean b
-  | .tuple xs => .tuple (rewriteCastVs dtypeAliases xs)
-  | .list xs => .list (rewriteCastVs dtypeAliases xs)
-  | .index b cs => .index b (rewriteCastIdx dtypeAliases cs)
-  | .neg x => .neg (rewriteCastV dtypeAliases x)
-  | .not x => .not (rewriteCastV dtypeAliases x)
-  | .binary op x y => .binary op (rewriteCastV dtypeAliases x) (rewriteCastV dtypeAliases y)
+  | .tuple xs => .tuple (rewriteCastVs xs)
+  | .list xs => .list (rewriteCastVs xs)
+  | .index b cs => .index b (rewriteCastIdx cs)
+  | .neg x => .neg (rewriteCastV x)
+  | .not x => .not (rewriteCastV x)
+  | .binary op x y =>
+    let x' := rewriteCastV x
+    let y' := rewriteCastV y
+    if isComparisonOp op then
+      .binary op (rewriteDirectInt32 x') (rewriteDirectInt32 y')
+    else
+      .binary op x' y'
   | .conditional y c n =>
-    .conditional (rewriteCastV dtypeAliases y) (rewriteCastV dtypeAliases c)
-      (rewriteCastV dtypeAliases n)
+    .conditional (rewriteCastV y) (rewriteCastV c) (rewriteCastV n)
   | .call callee args =>
-    let args' := rewriteCastArgs dtypeAliases args
-    match extractCast? dtypeAliases callee args' with
-    | some (x', t) => emitCast t x'
-    | none => .call callee args'
-  | .layout s cs m => .layout (rewriteCastV dtypeAliases s) cs (rewriteCastV dtypeAliases m)
-  | .layoutMap b l => .layoutMap b (rewriteCastV dtypeAliases l)
+    let args' := rewriteCastArgs args
+    match extractCast? callee args' with
+    | some (x', .int64) => castInt64Expr x'
+    | _ => .call callee args'
+  | .layout s cs m => .layout (rewriteCastV s) cs (rewriteCastV m)
+  | .layoutMap b l => .layoutMap b (rewriteCastV l)
 termination_by v => sizeOf v
 decreasing_by all_goals decreasing_tactic
 
 /-- UNSIGNED (#2596). Rewrite admitted casts in a list of values. -/
-def rewriteCastVs (dtypeAliases : List (Name × String) := []) : List Value → List Value
+def rewriteCastVs : List Value → List Value
   | [] => []
-  | v :: vs => rewriteCastV dtypeAliases v :: rewriteCastVs dtypeAliases vs
+  | v :: vs => rewriteCastV v :: rewriteCastVs vs
 termination_by vs => sizeOf vs
 decreasing_by all_goals decreasing_tactic
 
 /-- UNSIGNED (#2596). Rewrite admitted casts in an argument list. -/
-def rewriteCastArgs (dtypeAliases : List (Name × String) := []) : List Argument → List Argument
+def rewriteCastArgs : List Argument → List Argument
   | [] => []
-  | .pos v :: args => .pos (rewriteCastV dtypeAliases v) :: rewriteCastArgs dtypeAliases args
-  | .keyword k v :: args =>
-    .keyword k (rewriteCastV dtypeAliases v) :: rewriteCastArgs dtypeAliases args
+  | .pos v :: args => .pos (rewriteCastV v) :: rewriteCastArgs args
+  | .keyword k v :: args => .keyword k (rewriteCastV v) :: rewriteCastArgs args
 termination_by args => sizeOf args
 decreasing_by all_goals decreasing_tactic
 
 /-- UNSIGNED (#2596). Rewrite admitted casts in a subscript list. -/
-def rewriteCastIdx (dtypeAliases : List (Name × String) := []) : List Index → List Index
+def rewriteCastIdx : List Index → List Index
   | [] => []
-  | .atIndex v :: cs => .atIndex (rewriteCastV dtypeAliases v) :: rewriteCastIdx dtypeAliases cs
+  | .atIndex v :: cs => .atIndex (rewriteCastV v) :: rewriteCastIdx cs
   | .slice lo hi :: cs =>
-    .slice (rewriteCastOpt dtypeAliases lo) (rewriteCastOpt dtypeAliases hi) ::
-      rewriteCastIdx dtypeAliases cs
+    .slice (rewriteCastOpt lo) (rewriteCastOpt hi) :: rewriteCastIdx cs
 termination_by cs => sizeOf cs
 decreasing_by all_goals decreasing_tactic
 
 /-- UNSIGNED (#2596). Rewrite admitted casts in an optional value. -/
-def rewriteCastOpt (dtypeAliases : List (Name × String) := []) : Option Value → Option Value
+def rewriteCastOpt : Option Value → Option Value
   | none => none
-  | some v => some (rewriteCastV dtypeAliases v)
+  | some v => some (rewriteCastV v)
 termination_by o => sizeOf o
 decreasing_by all_goals decreasing_tactic
 end
 
 /-- UNSIGNED (#2596). Rewrite admitted casts in an assignment target `Place`. -/
-def rewriteCastPlace (dtypeAliases : List (Name × String) := []) : Place → Place
+def rewriteCastPlace : Place → Place
   | .variable n => .variable n
-  | .index b cs => .index b (rewriteCastIdx dtypeAliases cs)
+  | .index b cs => .index b (rewriteCastIdx cs)
   | .unpack ns => .unpack ns
 
 mutual
 /-- UNSIGNED (#2596). Rewrite admitted casts throughout a `Statement`. -/
-def rewriteCastS (dtypeAliases : List (Name × String) := []) : Statement → Statement
-  | .assign dst v => .assign (rewriteCastPlace dtypeAliases dst) (rewriteCastV dtypeAliases v)
-  | .annotate n sh ty =>
-    .annotate n (rewriteCastV dtypeAliases sh) (rewriteCastV dtypeAliases ty)
-  | .update dst op v =>
-    .update (rewriteCastPlace dtypeAliases dst) op (rewriteCastV dtypeAliases v)
-  | .invoke callee args => .invoke callee (rewriteCastArgs dtypeAliases args)
-  | .ret v => .ret (rewriteCastV dtypeAliases v)
-  | .branch c y n =>
-    .branch (rewriteCastV dtypeAliases c) (rewriteCastL dtypeAliases y)
-      (rewriteCastL dtypeAliases n)
-  | .loop bs it args body =>
-    .loop bs it (rewriteCastArgs dtypeAliases args) (rewriteCastL dtypeAliases body)
-  | .kernel grid bs body =>
-    .kernel (rewriteCastArgs dtypeAliases grid) bs (rewriteCastL dtypeAliases body)
-  | .role n body => .role (rewriteCastV dtypeAliases n) (rewriteCastL dtypeAliases body)
-  | .assertStatic c msg => .assertStatic (rewriteCastV dtypeAliases c) msg
-  | .whileLoop c body => .whileLoop (rewriteCastV dtypeAliases c) (rewriteCastL dtypeAliases body)
+def rewriteCastS : Statement → Statement
+  | .assign dst v => .assign (rewriteCastPlace dst) (rewriteCastV v)
+  | .annotate n sh ty => .annotate n (rewriteCastV sh) (rewriteCastV ty)
+  | .update dst op v => .update (rewriteCastPlace dst) op (rewriteCastV v)
+  | .invoke callee args => .invoke callee (rewriteCastArgs args)
+  | .ret v => .ret (rewriteCastV v)
+  | .branch c y n => .branch (rewriteCastV c) (rewriteCastL y) (rewriteCastL n)
+  | .loop bs it args body => .loop bs it (rewriteCastArgs args) (rewriteCastL body)
+  | .kernel grid bs body => .kernel (rewriteCastArgs grid) bs (rewriteCastL body)
+  | .role n body => .role (rewriteCastV n) (rewriteCastL body)
+  | .assertStatic c msg => .assertStatic (rewriteCastV c) msg
+  | .whileLoop c body => .whileLoop (rewriteCastV c) (rewriteCastL body)
   | .breakLoop => .breakLoop
   | .continueLoop => .continueLoop
 termination_by s => sizeOf s
 decreasing_by all_goals decreasing_tactic
 
 /-- UNSIGNED (#2596). Rewrite admitted casts throughout a statement list. -/
-def rewriteCastL (dtypeAliases : List (Name × String) := []) : List Statement → List Statement
+def rewriteCastL : List Statement → List Statement
   | [] => []
-  | s :: ss => rewriteCastS dtypeAliases s :: rewriteCastL dtypeAliases ss
+  | s :: ss => rewriteCastS s :: rewriteCastL ss
 termination_by ss => sizeOf ss
 decreasing_by all_goals decreasing_tactic
 end
 
-/-! ## 4. Cast-free identity metatheorems -/
+/-! ## 4. Cast-free identity and refusal metatheorems -/
 
-private theorem extractCast_none_of_not_cast (dtypeAliases : List (Name × String))
-    {callee : Name} (h1 : callee ≠ `T.cast) (h2 : callee ≠ `T.Cast) (args : List Argument) :
-    extractCast? dtypeAliases callee args = none := by
+private theorem extractCast_none_of_not_cast {callee : Name} (h1 : callee ≠ `T.cast)
+    (h2 : callee ≠ `T.Cast) (args : List Argument) :
+    extractCast? callee args = none := by
   unfold extractCast?
   split <;> simp_all
 
-mutual
-/-- UNSIGNED (#2596). Cast-free values are identically unchanged by `rewriteCastV`. -/
-theorem rewriteCastV_of_not_hasCast (dtypeAliases : List (Name × String)) :
-    ∀ (v : Value), hasCastV v = Bool.false → rewriteCastV dtypeAliases v = v
-  | .ident _, _ => by simp [rewriteCastV]
-  | .integer _, _ => by simp [rewriteCastV]
-  | .decimal _, _ => by simp [rewriteCastV]
-  | .string _, _ => by simp [rewriteCastV]
-  | .boolean _, _ => by simp [rewriteCastV]
-  | .tuple xs, h => by
-    simp [rewriteCastV, rewriteCastVs_of_not_hasCast dtypeAliases xs (by simpa [hasCastV] using h)]
-  | .list xs, h => by
-    simp [rewriteCastV, rewriteCastVs_of_not_hasCast dtypeAliases xs (by simpa [hasCastV] using h)]
-  | .index b cs, h => by
-    simp [rewriteCastV, rewriteCastIdx_of_not_hasCast dtypeAliases cs (by simpa [hasCastV] using h)]
-  | .neg x, h => by
-    simp [rewriteCastV, rewriteCastV_of_not_hasCast dtypeAliases x (by simpa [hasCastV] using h)]
-  | .not x, h => by
-    simp [rewriteCastV, rewriteCastV_of_not_hasCast dtypeAliases x (by simpa [hasCastV] using h)]
-  | .binary op x y, h => by
-    have h' : hasCastV x = Bool.false ∧ hasCastV y = Bool.false := by
-      simpa [hasCastV, Bool.or_eq_false_iff] using h
-    simp [rewriteCastV, rewriteCastV_of_not_hasCast dtypeAliases x h'.1,
-      rewriteCastV_of_not_hasCast dtypeAliases y h'.2]
-  | .conditional y c n, h => by
-    have h' : (hasCastV y = Bool.false ∧ hasCastV c = Bool.false) ∧ hasCastV n = Bool.false := by
-      simpa [hasCastV, Bool.or_eq_false_iff] using h
-    simp [rewriteCastV, rewriteCastV_of_not_hasCast dtypeAliases y h'.1.1,
-      rewriteCastV_of_not_hasCast dtypeAliases c h'.1.2,
-      rewriteCastV_of_not_hasCast dtypeAliases n h'.2]
+private theorem rewriteDirectInt32_of_not_hasCast :
+    ∀ (v : Value), hasCastV v = Bool.false → rewriteDirectInt32 v = v
   | .call callee args, h => by
     have h' : ((callee == `T.cast) = Bool.false ∧ (callee == `T.Cast) = Bool.false) ∧
         hasCastArgs args = Bool.false := by
       simpa [hasCastV, Bool.or_eq_false_iff] using h
     have hc1 : callee ≠ `T.cast := by simpa [beq_eq_false_iff_ne] using h'.1.1
     have hc2 : callee ≠ `T.Cast := by simpa [beq_eq_false_iff_ne] using h'.1.2
-    have ha := rewriteCastArgs_of_not_hasCast dtypeAliases args h'.2
-    simp [rewriteCastV, ha, extractCast_none_of_not_cast dtypeAliases hc1 hc2 args]
+    simp [rewriteDirectInt32, extractCast_none_of_not_cast hc1 hc2 args]
+  | .ident _, _ => rfl
+  | .integer _, _ => rfl
+  | .decimal _, _ => rfl
+  | .string _, _ => rfl
+  | .boolean _, _ => rfl
+  | .tuple _, _ => rfl
+  | .list _, _ => rfl
+  | .index _ _, _ => rfl
+  | .neg _, _ => rfl
+  | .not _, _ => rfl
+  | .binary _ _ _, _ => rfl
+  | .conditional _ _ _, _ => rfl
+  | .layout _ _ _, _ => rfl
+  | .layoutMap _ _, _ => rfl
+
+mutual
+/-- UNSIGNED (#2596). Cast-free values are identically unchanged by `rewriteCastV`. -/
+theorem rewriteCastV_of_not_hasCast :
+    ∀ (v : Value), hasCastV v = Bool.false → rewriteCastV v = v
+  | .ident _, _ => by simp [rewriteCastV]
+  | .integer _, _ => by simp [rewriteCastV]
+  | .decimal _, _ => by simp [rewriteCastV]
+  | .string _, _ => by simp [rewriteCastV]
+  | .boolean _, _ => by simp [rewriteCastV]
+  | .tuple xs, h => by
+    simp [rewriteCastV, rewriteCastVs_of_not_hasCast xs (by simpa [hasCastV] using h)]
+  | .list xs, h => by
+    simp [rewriteCastV, rewriteCastVs_of_not_hasCast xs (by simpa [hasCastV] using h)]
+  | .index b cs, h => by
+    simp [rewriteCastV, rewriteCastIdx_of_not_hasCast cs (by simpa [hasCastV] using h)]
+  | .neg x, h => by
+    simp [rewriteCastV, rewriteCastV_of_not_hasCast x (by simpa [hasCastV] using h)]
+  | .not x, h => by
+    simp [rewriteCastV, rewriteCastV_of_not_hasCast x (by simpa [hasCastV] using h)]
+  | .binary op x y, h => by
+    have h' : hasCastV x = Bool.false ∧ hasCastV y = Bool.false := by
+      simpa [hasCastV, Bool.or_eq_false_iff] using h
+    have hx := rewriteCastV_of_not_hasCast x h'.1
+    have hy := rewriteCastV_of_not_hasCast y h'.2
+    have hdx := rewriteDirectInt32_of_not_hasCast x h'.1
+    have hdy := rewriteDirectInt32_of_not_hasCast y h'.2
+    simp [rewriteCastV, hx, hy, hdx, hdy]
+  | .conditional y c n, h => by
+    have h' : (hasCastV y = Bool.false ∧ hasCastV c = Bool.false) ∧ hasCastV n = Bool.false := by
+      simpa [hasCastV, Bool.or_eq_false_iff] using h
+    simp [rewriteCastV, rewriteCastV_of_not_hasCast y h'.1.1,
+      rewriteCastV_of_not_hasCast c h'.1.2,
+      rewriteCastV_of_not_hasCast n h'.2]
+  | .call callee args, h => by
+    have h' : ((callee == `T.cast) = Bool.false ∧ (callee == `T.Cast) = Bool.false) ∧
+        hasCastArgs args = Bool.false := by
+      simpa [hasCastV, Bool.or_eq_false_iff] using h
+    have hc1 : callee ≠ `T.cast := by simpa [beq_eq_false_iff_ne] using h'.1.1
+    have hc2 : callee ≠ `T.Cast := by simpa [beq_eq_false_iff_ne] using h'.1.2
+    have ha := rewriteCastArgs_of_not_hasCast args h'.2
+    simp [rewriteCastV, ha, extractCast_none_of_not_cast hc1 hc2 args]
   | .layout s cs m, h => by
     have h' : hasCastV s = Bool.false ∧ hasCastV m = Bool.false := by
       simpa [hasCastV, Bool.or_eq_false_iff] using h
-    simp [rewriteCastV, rewriteCastV_of_not_hasCast dtypeAliases s h'.1,
-      rewriteCastV_of_not_hasCast dtypeAliases m h'.2]
+    simp [rewriteCastV, rewriteCastV_of_not_hasCast s h'.1,
+      rewriteCastV_of_not_hasCast m h'.2]
   | .layoutMap b l, h => by
-    simp [rewriteCastV, rewriteCastV_of_not_hasCast dtypeAliases l (by simpa [hasCastV] using h)]
+    simp [rewriteCastV, rewriteCastV_of_not_hasCast l (by simpa [hasCastV] using h)]
 termination_by v => sizeOf v
 decreasing_by all_goals decreasing_tactic
 
-theorem rewriteCastVs_of_not_hasCast (dtypeAliases : List (Name × String)) :
-    ∀ (vs : List Value), hasCastVs vs = Bool.false → rewriteCastVs dtypeAliases vs = vs
+theorem rewriteCastVs_of_not_hasCast :
+    ∀ (vs : List Value), hasCastVs vs = Bool.false → rewriteCastVs vs = vs
   | [], _ => by simp [rewriteCastVs]
   | v :: vs, h => by
     have h' : hasCastV v = Bool.false ∧ hasCastVs vs = Bool.false := by
       simpa [hasCastVs, Bool.or_eq_false_iff] using h
-    simp [rewriteCastVs, rewriteCastV_of_not_hasCast dtypeAliases v h'.1,
-      rewriteCastVs_of_not_hasCast dtypeAliases vs h'.2]
+    simp [rewriteCastVs, rewriteCastV_of_not_hasCast v h'.1,
+      rewriteCastVs_of_not_hasCast vs h'.2]
 termination_by vs => sizeOf vs
 decreasing_by all_goals decreasing_tactic
 
-theorem rewriteCastArgs_of_not_hasCast (dtypeAliases : List (Name × String)) :
-    ∀ (args : List Argument), hasCastArgs args = Bool.false →
-      rewriteCastArgs dtypeAliases args = args
+theorem rewriteCastArgs_of_not_hasCast :
+    ∀ (args : List Argument), hasCastArgs args = Bool.false → rewriteCastArgs args = args
   | [], _ => by simp [rewriteCastArgs]
   | .pos v :: args, h => by
     have h' : hasCastV v = Bool.false ∧ hasCastArgs args = Bool.false := by
       simpa [hasCastArgs, Bool.or_eq_false_iff] using h
-    simp [rewriteCastArgs, rewriteCastV_of_not_hasCast dtypeAliases v h'.1,
-      rewriteCastArgs_of_not_hasCast dtypeAliases args h'.2]
+    simp [rewriteCastArgs, rewriteCastV_of_not_hasCast v h'.1,
+      rewriteCastArgs_of_not_hasCast args h'.2]
   | .keyword k v :: args, h => by
     have h' : hasCastV v = Bool.false ∧ hasCastArgs args = Bool.false := by
       simpa [hasCastArgs, Bool.or_eq_false_iff] using h
-    simp [rewriteCastArgs, rewriteCastV_of_not_hasCast dtypeAliases v h'.1,
-      rewriteCastArgs_of_not_hasCast dtypeAliases args h'.2]
+    simp [rewriteCastArgs, rewriteCastV_of_not_hasCast v h'.1,
+      rewriteCastArgs_of_not_hasCast args h'.2]
 termination_by args => sizeOf args
 decreasing_by all_goals decreasing_tactic
 
-theorem rewriteCastIdx_of_not_hasCast (dtypeAliases : List (Name × String)) :
-    ∀ (cs : List Index), hasCastIdx cs = Bool.false → rewriteCastIdx dtypeAliases cs = cs
+theorem rewriteCastIdx_of_not_hasCast :
+    ∀ (cs : List Index), hasCastIdx cs = Bool.false → rewriteCastIdx cs = cs
   | [], _ => by simp [rewriteCastIdx]
   | .atIndex v :: cs, h => by
     have h' : hasCastV v = Bool.false ∧ hasCastIdx cs = Bool.false := by
       simpa [hasCastIdx, Bool.or_eq_false_iff] using h
-    simp [rewriteCastIdx, rewriteCastV_of_not_hasCast dtypeAliases v h'.1,
-      rewriteCastIdx_of_not_hasCast dtypeAliases cs h'.2]
+    simp [rewriteCastIdx, rewriteCastV_of_not_hasCast v h'.1,
+      rewriteCastIdx_of_not_hasCast cs h'.2]
   | .slice lo hi :: cs, h => by
     have h' : (hasCastOpt lo = Bool.false ∧ hasCastOpt hi = Bool.false) ∧
         hasCastIdx cs = Bool.false := by
       simpa [hasCastIdx, Bool.or_eq_false_iff] using h
-    simp [rewriteCastIdx, rewriteCastOpt_of_not_hasCast dtypeAliases lo h'.1.1,
-      rewriteCastOpt_of_not_hasCast dtypeAliases hi h'.1.2,
-      rewriteCastIdx_of_not_hasCast dtypeAliases cs h'.2]
+    simp [rewriteCastIdx, rewriteCastOpt_of_not_hasCast lo h'.1.1,
+      rewriteCastOpt_of_not_hasCast hi h'.1.2,
+      rewriteCastIdx_of_not_hasCast cs h'.2]
 termination_by cs => sizeOf cs
 decreasing_by all_goals decreasing_tactic
 
-theorem rewriteCastOpt_of_not_hasCast (dtypeAliases : List (Name × String)) :
-    ∀ (o : Option Value), hasCastOpt o = Bool.false → rewriteCastOpt dtypeAliases o = o
+theorem rewriteCastOpt_of_not_hasCast :
+    ∀ (o : Option Value), hasCastOpt o = Bool.false → rewriteCastOpt o = o
   | none, _ => by simp [rewriteCastOpt]
   | some v, h => by
-    simp [rewriteCastOpt, rewriteCastV_of_not_hasCast dtypeAliases v (by simpa [hasCastOpt] using h)]
+    simp [rewriteCastOpt, rewriteCastV_of_not_hasCast v (by simpa [hasCastOpt] using h)]
 termination_by o => sizeOf o
 decreasing_by all_goals decreasing_tactic
 end
 
 /-- UNSIGNED (#2596). Cast-free places are unchanged by `rewriteCastPlace`. -/
-theorem rewriteCastPlace_of_not_hasCast (dtypeAliases : List (Name × String)) :
-    ∀ (p : Place), hasCastPlace p = Bool.false → rewriteCastPlace dtypeAliases p = p
+theorem rewriteCastPlace_of_not_hasCast :
+    ∀ (p : Place), hasCastPlace p = Bool.false → rewriteCastPlace p = p
   | .variable _, _ => by simp [rewriteCastPlace]
   | .unpack _, _ => by simp [rewriteCastPlace]
   | .index b cs, h => by
     simp [rewriteCastPlace,
-      rewriteCastIdx_of_not_hasCast dtypeAliases cs (by simpa [hasCastPlace] using h)]
+      rewriteCastIdx_of_not_hasCast cs (by simpa [hasCastPlace] using h)]
 
 mutual
 /-- UNSIGNED (#2596). Cast-free statements are identically unchanged by `rewriteCastS`. -/
-theorem rewriteCastS_of_not_hasCast (dtypeAliases : List (Name × String)) :
-    ∀ (s : Statement), hasCastS s = Bool.false → rewriteCastS dtypeAliases s = s
+theorem rewriteCastS_of_not_hasCast :
+    ∀ (s : Statement), hasCastS s = Bool.false → rewriteCastS s = s
   | .assign dst v, h => by
     have h' : hasCastPlace dst = Bool.false ∧ hasCastV v = Bool.false := by
       simpa [hasCastS, Bool.or_eq_false_iff] using h
-    simp [rewriteCastS, rewriteCastPlace_of_not_hasCast dtypeAliases dst h'.1,
-      rewriteCastV_of_not_hasCast dtypeAliases v h'.2]
+    simp [rewriteCastS, rewriteCastPlace_of_not_hasCast dst h'.1,
+      rewriteCastV_of_not_hasCast v h'.2]
   | .annotate n sh ty, h => by
     have h' : hasCastV sh = Bool.false ∧ hasCastV ty = Bool.false := by
       simpa [hasCastS, Bool.or_eq_false_iff] using h
-    simp [rewriteCastS, rewriteCastV_of_not_hasCast dtypeAliases sh h'.1,
-      rewriteCastV_of_not_hasCast dtypeAliases ty h'.2]
+    simp [rewriteCastS, rewriteCastV_of_not_hasCast sh h'.1,
+      rewriteCastV_of_not_hasCast ty h'.2]
   | .update dst op v, h => by
     have h' : hasCastPlace dst = Bool.false ∧ hasCastV v = Bool.false := by
       simpa [hasCastS, Bool.or_eq_false_iff] using h
-    simp [rewriteCastS, rewriteCastPlace_of_not_hasCast dtypeAliases dst h'.1,
-      rewriteCastV_of_not_hasCast dtypeAliases v h'.2]
+    simp [rewriteCastS, rewriteCastPlace_of_not_hasCast dst h'.1,
+      rewriteCastV_of_not_hasCast v h'.2]
   | .invoke callee args, h => by
     simp [rewriteCastS,
-      rewriteCastArgs_of_not_hasCast dtypeAliases args (by simpa [hasCastS] using h)]
+      rewriteCastArgs_of_not_hasCast args (by simpa [hasCastS] using h)]
   | .ret v, h => by
-    simp [rewriteCastS, rewriteCastV_of_not_hasCast dtypeAliases v (by simpa [hasCastS] using h)]
+    simp [rewriteCastS, rewriteCastV_of_not_hasCast v (by simpa [hasCastS] using h)]
   | .branch c y n, h => by
     have h' : (hasCastV c = Bool.false ∧ hasCastL y = Bool.false) ∧ hasCastL n = Bool.false := by
       simpa [hasCastS, Bool.or_eq_false_iff] using h
-    simp [rewriteCastS, rewriteCastV_of_not_hasCast dtypeAliases c h'.1.1,
-      rewriteCastL_of_not_hasCast dtypeAliases y h'.1.2,
-      rewriteCastL_of_not_hasCast dtypeAliases n h'.2]
+    simp [rewriteCastS, rewriteCastV_of_not_hasCast c h'.1.1,
+      rewriteCastL_of_not_hasCast y h'.1.2,
+      rewriteCastL_of_not_hasCast n h'.2]
   | .loop bs it args body, h => by
     have h' : hasCastArgs args = Bool.false ∧ hasCastL body = Bool.false := by
       simpa [hasCastS, Bool.or_eq_false_iff] using h
-    simp [rewriteCastS, rewriteCastArgs_of_not_hasCast dtypeAliases args h'.1,
-      rewriteCastL_of_not_hasCast dtypeAliases body h'.2]
+    simp [rewriteCastS, rewriteCastArgs_of_not_hasCast args h'.1,
+      rewriteCastL_of_not_hasCast body h'.2]
   | .kernel grid bs body, h => by
     have h' : hasCastArgs grid = Bool.false ∧ hasCastL body = Bool.false := by
       simpa [hasCastS, Bool.or_eq_false_iff] using h
-    simp [rewriteCastS, rewriteCastArgs_of_not_hasCast dtypeAliases grid h'.1,
-      rewriteCastL_of_not_hasCast dtypeAliases body h'.2]
+    simp [rewriteCastS, rewriteCastArgs_of_not_hasCast grid h'.1,
+      rewriteCastL_of_not_hasCast body h'.2]
   | .role n body, h => by
     have h' : hasCastV n = Bool.false ∧ hasCastL body = Bool.false := by
       simpa [hasCastS, Bool.or_eq_false_iff] using h
-    simp [rewriteCastS, rewriteCastV_of_not_hasCast dtypeAliases n h'.1,
-      rewriteCastL_of_not_hasCast dtypeAliases body h'.2]
+    simp [rewriteCastS, rewriteCastV_of_not_hasCast n h'.1,
+      rewriteCastL_of_not_hasCast body h'.2]
   | .assertStatic c msg, h => by
-    simp [rewriteCastS, rewriteCastV_of_not_hasCast dtypeAliases c (by simpa [hasCastS] using h)]
+    simp [rewriteCastS, rewriteCastV_of_not_hasCast c (by simpa [hasCastS] using h)]
   | .whileLoop c body, h => by
     have h' : hasCastV c = Bool.false ∧ hasCastL body = Bool.false := by
       simpa [hasCastS, Bool.or_eq_false_iff] using h
-    simp [rewriteCastS, rewriteCastV_of_not_hasCast dtypeAliases c h'.1,
-      rewriteCastL_of_not_hasCast dtypeAliases body h'.2]
+    simp [rewriteCastS, rewriteCastV_of_not_hasCast c h'.1,
+      rewriteCastL_of_not_hasCast body h'.2]
   | .breakLoop, _ => by simp [rewriteCastS]
   | .continueLoop, _ => by simp [rewriteCastS]
 termination_by s => sizeOf s
 decreasing_by all_goals decreasing_tactic
 
 /-- UNSIGNED (#2596). Cast-free statement lists are identically unchanged by `rewriteCastL`. -/
-theorem rewriteCastL_of_not_hasCast (dtypeAliases : List (Name × String)) :
-    ∀ (ss : List Statement), hasCastL ss = Bool.false → rewriteCastL dtypeAliases ss = ss
+theorem rewriteCastL_of_not_hasCast :
+    ∀ (ss : List Statement), hasCastL ss = Bool.false → rewriteCastL ss = ss
   | [], _ => by simp [rewriteCastL]
   | s :: ss, h => by
     have h' : hasCastS s = Bool.false ∧ hasCastL ss = Bool.false := by
       simpa [hasCastL, Bool.or_eq_false_iff] using h
-    simp [rewriteCastL, rewriteCastS_of_not_hasCast dtypeAliases s h'.1,
-      rewriteCastL_of_not_hasCast dtypeAliases ss h'.2]
+    simp [rewriteCastL, rewriteCastS_of_not_hasCast s h'.1,
+      rewriteCastL_of_not_hasCast ss h'.2]
 termination_by ss => sizeOf ss
 decreasing_by all_goals decreasing_tactic
 end
 
-/-- UNSIGNED (#2596). Unadmitted casts (narrowing float casts `"float16"` / `"bfloat16"`, `"uint32"`,
-unknown or unresolved dtypes, or unexpected arities) stay untouched when their arguments contain no
-admitted casts, so `Expr.eval` continues to fail closed with `"unsupported scalar expression"`. -/
-theorem rewriteCastV_unsupported_unchanged (dtypeAliases : List (Name × String))
-    {callee : Name} {args : List Argument}
+/-- UNSIGNED (#2596). Unadmitted casts (floating-point casts `"float32"` / `"float16"` /
+`"bfloat16"`, `"uint32"`, variable dtype aliases, extra keyword arguments, or unexpected arities)
+stay untouched when their arguments contain no casts, so `Expr.eval` continues to fail closed with
+`"unsupported scalar expression"`. -/
+theorem rewriteCastV_unsupported_unchanged {callee : Name} {args : List Argument}
     (ha : hasCastArgs args = Bool.false)
-    (he : extractCast? dtypeAliases callee args = none) :
-    rewriteCastV dtypeAliases (.call callee args) = .call callee args := by
-  have hargs := rewriteCastArgs_of_not_hasCast dtypeAliases args ha
+    (he : extractCast? callee args = none) :
+    rewriteCastV (.call callee args) = .call callee args := by
+  have hargs := rewriteCastArgs_of_not_hasCast args ha
   simp [rewriteCastV, hargs, he]
 
+/-- UNSIGNED (#2596). Outside a direct comparison operand, `int32` casts stay untouched by
+`rewriteCastV` when their arguments contain no casts, so `Expr.eval` fails closed with
+`"unsupported scalar expression"`. -/
+theorem rewriteCastV_int32_outside_cmp_unchanged {callee : Name} {args : List Argument}
+    {x : Value}
+    (ha : hasCastArgs args = Bool.false)
+    (he : extractCast? callee args = some (x, .int32)) :
+    rewriteCastV (.call callee args) = .call callee args := by
+  have hargs := rewriteCastArgs_of_not_hasCast args ha
+  simp [rewriteCastV, hargs, he]
+
+/-- UNSIGNED (#2596). `rewriteDirectInt32` leaves unadmitted calls untouched even in comparison
+operand position. -/
+theorem rewriteDirectInt32_unsupported_unchanged {callee : Name} {args : List Argument}
+    (he : extractCast? callee args = none) :
+    rewriteDirectInt32 (.call callee args) = .call callee args := by
+  simp [rewriteDirectInt32, he]
+
 /-! ## 5. Exact `Expr.eval` semantics of lowered casts -/
-
-private theorem withBot_realAdd_zero_left (w : WithBot ℝ) :
-    WithBot.realAdd (some (0 : ℝ)) w = w := by
-  cases w with
-  | bot => rfl
-  | coe r =>
-    show some ((0 : ℝ) + r) = some r
-    rw [zero_add]
-
-private theorem eval_decimal_zero_real {f : Expr.Frame} {R : RoundingModel}
-    (hf : f.floats = some (Expr.Floats.real R)) :
-    Expr.eval f (.decimal "0.0") = .ok (.float .real (some (0 : ℝ))) := by
-  cases f with
-  | mk mem names fixed fl =>
-    simp only at hf
-    subst hf
-    have h1 : Expr.eval ⟨mem, names, fixed, some (Expr.Floats.real R)⟩ (.decimal "0.0") =
-        .ok (.float .real (some (OfScientific.ofScientific 0 Bool.true 1))) := by
-      with_unfolding_all rfl
-    rw [h1]
-    have h0 : (OfScientific.ofScientific 0 Bool.true 1 : ℝ) = 0 := by norm_num
-    rw [h0]
-
-/-- UNSIGNED (#2596). Exact `Expr.eval` semantics of `castFloat32Expr` on `.fp16` operands. -/
-theorem eval_castFloat32_fp16 {f : Expr.Frame} {R : RoundingModel} {x : Value} {v : WithBot ℝ}
-    (hf : f.floats = some (Expr.Floats.real R))
-    (hx : Expr.eval f x = .ok (.float .fp16 v)) :
-    Expr.eval f (castFloat32Expr x) = .ok (.float .fp32 (R.roundW .fp32 v)) := by
-  have h0 := eval_decimal_zero_real hf
-  have hbin : Expr.eval f (castFloat32Expr x) =
-      .ok (.float .fp32 (WithBot.realAdd (some (0 : ℝ)) (R.roundW .fp32 v))) := by
-    unfold castFloat32Expr
-    rw [Expr.eval]
-    · rw [h0, hx, hf]
-      with_unfolding_all rfl
-    all_goals intro h; cases h
-  rw [hbin, withBot_realAdd_zero_left]
-
-/-- UNSIGNED (#2596). Exact `Expr.eval` semantics of `castFloat32Expr` on `.bf16` operands. -/
-theorem eval_castFloat32_bf16 {f : Expr.Frame} {R : RoundingModel} {x : Value} {v : WithBot ℝ}
-    (hf : f.floats = some (Expr.Floats.real R))
-    (hx : Expr.eval f x = .ok (.float .bf16 v)) :
-    Expr.eval f (castFloat32Expr x) = .ok (.float .fp32 (R.roundW .fp32 v)) := by
-  have h0 := eval_decimal_zero_real hf
-  have hbin : Expr.eval f (castFloat32Expr x) =
-      .ok (.float .fp32 (WithBot.realAdd (some (0 : ℝ)) (R.roundW .fp32 v))) := by
-    unfold castFloat32Expr
-    rw [Expr.eval]
-    · rw [h0, hx, hf]
-      with_unfolding_all rfl
-    all_goals intro h; cases h
-  rw [hbin, withBot_realAdd_zero_left]
-
-/-- UNSIGNED (#2596). Exact `Expr.eval` semantics of `castFloat32Expr` on `.fp32` operands: exact
-identity with no extra rounding. -/
-theorem eval_castFloat32_fp32 {f : Expr.Frame} {R : RoundingModel} {x : Value} {v : WithBot ℝ}
-    (hf : f.floats = some (Expr.Floats.real R))
-    (hx : Expr.eval f x = .ok (.float .fp32 v)) :
-    Expr.eval f (castFloat32Expr x) = .ok (.float .fp32 v) := by
-  have h0 := eval_decimal_zero_real hf
-  have hbin : Expr.eval f (castFloat32Expr x) =
-      .ok (.float .fp32 (WithBot.realAdd (some (0 : ℝ)) v)) := by
-    unfold castFloat32Expr
-    rw [Expr.eval]
-    · rw [h0, hx, hf]
-      with_unfolding_all rfl
-    all_goals intro h; cases h
-  rw [hbin, withBot_realAdd_zero_left]
-
-/-- UNSIGNED (#2596). Exact `Expr.eval` semantics of `castFloat32Expr` on `.integer` operands. -/
-theorem eval_castFloat32_int {f : Expr.Frame} {R : RoundingModel} {x : Value} {i : Int}
-    (hf : f.floats = some (Expr.Floats.real R))
-    (hx : Expr.eval f x = .ok (.integer i)) :
-    Expr.eval f (castFloat32Expr x) = .ok (.float .fp32 (R.roundW .fp32 (some (i : ℝ)))) := by
-  have h0 := eval_decimal_zero_real hf
-  have hbin : Expr.eval f (castFloat32Expr x) =
-      .ok (.float .fp32 (WithBot.realAdd (some (0 : ℝ)) (R.roundW .fp32 (some (i : ℝ))))) := by
-    unfold castFloat32Expr
-    rw [Expr.eval]
-    · rw [h0, hx, hf]
-      with_unfolding_all rfl
-    all_goals intro h; cases h
-  rw [hbin, withBot_realAdd_zero_left]
-
-/-- UNSIGNED (#2596). Exact `Expr.eval` semantics of `castFloat32Expr` on `.int64` operands. -/
-theorem eval_castFloat32_int64 {f : Expr.Frame} {R : RoundingModel} {x : Value} {i : Int}
-    (hf : f.floats = some (Expr.Floats.real R))
-    (hx : Expr.eval f x = .ok (.int64 i)) :
-    Expr.eval f (castFloat32Expr x) = .ok (.float .fp32 (R.roundW .fp32 (some (i : ℝ)))) := by
-  have h0 := eval_decimal_zero_real hf
-  have hbin : Expr.eval f (castFloat32Expr x) =
-      .ok (.float .fp32 (WithBot.realAdd (some (0 : ℝ)) (R.roundW .fp32 (some (i : ℝ))))) := by
-    unfold castFloat32Expr
-    rw [Expr.eval]
-    · rw [h0, hx, hf]
-      with_unfolding_all rfl
-    all_goals intro h; cases h
-  rw [hbin, withBot_realAdd_zero_left]
-
-/-- UNSIGNED (#2596). `castFloat32Expr` fails closed on `.boolean` operands with
-`"incompatible scalar operands"`. -/
-theorem eval_castFloat32_bool_error {f : Expr.Frame} {F : Expr.Floats} {x : Value} {b : Bool}
-    (hf : f.floats = some F)
-    (hx : Expr.eval f x = .ok (.boolean b)) :
-    Expr.eval f (castFloat32Expr x) = .error "incompatible scalar operands" := by
-  have h0 : Expr.eval f (.decimal "0.0") =
-      .ok (.float .real (some (F.ofScientific 0 Bool.true 1))) := by
-    cases f with
-    | mk mem names fixed fl =>
-      simp only at hf; subst hf
-      with_unfolding_all rfl
-  unfold castFloat32Expr
-  rw [Expr.eval]
-  · rw [h0, hx, hf]
-    with_unfolding_all rfl
-  all_goals intro h; cases h
-
-/-- UNSIGNED (#2596). `castFloat32Expr` fails closed when `f.floats = none`. -/
-theorem eval_castFloat32_noFloats_error {f : Expr.Frame} (hf : f.floats = none) (x : Value) :
-    Expr.eval f (castFloat32Expr x) =
-      .error "floating-point evaluation needs Program.evalFloatThread" := by
-  have h0 : Expr.eval f (.decimal "0.0") =
-      .error "floating-point evaluation needs Program.evalFloatThread" := by
-    cases f with
-    | mk mem names fixed fl =>
-      simp only at hf; subst hf
-      with_unfolding_all rfl
-  unfold castFloat32Expr
-  rw [Expr.eval]
-  · rw [h0]
-    rfl
-  all_goals intro h; cases h
 
 private theorem eval_minI32 (f : Expr.Frame) :
     Expr.eval f (.binary .sub (.neg (.integer 2147483647)) (.integer 1)) =
@@ -763,7 +682,7 @@ theorem eval_castInt32_int {f : Expr.Frame} {x : Value} {i : Int}
 
 /-- UNSIGNED (#2596). Exact `Expr.eval` semantics of `castInt32Expr` on in-range `.int64`
 operands: succeeds with `.int64 i` (preserving the exact integer value; see module docstring on
-the retained `.int64` scalar tag). -/
+why `int32` casts are admitted only as direct comparison operands). -/
 theorem eval_castInt32_int64_inRange {f : Expr.Frame} {x : Value} {i : Int}
     (hx : Expr.eval f x = .ok (.int64 i))
     (hlo : -(2 ^ 31 : Int) ≤ i) (hhi : i < 2 ^ 31) :
@@ -911,100 +830,100 @@ theorem eval_castInt64_bool_error {f : Expr.Frame} {x : Value} {b : Bool}
 /-! ## 6. Launch composition wrappers (`Nested` and `Unroll`) -/
 
 /-- UNSIGNED (#2596). `Nested.rewrittenLaunchAt` preceded by `rewriteCastL`. -/
-noncomputable def rewrittenLaunchAtWithCast (dtypeAliases : List (Name × String) := [])
+noncomputable def rewrittenLaunchAtWithCast
     (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ : DistState)
     (threads : Agent → Option ScaleArgs) (outer : List Name)
     (body : List Statement) (signals : List Name) (floats : Option Expr.Floats := none) :
     Dist.Launch (Except String Cursor) :=
-  Nested.rewrittenLaunchAt plan env σ threads outer (rewriteCastL dtypeAliases body) signals floats
+  Nested.rewrittenLaunchAt plan env σ threads outer (rewriteCastL body) signals floats
 
 /-- UNSIGNED (#2596). On cast-free bodies, `rewrittenLaunchAtWithCast` is identically
 `Nested.rewrittenLaunchAt`. -/
-theorem rewrittenLaunchAtWithCast_of_not_hasCast {dtypeAliases : List (Name × String)}
+theorem rewrittenLaunchAtWithCast_of_not_hasCast
     {plan : Ops.FillPlan} {env : Dist.Launch Unit} {σ : DistState}
     {threads : Agent → Option ScaleArgs} {outer : List Name}
     {body : List Statement} {signals : List Name} {floats : Option Expr.Floats}
     (h : hasCastL body = Bool.false) :
-    rewrittenLaunchAtWithCast dtypeAliases plan env σ threads outer body signals floats =
+    rewrittenLaunchAtWithCast plan env σ threads outer body signals floats =
       Nested.rewrittenLaunchAt plan env σ threads outer body signals floats := by
-  simp only [rewrittenLaunchAtWithCast, rewriteCastL_of_not_hasCast dtypeAliases body h]
+  simp only [rewrittenLaunchAtWithCast, rewriteCastL_of_not_hasCast body h]
 
 /-- UNSIGNED (#2596). Participating thread program of `rewrittenLaunchAtWithCast`. -/
-theorem rewrittenLaunchAtWithCast_program {dtypeAliases : List (Name × String)}
+theorem rewrittenLaunchAtWithCast_program
     {plan : Ops.FillPlan} {env : Dist.Launch Unit} {σ : DistState}
     {threads : Agent → Option ScaleArgs} {outer : List Name}
     {body : List Statement} {signals : List Name} {floats : Option Expr.Floats}
     {allocs : Option (List Allocation)} {code : List Statement} {a : ScaleArgs}
-    (hb : Nested.launchBody outer (rewriteCastL dtypeAliases body) = .ok (allocs, code))
+    (hb : Nested.launchBody outer (rewriteCastL body) = .ok (allocs, code))
     (h : threads a.threadAgent = some a) :
-    (rewrittenLaunchAtWithCast dtypeAliases plan env σ threads outer body signals floats).program
+    (rewrittenLaunchAtWithCast plan env σ threads outer body signals floats).program
         a.threadAgent =
       Unroll.program (Nested.entry allocs a).worker a.signalRegion
         (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding plan) :=
   Nested.rewrittenLaunchAt_program hb h
 
 /-- UNSIGNED (#2596). Participating thread start cursor of `rewrittenLaunchAtWithCast`. -/
-theorem rewrittenLaunchAtWithCast_start_pre {dtypeAliases : List (Name × String)}
+theorem rewrittenLaunchAtWithCast_start_pre
     {plan : Ops.FillPlan} {env : Dist.Launch Unit} {σ : DistState}
     {threads : Agent → Option ScaleArgs} {outer : List Name}
     {body : List Statement} {signals : List Name} {floats : Option Expr.Floats}
     {allocs : Option (List Allocation)} {code : List Statement} {a : ScaleArgs}
-    (hb : Nested.launchBody outer (rewriteCastL dtypeAliases body) = .ok (allocs, code))
+    (hb : Nested.launchBody outer (rewriteCastL body) = .ok (allocs, code))
     (h : threads a.threadAgent = some a) (hu : ThreadReturn.uniformCheck code = .ok ()) :
-    (rewrittenLaunchAtWithCast dtypeAliases plan env σ threads outer body signals floats).start
+    (rewrittenLaunchAtWithCast plan env σ threads outer body signals floats).start
         a.threadAgent =
       some (Nested.generatedStart (Nested.entry allocs a) σ code signals floats) :=
   Nested.rewrittenLaunchAt_start_pre hb h hu
 
 /-- UNSIGNED (#2596). Footprint soundness of `rewrittenLaunchAtWithCast` at scoped cursors. -/
-theorem rewrittenLaunchAtWithCast_footprints {dtypeAliases : List (Name × String)}
+theorem rewrittenLaunchAtWithCast_footprints
     {plan : Ops.FillPlan} {env : Dist.Launch Unit} {σ : DistState}
     {threads : Agent → Option ScaleArgs} {outer : List Name}
     {body : List Statement} {signals : List Name} {floats : Option Expr.Floats}
     {allocs : Option (List Allocation)} {code : List Statement}
-    (hb : Nested.launchBody outer (rewriteCastL dtypeAliases body) = .ok (allocs, code))
+    (hb : Nested.launchBody outer (rewriteCastL body) = .ok (allocs, code))
     (actor : Agent) (pc : Except String Cursor)
     (hs : ∀ a p, threads actor = some a → pc = .ok p → Expr.Scoped a.threadAgent p.names) :
-    (((rewrittenLaunchAtWithCast dtypeAliases plan env σ threads outer body signals floats).program
+    (((rewrittenLaunchAtWithCast plan env σ threads outer body signals floats).program
       actor).segment pc).FootprintSound :=
   Nested.rewrittenLaunchAt_footprints hb actor pc hs
 
 /-- UNSIGNED (#2596). `Unroll.program_frame` lifted to `rewrittenLaunchAtWithCast`. -/
-theorem rewrittenLaunchAtWithCast_program_frame {dtypeAliases : List (Name × String)}
+theorem rewrittenLaunchAtWithCast_program_frame
     {plan : Ops.FillPlan} {env : Dist.Launch Unit} {σ : DistState}
     {threads : Agent → Option ScaleArgs} {outer : List Name}
     {body : List Statement} {signals : List Name} {floats : Option Expr.Floats}
     {allocs : Option (List Allocation)} {code : List Statement} {a : ScaleArgs}
-    (hb : Nested.launchBody outer (rewriteCastL dtypeAliases body) = .ok (allocs, code))
+    (hb : Nested.launchBody outer (rewriteCastL body) = .ok (allocs, code))
     (h : threads a.threadAgent = some a) {p : Cursor}
     (hs : Expr.Scoped a.threadAgent p.names) {σ₁ τ σ' : DistState}
-    (hrun : (((rewrittenLaunchAtWithCast dtypeAliases plan env σ threads outer body signals
+    (hrun : (((rewrittenLaunchAtWithCast plan env σ threads outer body signals
         floats).program a.threadAgent).segment (.ok p)).run σ₁ = some σ')
     (hag : DistState.AgreesOn
-      ((((rewrittenLaunchAtWithCast dtypeAliases plan env σ threads outer body signals
+      ((((rewrittenLaunchAtWithCast plan env σ threads outer body signals
           floats).program a.threadAgent).segment (.ok p)).reads σ₁) σ₁ τ)
     (hl : DistState.SameLocal a.threadAgent σ₁ τ) :
-    (∀ q, q ∉ (((rewrittenLaunchAtWithCast dtypeAliases plan env σ threads outer body signals
+    (∀ q, q ∉ (((rewrittenLaunchAtWithCast plan env σ threads outer body signals
         floats).program a.threadAgent).segment (.ok p)).writes σ₁ → σ'.cell q = σ₁.cell q) ∧
-    (((rewrittenLaunchAtWithCast dtypeAliases plan env σ threads outer body signals
+    (((rewrittenLaunchAtWithCast plan env σ threads outer body signals
         floats).program a.threadAgent).segment (.ok p)).reads τ =
-      (((rewrittenLaunchAtWithCast dtypeAliases plan env σ threads outer body signals
+      (((rewrittenLaunchAtWithCast plan env σ threads outer body signals
           floats).program a.threadAgent).segment (.ok p)).reads σ₁ ∧
-    (((rewrittenLaunchAtWithCast dtypeAliases plan env σ threads outer body signals
+    (((rewrittenLaunchAtWithCast plan env σ threads outer body signals
         floats).program a.threadAgent).segment (.ok p)).writes τ =
-      (((rewrittenLaunchAtWithCast dtypeAliases plan env σ threads outer body signals
+      (((rewrittenLaunchAtWithCast plan env σ threads outer body signals
           floats).program a.threadAgent).segment (.ok p)).writes σ₁ ∧
-    (∃ τ', (((rewrittenLaunchAtWithCast dtypeAliases plan env σ threads outer body signals
+    (∃ τ', (((rewrittenLaunchAtWithCast plan env σ threads outer body signals
         floats).program a.threadAgent).segment (.ok p)).run τ = some τ' ∧
       DistState.AgreesOn
-        ((((rewrittenLaunchAtWithCast dtypeAliases plan env σ threads outer body signals
+        ((((rewrittenLaunchAtWithCast plan env σ threads outer body signals
             floats).program a.threadAgent).segment (.ok p)).writes σ₁) σ' τ' ∧
       DistState.SameLocal a.threadAgent σ' τ') ∧
-    ((rewrittenLaunchAtWithCast dtypeAliases plan env σ threads outer body signals
+    ((rewrittenLaunchAtWithCast plan env σ threads outer body signals
         floats).program a.threadAgent).next (.ok p) τ =
-      ((rewrittenLaunchAtWithCast dtypeAliases plan env σ threads outer body signals
+      ((rewrittenLaunchAtWithCast plan env σ threads outer body signals
           floats).program a.threadAgent).next (.ok p) σ₁ := by
-  have hp := rewrittenLaunchAtWithCast_program (dtypeAliases := dtypeAliases) (plan := plan)
+  have hp := rewrittenLaunchAtWithCast_program (plan := plan)
     (env := env) (σ := σ) (threads := threads) (outer := outer) (body := body)
     (signals := signals) (floats := floats) hb h
   rw [hp] at hrun hag ⊢
@@ -1023,149 +942,149 @@ theorem rewrittenLaunchAtWithCast_program_frame {dtypeAliases : List (Name × St
   simpa only [hagent] using Unroll.program_frame hk ha hs' hrun hag hl'
 
 /-- UNSIGNED (#2596). `Unroll.threadLaunchLib` preceded by `rewriteCastL`. -/
-noncomputable def unrollThreadLaunchLibWithCast (dtypeAliases : List (Name × String) := [])
+noncomputable def unrollThreadLaunchLibWithCast
     (env : Dist.Launch Unit) (σ : DistState)
     (threads : Agent → Option ScaleArgs) (body : List Statement) (signals : List Name)
     (floats : Option Expr.Floats) (lib : ScaleArgs → Ops.Library) :
     Dist.Launch (Except String Cursor) :=
-  Unroll.threadLaunchLib env σ threads (rewriteCastL dtypeAliases body) signals floats lib
+  Unroll.threadLaunchLib env σ threads (rewriteCastL body) signals floats lib
 
 /-- UNSIGNED (#2596). On cast-free bodies, `unrollThreadLaunchLibWithCast` is identically
 `Unroll.threadLaunchLib`. -/
-theorem unrollThreadLaunchLibWithCast_of_not_hasCast {dtypeAliases : List (Name × String)}
+theorem unrollThreadLaunchLibWithCast_of_not_hasCast
     {env : Dist.Launch Unit} {σ : DistState} {threads : Agent → Option ScaleArgs}
     {body : List Statement} {signals : List Name} {floats : Option Expr.Floats}
     {lib : ScaleArgs → Ops.Library} (h : hasCastL body = Bool.false) :
-    unrollThreadLaunchLibWithCast dtypeAliases env σ threads body signals floats lib =
+    unrollThreadLaunchLibWithCast env σ threads body signals floats lib =
       Unroll.threadLaunchLib env σ threads body signals floats lib := by
-  simp only [unrollThreadLaunchLibWithCast, rewriteCastL_of_not_hasCast dtypeAliases body h]
+  simp only [unrollThreadLaunchLibWithCast, rewriteCastL_of_not_hasCast body h]
 
 /-- UNSIGNED (#2596). Footprint soundness of `unrollThreadLaunchLibWithCast` for every actor. -/
-theorem unrollThreadLaunchLibWithCast_footprints {dtypeAliases : List (Name × String)}
+theorem unrollThreadLaunchLibWithCast_footprints
     {env : Dist.Launch Unit} {σ : DistState} {threads : Agent → Option ScaleArgs}
     {body : List Statement} {signals : List Name} {floats : Option Expr.Floats}
     {lib : ScaleArgs → Ops.Library} (actor : Agent) (pc : Except String Cursor)
     (hk : ∀ a, threads actor = some a → ContractsSoundAt a.worker (lib a))
     (hs : ∀ a p, threads actor = some a → pc = .ok p → Expr.Scoped a.threadAgent p.names) :
-    (((unrollThreadLaunchLibWithCast dtypeAliases env σ threads body signals floats lib).program
+    (((unrollThreadLaunchLibWithCast env σ threads body signals floats lib).program
       actor).segment pc).FootprintSound :=
   Unroll.threadLaunchLib_footprints actor pc hk hs
 
 /-- UNSIGNED (#2596). Per-thread footprint soundness of `unrollThreadLaunchLibWithCast`. -/
-theorem unrollThreadLaunchLibWithCast_sound_lib {dtypeAliases : List (Name × String)}
+theorem unrollThreadLaunchLibWithCast_sound_lib
     {env : Dist.Launch Unit} {σ : DistState} {threads : Agent → Option ScaleArgs}
     {body : List Statement} {signals : List Name} {floats : Option Expr.Floats}
     {lib : ScaleArgs → Ops.Library} {a : ScaleArgs} {pc : Except String Cursor}
     (h : threads a.threadAgent = some a) (hk : ContractsSoundAt a.worker (lib a))
     (hs : ∀ p, pc = .ok p → Expr.Scoped a.threadAgent p.names) :
-    (((unrollThreadLaunchLibWithCast dtypeAliases env σ threads body signals floats lib).program
+    (((unrollThreadLaunchLibWithCast env σ threads body signals floats lib).program
       a.threadAgent).segment pc).FootprintSound :=
   unrollThreadLaunchLibWithCast_footprints a.threadAgent pc
     (fun a' ha' => by rw [h] at ha'; cases ha'; exact hk)
     (fun a' p ha' hp => by rw [h] at ha'; cases ha'; exact hs p hp)
 
 /-- UNSIGNED (#2596). `Unroll.program_frame` lifted to `unrollThreadLaunchLibWithCast`. -/
-theorem unrollThreadLaunchLibWithCast_program_frame {dtypeAliases : List (Name × String)}
+theorem unrollThreadLaunchLibWithCast_program_frame
     {env : Dist.Launch Unit} {σ : DistState} {threads : Agent → Option ScaleArgs}
     {body : List Statement} {signals : List Name} {floats : Option Expr.Floats}
     {lib : ScaleArgs → Ops.Library} {a : ScaleArgs}
     (h : threads a.threadAgent = some a) (hk : ContractsSoundAt a.worker (lib a))
     {p : Cursor} (hs : Expr.Scoped a.threadAgent p.names) {σ₁ τ σ' : DistState}
-    (hrun : (((unrollThreadLaunchLibWithCast dtypeAliases env σ threads body signals floats
+    (hrun : (((unrollThreadLaunchLibWithCast env σ threads body signals floats
         lib).program a.threadAgent).segment (.ok p)).run σ₁ = some σ')
     (hag : DistState.AgreesOn
-      ((((unrollThreadLaunchLibWithCast dtypeAliases env σ threads body signals floats
+      ((((unrollThreadLaunchLibWithCast env σ threads body signals floats
           lib).program a.threadAgent).segment (.ok p)).reads σ₁) σ₁ τ)
     (hl : DistState.SameLocal a.threadAgent σ₁ τ) :
-    (∀ q, q ∉ (((unrollThreadLaunchLibWithCast dtypeAliases env σ threads body signals floats
+    (∀ q, q ∉ (((unrollThreadLaunchLibWithCast env σ threads body signals floats
         lib).program a.threadAgent).segment (.ok p)).writes σ₁ → σ'.cell q = σ₁.cell q) ∧
-    (((unrollThreadLaunchLibWithCast dtypeAliases env σ threads body signals floats
+    (((unrollThreadLaunchLibWithCast env σ threads body signals floats
         lib).program a.threadAgent).segment (.ok p)).reads τ =
-      (((unrollThreadLaunchLibWithCast dtypeAliases env σ threads body signals floats
+      (((unrollThreadLaunchLibWithCast env σ threads body signals floats
           lib).program a.threadAgent).segment (.ok p)).reads σ₁ ∧
-    (((unrollThreadLaunchLibWithCast dtypeAliases env σ threads body signals floats
+    (((unrollThreadLaunchLibWithCast env σ threads body signals floats
         lib).program a.threadAgent).segment (.ok p)).writes τ =
-      (((unrollThreadLaunchLibWithCast dtypeAliases env σ threads body signals floats
+      (((unrollThreadLaunchLibWithCast env σ threads body signals floats
           lib).program a.threadAgent).segment (.ok p)).writes σ₁ ∧
-    (∃ τ', (((unrollThreadLaunchLibWithCast dtypeAliases env σ threads body signals floats
+    (∃ τ', (((unrollThreadLaunchLibWithCast env σ threads body signals floats
         lib).program a.threadAgent).segment (.ok p)).run τ = some τ' ∧
       DistState.AgreesOn
-        ((((unrollThreadLaunchLibWithCast dtypeAliases env σ threads body signals floats
+        ((((unrollThreadLaunchLibWithCast env σ threads body signals floats
             lib).program a.threadAgent).segment (.ok p)).writes σ₁) σ' τ' ∧
       DistState.SameLocal a.threadAgent σ' τ') ∧
-    ((unrollThreadLaunchLibWithCast dtypeAliases env σ threads body signals floats
+    ((unrollThreadLaunchLibWithCast env σ threads body signals floats
         lib).program a.threadAgent).next (.ok p) τ =
-      ((unrollThreadLaunchLibWithCast dtypeAliases env σ threads body signals floats
+      ((unrollThreadLaunchLibWithCast env σ threads body signals floats
           lib).program a.threadAgent).next (.ok p) σ₁ := by
-  have hp : (unrollThreadLaunchLibWithCast dtypeAliases env σ threads body signals floats
+  have hp : (unrollThreadLaunchLibWithCast env σ threads body signals floats
       lib).program a.threadAgent = Unroll.program a.worker a.signalRegion (lib a) :=
     Unroll.threadLaunchLib_program h
   rw [hp] at hrun hag ⊢
   exact Unroll.program_frame hk (thread_allocsScoped _ _ _) hs hrun hag hl
 
 /-- UNSIGNED (#2596). `Unroll.threadLaunch` preceded by `rewriteCastL`. -/
-noncomputable def unrollThreadLaunchWithCast (dtypeAliases : List (Name × String) := [])
+noncomputable def unrollThreadLaunchWithCast
     (env : Dist.Launch Unit) (σ : DistState)
     (threads : Agent → Option ScaleArgs) (body : List Statement) (signals : List Name)
     (floats : Option Expr.Floats := none) :
     Dist.Launch (Except String Cursor) :=
-  Unroll.threadLaunch env σ threads (rewriteCastL dtypeAliases body) signals floats
+  Unroll.threadLaunch env σ threads (rewriteCastL body) signals floats
 
 /-- UNSIGNED (#2596). On cast-free bodies, `unrollThreadLaunchWithCast` is identically
 `Unroll.threadLaunch`. -/
-theorem unrollThreadLaunchWithCast_of_not_hasCast {dtypeAliases : List (Name × String)}
+theorem unrollThreadLaunchWithCast_of_not_hasCast
     {env : Dist.Launch Unit} {σ : DistState} {threads : Agent → Option ScaleArgs}
     {body : List Statement} {signals : List Name} {floats : Option Expr.Floats}
     (h : hasCastL body = Bool.false) :
-    unrollThreadLaunchWithCast dtypeAliases env σ threads body signals floats =
+    unrollThreadLaunchWithCast env σ threads body signals floats =
       Unroll.threadLaunch env σ threads body signals floats := by
-  simp only [unrollThreadLaunchWithCast, rewriteCastL_of_not_hasCast dtypeAliases body h]
+  simp only [unrollThreadLaunchWithCast, rewriteCastL_of_not_hasCast body h]
 
 /-- UNSIGNED (#2596). Footprint soundness of `unrollThreadLaunchWithCast` for a participating
 thread. -/
-theorem unrollThreadLaunchWithCast_sound_lib {dtypeAliases : List (Name × String)}
+theorem unrollThreadLaunchWithCast_sound_lib
     {env : Dist.Launch Unit} {σ : DistState} {threads : Agent → Option ScaleArgs}
     {body : List Statement} {signals : List Name} {floats : Option Expr.Floats}
     {a : ScaleArgs} {pc : Except String Cursor}
     (h : threads a.threadAgent = some a)
     (hs : ∀ p, pc = .ok p → Expr.Scoped a.threadAgent p.names) :
-    (((unrollThreadLaunchWithCast dtypeAliases env σ threads body signals floats).program
+    (((unrollThreadLaunchWithCast env σ threads body signals floats).program
       a.threadAgent).segment pc).FootprintSound :=
   Unroll.threadLaunch_sound h (thread_allocsScoped _ _ _) hs
 
 /-- UNSIGNED (#2596). `Unroll.program_frame` lifted to `unrollThreadLaunchWithCast`. -/
-theorem unrollThreadLaunchWithCast_program_frame {dtypeAliases : List (Name × String)}
+theorem unrollThreadLaunchWithCast_program_frame
     {env : Dist.Launch Unit} {σ : DistState} {threads : Agent → Option ScaleArgs}
     {body : List Statement} {signals : List Name} {floats : Option Expr.Floats}
     {a : ScaleArgs} (h : threads a.threadAgent = some a)
     {p : Cursor} (hs : Expr.Scoped a.threadAgent p.names) {σ₁ τ σ' : DistState}
-    (hrun : (((unrollThreadLaunchWithCast dtypeAliases env σ threads body signals floats).program
+    (hrun : (((unrollThreadLaunchWithCast env σ threads body signals floats).program
         a.threadAgent).segment (.ok p)).run σ₁ = some σ')
     (hag : DistState.AgreesOn
-      ((((unrollThreadLaunchWithCast dtypeAliases env σ threads body signals floats).program
+      ((((unrollThreadLaunchWithCast env σ threads body signals floats).program
           a.threadAgent).segment (.ok p)).reads σ₁) σ₁ τ)
     (hl : DistState.SameLocal a.threadAgent σ₁ τ) :
-    (∀ q, q ∉ (((unrollThreadLaunchWithCast dtypeAliases env σ threads body signals floats).program
+    (∀ q, q ∉ (((unrollThreadLaunchWithCast env σ threads body signals floats).program
         a.threadAgent).segment (.ok p)).writes σ₁ → σ'.cell q = σ₁.cell q) ∧
-    (((unrollThreadLaunchWithCast dtypeAliases env σ threads body signals floats).program
+    (((unrollThreadLaunchWithCast env σ threads body signals floats).program
         a.threadAgent).segment (.ok p)).reads τ =
-      (((unrollThreadLaunchWithCast dtypeAliases env σ threads body signals floats).program
+      (((unrollThreadLaunchWithCast env σ threads body signals floats).program
           a.threadAgent).segment (.ok p)).reads σ₁ ∧
-    (((unrollThreadLaunchWithCast dtypeAliases env σ threads body signals floats).program
+    (((unrollThreadLaunchWithCast env σ threads body signals floats).program
         a.threadAgent).segment (.ok p)).writes τ =
-      (((unrollThreadLaunchWithCast dtypeAliases env σ threads body signals floats).program
+      (((unrollThreadLaunchWithCast env σ threads body signals floats).program
           a.threadAgent).segment (.ok p)).writes σ₁ ∧
-    (∃ τ', (((unrollThreadLaunchWithCast dtypeAliases env σ threads body signals floats).program
+    (∃ τ', (((unrollThreadLaunchWithCast env σ threads body signals floats).program
         a.threadAgent).segment (.ok p)).run τ = some τ' ∧
       DistState.AgreesOn
-        ((((unrollThreadLaunchWithCast dtypeAliases env σ threads body signals floats).program
+        ((((unrollThreadLaunchWithCast env σ threads body signals floats).program
             a.threadAgent).segment (.ok p)).writes σ₁) σ' τ' ∧
       DistState.SameLocal a.threadAgent σ' τ') ∧
-    ((unrollThreadLaunchWithCast dtypeAliases env σ threads body signals floats).program
+    ((unrollThreadLaunchWithCast env σ threads body signals floats).program
         a.threadAgent).next (.ok p) τ =
-      ((unrollThreadLaunchWithCast dtypeAliases env σ threads body signals floats).program
+      ((unrollThreadLaunchWithCast env σ threads body signals floats).program
           a.threadAgent).next (.ok p) σ₁ := by
-  have hp : (unrollThreadLaunchWithCast dtypeAliases env σ threads body signals floats).program
+  have hp : (unrollThreadLaunchWithCast env σ threads body signals floats).program
       a.threadAgent = Unroll.program a.worker a.signalRegion := by
     simp only [unrollThreadLaunchWithCast, Unroll.threadLaunch, h, if_true]
   rw [hp] at hrun hag ⊢
