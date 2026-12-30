@@ -13,7 +13,35 @@ Replaces the 3-statement synthetic prefix used in `GeneratedSyncLink.k19LaunchBo
 fail-closed refusal that prevents executing the full 20-statement verbatim K19 kernel body under
 the current `Nested.threadLaunchAtWithUint32GuardAndStore` / `Ops.threadLibraryAt` evaluators.
 
-## Scope & honest boundaries (what runs verbatim vs. exact refusals)
+## Explicit inventory of hand-written parts (F1–F5)
+
+Because front-end `ScaleArgs` extraction fails closed on `References.program`
+(`ScaleArgs.ofSpecializedKernel` on the macro-stripped program returns `"unsupported dtype uint32"`,
+proved in `k19_program_pipeline_refusals`), the launches and frames in this module include the
+following hand-written parts:
+- **Hand-written launch arguments (`mkK19Args`, `k19State2`):** `grid`, `threads`, `binders`, `cta`,
+  `k19State2`, and the five global tensors are hand-built; `scatter_signal_buf` and
+  `counter_signal_buf` (declared `T.uint32`) are hand-typed as `.nat` regions (matching
+  `GeneratedSyncLink`'s hand-built `.nat` buffers; `.int` fails).
+- **Section 3 symbolic frame (`k19SuffixNames`):** hand-builds `M`, `M_per_rank`, `block_M`,
+  `num_pid_n`, `pid_m`, `tid`, the two signal buffers at `.nat`, and `val` (parametric values
+  standing in for `[0..11]`), and fixes `M_per_rank = tiledMSize * blockM` and
+  `M = numLocalRank * M_per_rank` (divisible shapes only).
+- **Section 4A contiguous suffix (`k19SuffixArgs`):** although the statement list `[16..19]` has
+  zero synthetic prefix statements, `k19SuffixArgs` hand-supplies `pid_m = 0`, `tid = tx`, and
+  `num_pid_n = 2` as launch consts, plus a hand-built `val` tensor (`includeValTensor := true`),
+  moving `#3139`'s 3-statement synthetic prefix into launch consts.
+- **Section 4B non-contiguous maximal slice (`k19NonGemmArgs`):** `[0..7] ++ [9..11] ++ [16..19]`
+  is non-contiguous; `pid_m_` (standing in for refused `[8]`) is hand-supplied via `k19NonGemmArgs`
+  (`pid_m_ = 0` matches what `swizzle_2d(0, 4, 2)` would return, but is not derived — without it
+  the slice fails with `unbound name pid_m_`). Dropping `[12..15]` omits `T.copy(C_shared, C[...])`
+  (the C-tile write that the release `atom_add` publishes), so 4B makes no claim about C-data
+  visibility and nothing proves dropping `[12..15]` leaves the sync tail unchanged.
+- **Isolated out-of-order `[12..15]` probes (`k19_gemm_prefix_per_construct_refusals`):** each probe
+  runs `k19PreSwizzle ++ [stmt]` with `[8..11]` skipped and hand-supplied `pid_m`/`pid_n`/`k`
+  consts. The full body's real first blocker is `[8]` (`swizzle_2d`).
+
+## Scope & boundaries (what runs verbatim vs. exact refusals)
 
 1. **Exact verbatim AST inventory (`k19_program_bind_and_inventory`)**:
    `program.bind k19Bindings` succeeds (`M = 512, N = 256, K = 128, num_local_rank = 2,
@@ -23,18 +51,19 @@ the current `Nested.threadLaunchAtWithUint32GuardAndStore` / `Ops.threadLibraryA
    - `[0..7]` (`k19PreSwizzle`): `local_rank = T.get_rank()`, all 5 `T.alloc_*` statements
      (`A_shared`, `B_shared`, `C_shared`, `C_local`, `val = T.alloc_local((1,), T.uint32)`),
      `num_pid_m = T.ceildiv(...)`, `num_pid_n = T.ceildiv(...)` — **all 8 run verbatim**.
-   - `[8]` (`k19SwizzleStmt`): `pid_m_, pid_n = swizzle_2d(bid, num_pid_m, num_pid_n)` — **refused**.
+   - `[8]` (`k19SwizzleStmt`): `pid_m_, pid_n = swizzle_2d(bid, num_pid_m, num_pid_n)` — **refused**
+     (the real first blocker of the full 20-statement body).
    - `[9..11]` (`k19PostSwizzleCoords`): `pid_m_offset`, `pid_m`, `tid = T.get_thread_binding(0)` —
      **all 3 run verbatim**.
    - `[12..15]` (`k19GemmCompute`): `T.clear(C_local)`, `for k in T.Pipelined(...)` (with
      `T.copy(A[...], A_shared)`, `T.copy(B[...], B_shared)`, `T.gemm(A_shared, B_shared, C_local)`),
-     `T.copy(C_local, C_shared)`, `T.copy(C_shared, C[...])` — **refused** under per-thread
-     `Ops.threadLibraryAt` (`T.clear` on `.fragment` and the four shared/global `T.copy` calls).
-   - `[16..19]` (`k19PostGemmSuffix` / `k19RawPostGemmSuffix`): `segment_start`, `segment_end`,
-     `segment`, and `if segment <= segment_end: { m_start, m_end, tiled_m_start, tiled_m_end,
-     tiled_m_size, val[0] = T.atom_add(...), if T.Cast(T.int32, val[0]) == num_pid_n * tiled_m_size - 1:
-     T.st(...) }` — **all 4 top-level / 10 inner statements run verbatim**, ending identically in
-     `GeneratedSyncLink.k19SyncSeq`.
+     `T.copy(C_local, C_shared)`, `T.copy(C_shared, C[...])` — **refused** in isolated out-of-order
+     probes under per-thread `Ops.threadLibraryAt`.
+   - `[16..19]` (`k19PostGemmSuffix` / `k19RawPostGemmSuffix`): **4 top-level statements**
+     (`segment_start`, `segment_end`, `segment`, and `if segment <= segment_end: ...`), where
+     statement `[19]`'s branch body holds **7 statements** (`m_start`, `m_end`, `tiled_m_start`,
+     `tiled_m_end`, `tiled_m_size`, `val[0] = T.atom_add(...)`, and the guarded `if`) plus the
+     nested `T.st(...)`, ending identically in `GeneratedSyncLink.k19SyncSeq`.
 
 2. **Exact refusals on verbatim K19 (`k19_program_pipeline_refusals`,
    `k19_full_verbatim_body_first_refusal`, `k19_inlined_swizzle_still_refused`,
@@ -53,38 +82,47 @@ the current `Nested.threadLaunchAtWithUint32GuardAndStore` / `Ops.threadLibraryA
    - Direct `Macro.inlineBody` on `swizzle_2d` collides with `main` on locals ``[`pid_m, `pid_n]``
      and still fails execution at `coords = (pid_m, pid_n)` with
      `.error "unsupported scalar expression"`.
-   - Under `Ops.threadLibraryAt`, `[12]` `T.clear(C_local)` returns
-     `.error Ops.fillPartitionFragmentRefusal`, while `[13]` `T.Pipelined` (at `T.copy(A[...], A_shared)`),
-     `T.copy(B[...], B_shared)`, `[14]` `T.copy(C_local, C_shared)`, and `[15]`
-     `T.copy(C_shared, C[...])` each return `.error Ops.threadCopyRefusal`. Meanwhile `[13][2]`
-     `T.gemm(A_shared, B_shared, C_local)` builds a contract via `Exec.contractFor` under
+   - Isolated out-of-order probes under `Ops.threadLibraryAt` (`k19PreSwizzle ++ [stmt]` with
+     `[8..11]` skipped and hand-supplied `pid_m`/`pid_n`/`k` consts): `[12]` `T.clear(C_local)`
+     returns `.error Ops.fillPartitionFragmentRefusal`, while `[13]` `T.Pipelined` (at
+     `T.copy(A[...], A_shared)`), `T.copy(B[...], B_shared)`, `[14]` `T.copy(C_local, C_shared)`,
+     and `[15]` `T.copy(C_shared, C[...])` each return `.error Ops.threadCopyRefusal`. Meanwhile
+     `[13][2]` `T.gemm(A_shared, B_shared, C_local)` builds a contract via `Exec.contractFor` under
      `Ops.supportConservative`.
 
 3. **Symbolic execution of the contiguous verbatim post-GEMM suffix (`k19RawPostGemmSuffix` =
    `k19RawBody.drop 16`)**:
-   Drives all 9 verbatim post-GEMM statements directly from `References.program` through
-   `Nested.programWithUint32GuardAndStore` for arbitrary rank `r`, CTA `ctaIdx`, warp/thread `(g, t)`,
-   dimensions `M = numLocalRank * (tiledMSize * blockM) < 2^31`, `pidM < numLocalRank * tiledMSize`,
-   `1 ≤ numPidN * tiledMSize < 2^31`, `old < 2^31`, and arbitrary `σ` / `lib` — proving exact
-   Step-1/Step-2 S4 event equality with `Proofs.prodAddEmit` / `Proofs.prodSignalEmit`, `iff`
-   last-arriver firing for `tid = 0`, zero-event termination for `tid ≥ 1`, transfer of
-   `Proofs.upstream_release_only_atom_add_no_sync`, and closed `FootprintSound`.
+   Drives the 4 top-level verbatim post-GEMM statements (whose `[19]` branch holds 7 statements plus
+   the nested `T.st`) directly from `References.program` through
+   `Nested.programWithUint32GuardAndStore` from the hand-built parametric frame `k19SuffixNames`
+   (standing in for `[0..11]`, fixing divisible `M_per_rank = tiledMSize * blockM` and
+   `M = numLocalRank * M_per_rank < 2^31`), for arbitrary rank `r`, CTA `ctaIdx`, warp/thread
+   `(g, t)`, `pidM < numLocalRank * tiledMSize`, `1 ≤ numPidN * tiledMSize < 2^31`, `old < 2^31`,
+   and arbitrary `σ` / `lib` — proving exact Step-1/Step-2 S4 event equality with
+   `Proofs.prodAddEmit` / `Proofs.prodSignalEmit`, `iff` last-arriver firing for `tid = 0`,
+   zero-event termination for `tid ≥ 1`, transfer of `Proofs.upstream_release_only_atom_add_no_sync`,
+   and closed `FootprintSound`.
 
 4. **Concrete `Nested.threadLaunchAtWithUint32GuardAndStore` witnesses & fail-closed negative
    controls**:
-   - Contiguous verbatim post-GEMM suffix `k19BoundBody.drop 16` (`[16..19]`, zero synthetic prefix
-     statements): last-arriver, non-last-arriver, inactive-thread (`tid = 1`), and closed
-     `FootprintSound`.
-   - Maximal executable verbatim slice `[0..7] ++ [9..11] ++ [16..19]` (explicitly omitting only
-     refused `[8]` `swizzle_2d` and `[12..15]` GEMM compute, with `val = T.alloc_local((1,), T.uint32)`
-     allocated verbatim at runtime and no hand-built `val` tensor): rank-0 (`segment = 1`),
-     rank-1 (`segment = 0`), non-last-arriver, inactive-thread (`tx = 1`), and closed
-     `FootprintSound`.
+   - **4A** — Contiguous verbatim post-GEMM suffix `k19BoundBody.drop 16` (`[16..19]`, 4 top-level
+     statements with 7 branch statements plus the nested `T.st`; zero synthetic prefix statements in
+     the body, with `pid_m = 0`, `tid = tx`, `num_pid_n = 2` hand-supplied as launch consts and a
+     hand-built `val` tensor at `.nat` via `k19SuffixArgs`): last-arriver, non-last-arriver,
+     inactive-thread (`tid = 1`), and closed `FootprintSound`.
+   - **4B** — Non-contiguous maximal executable verbatim slice `[0..7] ++ [9..11] ++ [16..19]`
+     (omitting refused `[8]` `swizzle_2d` and `[12..15]` GEMM compute including
+     `T.copy(C_shared, C[...])`; `val = T.alloc_local((1,), T.uint32)` allocates at runtime with no
+     hand-built `val` tensor, while `pid_m_` is hand-supplied via `k19NonGemmArgs` and not derived
+     from `swizzle_2d`; makes no claim about C-data visibility and does not prove that dropping
+     `[12..15]` leaves the sync tail unchanged): rank-0 (`segment = 1`), rank-1 (`segment = 0`),
+     non-last-arriver, inactive-thread (`tx = 1`), and closed `FootprintSound`.
    - Five fail-closed negative controls on missing bindings, out-of-range segments, upper-half
      `uint32` values, rank-count mismatch, and non-`uint32` result cell dtypes.
 
-This file does NOT claim full-kernel execution of `gemm_kernel.main`; `[8]` (`swizzle_2d`) and
-`[12..15]` (per-thread fragment clear and shared/global copies) remain explicitly refused above. -/
+This file does NOT claim full-kernel execution of `gemm_kernel.main`; `[8]` (`swizzle_2d`) is the
+first blocker on the full body, and `[12..15]` (per-thread fragment clear and shared/global copies)
+are refused in isolated probes above. -/
 
 namespace VeriTile.Bench.TileScaleK19GemmRS.VerbatimPrefixLink
 
@@ -223,11 +261,14 @@ def stripMacros (p : Program) : Program :=
 /-- 2-rank initial `DistState` matching `num_local_rank = 2` in `k19Bindings`. -/
 def k19State2 : DistState := { DistState.single default with numRanks := 2 }
 
-/-- Concrete `ScaleArgs` for rank `rank` (`< 2`), CTA `ctaIdx`, thread `tx` (`< 128`), binding all
-five global K19 tensors (`A`, `B`, `scatter_signal_buf`, `counter_signal_buf`, `C`) at their
-declared shapes/dtypes and `k19BoundAllocs` from `k19BoundProg.allocations`. Optional
-`includeValTensor` adds `val` only when running a suffix starting after statement `[5]`
-(`val = T.alloc_local((1,), T.uint32)`). -/
+/-- Hand-written `ScaleArgs` for rank `rank` (`< 2`), CTA `ctaIdx`, thread `tx` (`< 128`), because
+front-end `ScaleArgs.ofSpecializedKernel` refuses `"unsupported dtype uint32"`. `grid`, `threads`,
+`binders`, `cta`, and the five global K19 tensors (`A`, `B`, `scatter_signal_buf`,
+`counter_signal_buf`, `C`) are hand-built, with `scatter_signal_buf` and `counter_signal_buf`
+(declared `T.uint32`) hand-typed as `.nat` regions (matching `GeneratedSyncLink`'s hand-built `.nat`
+buffers; `.int` fails), plus `k19BoundAllocs` from `k19BoundProg.allocations`. Optional
+`includeValTensor` adds a hand-built `.nat` `val` tensor when running a suffix starting after
+statement `[5]` (`val = T.alloc_local((1,), T.uint32)`). -/
 def mkK19Args (rank ctaIdx tx : Nat) (extraConsts : List (Name × Expr.Scalar) := [])
     (includeValTensor : Bool := Bool.false) : ScaleArgs where
   rank := rank
@@ -352,8 +393,10 @@ theorem k19_inlined_swizzle_still_refused :
   refine ⟨rfl, rfl, rfl, ?_⟩
   rfl'
 
-/-- Exact per-construct refusals under `Ops.threadLibraryAt` for every remaining unmodeled GEMM
-prefix statement `[12..15]` of `k19BoundBody`:
+/-- Isolated out-of-order per-construct refusal probes under `Ops.threadLibraryAt` for GEMM prefix
+statements `[12..15]` of `k19BoundBody`: each probe runs `k19PreSwizzle ++ [stmt]` with `[8..11]`
+skipped and hand-supplied `pid_m`/`pid_n`/`k` consts (`aCoords`/`aCoordsK`). The full 20-statement
+body's real first blocker is `[8]` (`swizzle_2d`, proved in `k19_full_verbatim_body_first_refusal`):
 - `[12]` `T.clear(C_local)` → `.error Ops.fillPartitionFragmentRefusal`
 - `[13]` `for k in T.Pipelined(...)` (hitting `T.copy(A[...], A_shared)`) → `.error Ops.threadCopyRefusal`
 - `[13][1]` `T.copy(B[k * 32, pid_n * 128], B_shared)` → `.error Ops.threadCopyRefusal`
@@ -416,10 +459,13 @@ theorem k19_gemm_inner_contract_builds :
 
 set_option maxRecDepth 8192
 
-/-- Lexical bindings entering the contiguous verbatim post-GEMM barrier suffix
-`k19RawPostGemmSuffix` (`k19RawBody.drop 16` from `References.program`), for arbitrary rank `r`,
-CTA `ctaIdx`, thread `t`, `numLocalRank` segments, `tiledMSize` M-tiles per segment, tile height
-`blockM`, N-tile count `numPidN`, CTA tile row `pidM`, and thread index `tid`. -/
+/-- Hand-built parametric initial frame entering the contiguous verbatim post-GEMM barrier suffix
+`k19RawPostGemmSuffix` (`k19RawBody.drop 16` from `References.program`). Hand-builds `M`,
+`M_per_rank`, `block_M`, `num_pid_n`, `pid_m`, `tid`, the two signal buffers (`counter_signal_buf`,
+`scatter_signal_buf`) at `.nat`, and `val` at `.nat` (standing in parametrically for what `[0..11]`
+would compute), fixing divisible shapes `M_per_rank = tiledMSize * blockM` and
+`M = numLocalRank * M_per_rank` for arbitrary rank `r`, CTA `ctaIdx`, thread `t`, `numLocalRank`,
+`tiledMSize`, `blockM`, `numPidN`, `pidM`, and `tid`. -/
 def k19SuffixNames (r : Rank) (ctaIdx t numLocalRank tiledMSize blockM numPidN pidM tid : Nat) :
     List (Name × Expr.Scalar) :=
   [(`counter_signal_buf, .region ⟨counterAddr r 0, Expr.denseAxes [numLocalRank], .nat, Bool.false⟩),
@@ -1555,10 +1601,14 @@ private theorem k19_suffix_evalLocalCond_ok
   exact decide_eq_decide.mpr (by omega)
 
 /-- Symbolic execution of the contiguous verbatim post-GEMM barrier suffix
-`k19RawPostGemmSuffix` (`k19RawBody.drop 16` from `References.program`, 4 top-level / 9 inner
-verbatim statements, zero synthetic prefix statements) for active thread `tid = 0`, arbitrary rank
-`r`, CTA `ctaIdx`, warp/thread `(g, t)`, `numLocalRank`, `tiledMSize`, `blockM`, `numPidN`,
-`pidM < numLocalRank * tiledMSize`, `old < 2^31`, arbitrary `σ`, and arbitrary `lib`:
+`k19RawPostGemmSuffix` (`k19RawBody.drop 16` from `References.program`: 4 top-level statements,
+where `[19]`'s branch holds 7 statements plus the nested `T.st`) starting from the hand-built
+parametric frame `k19SuffixNames` (which supplies `M`, `M_per_rank`, `block_M`, `num_pid_n`,
+`pid_m`, `tid`, the two signal buffers at `.nat`, and `val` at `.nat` standing in for `[0..11]`,
+fixing divisible shapes `M_per_rank = tiledMSize * blockM` and `M = numLocalRank * M_per_rank`) for
+active thread `tid = 0`, arbitrary rank `r`, CTA `ctaIdx`, warp/thread `(g, t)`, `numLocalRank`,
+`tiledMSize`, `blockM`, `numPidN`, `pidM < numLocalRank * tiledMSize`, `old < 2^31`, arbitrary `σ`,
+and arbitrary `lib`:
 - Step 1 runs verbatim `[16..18]`, evaluates `segment <= segment_end` to `true`, runs verbatim
   `[19][0..4]` (computing `m_start`, `m_end`, `tiled_m_start`, `tiled_m_end`,
   `tiled_m_size = tiledMSize`), preserves `σ`, emits exact
@@ -1901,9 +1951,12 @@ private noncomputable def runTwoStepAt (prog : AgentProgram (Except String Curso
 
 /-! ### 4A. Contiguous verbatim post-GEMM suffix (`k19PostGemmSuffix` = `k19BoundBody.drop 16`) -/
 
-/-- `ScaleArgs` for running the contiguous verbatim post-GEMM barrier suffix `k19PostGemmSuffix`
-(`k19BoundBody.drop 16`, zero synthetic prefix statements) on rank 0, CTA 0, thread `tx`, with
-`pid_m = 0`, `tid = tx`, `num_pid_n = 2` bound via `bindLaunch`. -/
+/-- Hand-written `ScaleArgs` for running the contiguous verbatim post-GEMM barrier suffix
+`k19PostGemmSuffix` (`k19BoundBody.drop 16`, 4 top-level statements with 7 branch statements plus
+the nested `T.st`; zero synthetic prefix statements in the body) on rank 0, CTA 0, thread `tx`,
+hand-supplying `pid_m = 0`, `tid = tx`, `num_pid_n = 2` as launch consts plus a hand-built `.nat`
+`val` tensor (`includeValTensor := true`), moving `#3139`'s 3-statement synthetic prefix into launch
+consts. -/
 def k19SuffixArgs (tx : Nat) : ScaleArgs :=
   mkK19Args 0 0 tx [(`pid_m, .integer 0), (`tid, .integer tx), (`num_pid_n, .integer 2)] Bool.true
 
@@ -2016,11 +2069,14 @@ theorem k19_verbatim_suffix_launch_footprintSound (env : Dist.Launch Unit) :
 
 /-! ### 4B. Maximal executable verbatim slice (`[0..7] ++ [9..11] ++ [16..19]`, runtime `val` allocation) -/
 
-/-- `ScaleArgs` for running all 15 executable verbatim statements `k19ExecutableVerbatimSlice`
-(`[0..7] ++ [9..11] ++ [16..19]`, omitting only refused `[8]` `swizzle_2d` and `[12..15]` GEMM
-compute). No hand-built `val` tensor is supplied: statement `[5]` (`val = T.alloc_local((1,), T.uint32)`)
-allocates `val` verbatim at runtime from `k19BoundProg.allocations`. Only `pid_m_` (the first
-coordinate produced by `swizzle_2d`) is supplied via `bindLaunch`. -/
+/-- Hand-written `ScaleArgs` for running the non-contiguous 15-statement slice
+`k19ExecutableVerbatimSlice` (`[0..7] ++ [9..11] ++ [16..19]`, omitting refused `[8]` `swizzle_2d`
+and `[12..15]` GEMM compute including `T.copy(C_shared, C[...])`). No hand-built `val` tensor is
+supplied: statement `[5]` (`val = T.alloc_local((1,), T.uint32)`) allocates `val` verbatim at
+runtime from `k19BoundProg.allocations`. `pid_m_` (standing in for refused `[8]`) is hand-supplied
+via `bindLaunch` and not derived from `swizzle_2d` (without it the slice fails with
+`unbound name pid_m_`); dropping `[12..15]` omits the C-tile write, so 4B makes no claim about
+C-data visibility and does not prove that dropping `[12..15]` leaves the sync tail unchanged. -/
 def k19NonGemmArgs (rank ctaIdx tx pidM_ : Nat) : ScaleArgs :=
   mkK19Args rank ctaIdx tx [(`pid_m_, .integer pidM_)] Bool.false
 
