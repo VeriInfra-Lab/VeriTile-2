@@ -112,6 +112,7 @@ import VeriTile.TileLang.Scale.GetWarpCutMeta
 import VeriTile.TileLang.Scale.ResolverProgram
 import VeriTile.TileLang.Scale.BoundRanks
 import VeriTile.TileLang.Scale.Uint32GuardCut
+import VeriTile.TileLang.Scale.PeerCopyCut
 import VeriTile.TileLang.Scale.LocalNormalCopy
 
 /-! M6 (#1091), owner's decision of 2026-12-06, item (c): the NVSHMEM `sync` family is not
