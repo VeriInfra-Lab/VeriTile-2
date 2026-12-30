@@ -9,7 +9,7 @@ import VeriTile.TileLang.Ops.GemmSupportConservative
 import VeriTile.Meta.StatementAudit
 import VeriTile.Dist.Meta.PrintTrustAssumptions
 
-/-! UNSIGNED (#2596). Part C item C2: end-to-end generated launch link for the pinned TileScale
+/-! UNSIGNED (#2596). Part C item C2: bench-local per-thread launch link for the pinned TileScale
 P2P reference kernel `_kernel_get_block` (`bench/tilelang/p2p/References/P2PGetBlock.lean`,
 from `tile-ai/tilescale@71e71457d40ed6e6a2dad297936bfdbff21d104b`
 `testing/python/distributed/primitives/comm/test_put_get.py:35-49`), composing `GetBlockCut`
@@ -26,47 +26,57 @@ body consists of exactly four statements:
 4. `T.fence_sys()`
 (There are no `T.put_block`, `T.st`, or `T.wait_eq` statements in `References/P2PGetBlock.lean`.)
 
-### Honest raw-body boundaries and structural local-rank promotion
-On the untouched `VeriTile/TileLang/Scale` stack, two fail-closed boundaries stop the raw
-4-statement verbatim body directly, both proved explicitly below:
-1. `raw_alloc_uint64_refused`: `Exec.region` refuses `"uint64"` with `"unsupported tensor dtype"`.
-2. `raw_peArg_indexed_rank_refused`: `Cursor.peArg` evaluates `src_pe` in a memory-erased frame
-   and refuses `rank[0] ^ 1` with `"expected a scalar peer operand"` because `Params.valueNames`
-   contains `` `rank ``.
-
-Because `rank` is a single-element thread-local scalar written once by `rank[0] = T.get_rank()`
-and read only as `rank[0]` inside `src_pe = rank[0] ^ 1`, `promoteLocalRank` performs that exact
-structural scalar promotion directly on `verbatimBody` (no hand-copied body!), producing
-`promotedBody` with `rank = T.get_rank()`, the verbatim `src`/`dst`/`size` operands of
-`T.get_block` with `src_pe = rank ^ 1`, and the verbatim trailing `T.fence_sys()`.
+### Honest scope, raw-body boundaries, and bench-local launch construction
+- **Verbatim extraction & raw-body refusal**: `verbatimBody` is verbatim from
+  `References.P2PGetBlock.program` by `rfl` (`verbatimBody_eq`). On the untouched
+  `VeriTile/TileLang/Scale` stack, the verbatim launch itself is refused at two raw boundaries,
+  both proved explicitly below:
+  1. `raw_alloc_uint64_refused`: `Exec.region` refuses `"uint64"` with `"unsupported tensor dtype"`.
+  2. `raw_peArg_indexed_rank_refused`: `Cursor.peArg` evaluates `src_pe` in a memory-erased frame
+     and refuses indexed `rank[0] ^ 1` with `"expected a scalar peer operand"` because
+     `Params.valueNames` contains `` `rank ``.
+- **Bench-local rewrite & launch**: The theorems below run a per-thread launch (`p2pGenLaunch`)
+  of the extracted body after the bench-local rewrite `promoteLocalRank` (`promotedBody`) and a
+  hand-written `#threads` prefix (`launchBody`), with hand-supplied launch arguments
+  (`numRanks = 2`, exact 1D grid `[numBlocks]`, `threads`) via bench-local `boundLaunchWithP2P`
+  (not the front end's `UnifiedLaunch` / `rewrittenLaunchAt`). No equivalence between
+  `promotedBody` and `verbatimBody` is claimed.
+- **Exact-divisibility grid restriction (`M mod block_M = 0`)**: `p2pScaleArgs` sets the 1D tensor
+  extent to `M = numBlocks * block_M` with exact grid `[numBlocks]`, restricting attention to
+  `M mod block_M = 0`. The pin's `T.ceildiv(M, block_M)` grid also admits a partial last block,
+  which is not modeled here.
+- **Fence model fidelity (W6)**: W6 `T.fence_sys()` modeled as `.fence .plain` is weaker than the
+  pin's `acq_rel` system-scope fence.
 
 ### What this module proves
 1. **Syntactic correspondence & raw boundaries** (`verbatimBody_eq`,
    `verbatimBody_eq_control_snoc_fence`, `raw_alloc_uint64_refused`,
    `raw_peArg_indexed_rank_refused`, `promotedBody_from_verbatim`).
-2. **Local combined additive P2P resolver & launch** (`siteWithP2P`, `resolveCutWithP2P`,
+2. **Bench-local combined additive P2P resolver & launch** (`siteWithP2P`, `resolveCutWithP2P`,
    `programWithP2P`, `threadLaunchWithP2P`, `boundLaunchWithP2P`), proving `FootprintSound`
    across every actor and PC (`programWithP2P_sound_lib`, `boundLaunchWithP2P_footprints`),
    `programWithP2P_run`, W1/W6 no-`SyncEdge` (`resolveCutWithP2P_getBlock_no_syncEdge`,
    `resolveCutWithP2P_fenceSys_no_syncEdge`), and exact agreement with
    `Cursor.programWithBlockTransfer` whenever no fence occurs (`programWithP2P_eq_blockTransfer_of_noFence`).
-3. **Symbolic generated launch stepping & link to `Correct.lean`** (`p2pScaleArgs_valid`,
+3. **Symbolic bench-local launch stepping & link to `Correct.lean`** (`p2pScaleArgs_valid`,
    `p2pGenLaunch_footprints`, `postPrefix_getBlockPlan`, `p2pGenLaunch_start_prefix`,
    `p2pGenLaunch_getBlock_pair_step`, `p2pGenLaunch_fence_and_finish`,
    `genLaunch_event_matches_correct_and_program`, `genLaunch_partition_matches_correct_post`):
-   every generated-launch load, store, and fence event matches both `References.P2PGetBlock.lowerParsedCall`
-   and `TileScaleP2P.stepNext`, and the union of per-thread 16-byte chunk partitions across
-   `Fin 2 × Fin numBlocks × Fin threads` agrees bijectively with `TileScaleP2P.IsTouched` and
-   `TileScaleP2P.Post M init`.
+   every `p2pGenLaunch` load, store, and fence event matches both
+   `References.P2PGetBlock.lowerParsedCall` and `TileScaleP2P.stepNext`, and for exact grids
+   `M = numBlocks * block_M` (`M mod block_M = 0`), the union of per-thread 16-byte chunk
+   partitions across `Fin 2 × Fin numBlocks × Fin threads` agrees bijectively with
+   `TileScaleP2P.IsTouched` and `TileScaleP2P.Post M init`.
 4. **Concrete multi-thread positive witnesses**:
    - Multi-CTA, multi-thread chunk-ownership trace on `numBlocks = 2, block_M = 8, threads = 2`
      across both ranks (`0` and `1`), both CTAs (`0` and `1`), and both threads (`0` and `1`).
-   - Full end-to-end S4 `Dist.Run` + `Complete` witness on `p2pGenLaunch 1 8 2` (2 ranks × 1 CTA ×
+   - Concrete S4 `Dist.Run` + `Complete` witness on `p2pGenLaunch 1 8 2` (2 ranks × 1 CTA ×
      2 threads) reaching `Complete final` and satisfying `TileScaleP2P.Post 8 init final`.
    - `GetBlockCut.dropEmpty` witness for `block_M = 4, threads = 2` where thread 1 owns no chunk.
 5. **Fail-closed negative controls**:
-   - W6 `T.fence_sys()` alone grants no `SyncEdge` -> concurrent cross-rank read of `dst[0]`
-     after `T.fence_sys()` produces a real S4 `DataRace` and `¬ Dist.DRF`
+   - W6 `.fence .plain` alone grants no `SyncEdge` -> on the hand-written `fenceOnlyRaceLaunch`
+     (whose `.fence .plain` event is checked against `resolveCutWithP2P`), a concurrent cross-rank
+     read of `dst[0]` after `.fence .plain` produces a real S4 `DataRace` and `¬ Dist.DRF`
      (`neg_fence_sys_alone_not_drf`).
    - Non-zero positional and keyword arguments to `T.fence_sys` refused fail-closed
      (`neg_fence_sys_args_refused`).
@@ -94,8 +104,8 @@ def extractKernelBody (p : Program) : List Statement :=
     | _ => []
   | .direct _ => []
 
-/-- Exact verbatim kernel body extracted directly from `References.P2PGetBlock.program`
-(no hand-copied body). -/
+/-- Exact verbatim kernel body extracted from `References.P2PGetBlock.program` (proved by `rfl`
+in `verbatimBody_eq`). -/
 def verbatimBody : List Statement :=
   extractKernelBody References.P2PGetBlock.program
 
@@ -197,9 +207,10 @@ def substZeroIndexStmt (nm : Name) : Statement → Statement
   | .ret v => .ret (substZeroIndexVal nm v)
   | s => s
 
-/-- Structural local-rank promotion: rewrites the single-assignment 1-element thread-local
-rank pattern `nm = T.alloc_local([1], _); nm[0] = T.get_rank(); rest` directly into
-`nm = T.get_rank(); rest[nm[0] := nm]` without hand-copying any statement. -/
+/-- Bench-local AST rewrite promoting the 1-element thread-local rank pattern
+`nm = T.alloc_local([1], _); nm[0] = T.get_rank(); rest` to
+`nm = T.get_rank(); rest[nm[0] := nm]`. No equivalence between the promoted body and the
+verbatim body is claimed. -/
 def promoteLocalRank : List Statement → List Statement
   | .assign (.variable nm) (.call `T.alloc_local [.pos (.list [.integer 1]), _]) ::
     .assign (.index nm' [.atIndex (.integer 0)]) (.call `T.get_rank []) :: rest =>
@@ -210,15 +221,16 @@ def promoteLocalRank : List Statement → List Statement
         .assign (.index nm' [.atIndex (.integer 0)]) (.call `T.get_rank []) :: rest
   | ss => ss
 
-/-- Promoted executable body derived structurally from `verbatimBody`. -/
+/-- Bench-local rewritten body produced by `promoteLocalRank verbatimBody`. -/
 def promotedBody : List Statement :=
   promoteLocalRank verbatimBody
 
-/-- Promoted executable body for `controlBody` (no trailing `T.fence_sys()`). -/
+/-- Bench-local rewritten body for `controlBody` (no trailing `T.fence_sys()`). -/
 def promotedControlBody : List Statement :=
   promoteLocalRank controlBody
 
-/-- Launch body binding `#threads` from the closure constant `threads` ahead of `promotedBody`. -/
+/-- Launch body prepending a hand-written `#threads` binding from the closure constant `threads`
+ahead of `promotedBody`. -/
 def launchBody : List Statement :=
   .assign (.variable SyncCut.threadsName) (.ident `threads) :: promotedBody
 
@@ -240,7 +252,7 @@ theorem promotedBody_from_verbatim :
     promotedBody = promotedControlBody ++ [.invoke `T.fence_sys []] := by
   exact ⟨by rfl', by rfl'⟩
 
-/-! ## 2. Local combined additive P2P resolver & generated launch (`GetBlockCut` + `BlockTransferProgram` + `FenceSysCut`) -/
+/-! ## 2. Bench-local combined additive P2P resolver & per-thread launch (`GetBlockCut` + `BlockTransferProgram` + `FenceSysCut`) -/
 
 /-- Additive site classifier composing `Cursor.siteWithBlockTransfer` (`T.put_block`,
 `T.get_block`, plus frozen `Cursor.site`) with `FenceSysCut` (`T.fence_sys`, `T.fence_gpu`).
@@ -581,7 +593,7 @@ theorem programWithP2P_eq_blockTransfer_of_noFence (ctx : Worker)
     | error _ => rfl
     | ok f => dsimp only; rw [hcut f]
 
-/-! ## 3. Symbolic generated launch for `_kernel_get_block` and exact link to `Correct.lean` -/
+/-! ## 3. Symbolic bench-local launch for promoted `_kernel_get_block` and link to `Correct.lean` -/
 
 /-- S4 environment for TileScale `_kernel_get_block` (`reach := .global`, symmetric `"src"`/`"dst"`,
 1D CTA grid, zero barriers). -/
@@ -595,8 +607,10 @@ def p2pEnv (w : CellWrites) : Dist.Launch Unit where
   roster _ := none
   cells := w
 
-/-- Per-thread `ScaleArgs` for rank `pe : Fin 2`, CTA `bx : Fin numBlocks`, thread `t : Fin threads`,
-and chunk size `block_M` (`M = numBlocks * block_M`, float32 symmetric tensors `dst` and `src`). -/
+/-- Hand-supplied per-thread `ScaleArgs` for rank `pe : Fin 2`, CTA `bx : Fin numBlocks`,
+thread `t : Fin threads`, and chunk size `block_M` (`numRanks = 2`, exact grid `[numBlocks]`,
+float32 symmetric tensors `dst` and `src` of length `M = numBlocks * block_M`, i.e.,
+`M mod block_M = 0`; the pin's `T.ceildiv(M, block_M)` partial last block is not modeled). -/
 def p2pScaleArgs (numBlocks block_M threads : Nat) (pe : Fin 2) (bx : Fin numBlocks)
     (t : Fin threads) : ScaleArgs where
   rank := pe.val
@@ -647,8 +661,12 @@ theorem p2pThreads_at (numBlocks block_M threads : Nat) (pe : Fin 2) (bx : Fin n
       some (p2pScaleArgs numBlocks block_M threads pe bx t) := by
   simp [p2pThreads, p2pThreadAgent, pe.isLt, bx.isLt, t.isLt]
 
-/-- Generated S4 `Dist.Launch` for `_kernel_get_block` using `boundLaunchWithP2P` on
-`launchBody` (derived structurally from `References.P2PGetBlock.program`). -/
+/-- Bench-local per-thread S4 `Dist.Launch` built via `boundLaunchWithP2P` (not the front end's
+`UnifiedLaunch`/`rewrittenLaunchAt`) on `launchBody` (the bench-local `promoteLocalRank` rewrite
+of `verbatimBody` plus a hand-written `#threads` prefix), with hand-supplied launch arguments
+(`numRanks = 2`, exact grid `[numBlocks]`, `threads`, requiring `M mod block_M = 0`; partial last
+blocks from `T.ceildiv(M, block_M)` are not modeled). No equivalence between `promotedBody` and
+`verbatimBody` is claimed. -/
 noncomputable def p2pGenLaunch (numBlocks block_M threads : Nat) (w : CellWrites) (σ : DistState) :
     Dist.Launch (Except String Cursor) :=
   boundLaunchWithP2P (p2pEnv w) σ (p2pThreads numBlocks block_M threads) launchBody []
@@ -1318,7 +1336,8 @@ theorem p2pGenLaunch_getBlock_pair_step (numBlocks block_M threads : Nat) (pe : 
 
 /-- **Symbolic trailing `T.fence_sys()` and clean `.finish`**: after `T.get_block` finishes at
 `todo = [promotedFenceSysStmt]`, `cutAfterWithP2P` emits `.fence .plain` (W6) and resumes at
-`todo = []`, where the next `cutAfterWithP2P` returns `.ok .finish`. -/
+`todo = []`, where the next `cutAfterWithP2P` returns `.ok .finish`. Under W6, `T.fence_sys()`
+modeled as `.fence .plain` is weaker than the pin's `acq_rel` system-scope fence. -/
 theorem p2pGenLaunch_fence_and_finish (a : ScaleArgs) (names : List (Name × TileLang.Expr.Scalar))
     (fixed : List Name) (σ : DistState) :
     let qF : Cursor := ⟨names, fixed, none, [promotedFenceSysStmt], [], none, none⟩
@@ -1398,7 +1417,8 @@ theorem genLaunch_event_matches_correct_and_program (numBlocks block_M threads :
     hlow, hlane, hcut1, hk1, hcut2, hcutF, hSL, hSS, hSF⟩
 
 /-- **Symbolic partition & ownership agreement with `Correct.lean`**: across all
-`pe : Fin 2`, `bx : Fin numBlocks`, and `t : Fin threads` (`0 < threads`, `0 < block_M`),
+`pe : Fin 2`, `bx : Fin numBlocks`, and `t : Fin threads` (`0 < threads`, `0 < block_M`,
+exact grid `M = numBlocks * block_M` with `M mod block_M = 0`),
 the per-thread 16-byte chunk destination sets of `p2pGenLaunch` are pairwise disjoint and cover
 exactly `TileScaleP2P.IsTouched numBlocks block_M` (`dst[0 .. numBlocks * block_M)` on both ranks). -/
 theorem genLaunch_partition_matches_correct_post (numBlocks block_M threads : Nat)
@@ -1458,7 +1478,7 @@ theorem genLaunch_partition_matches_correct_post (numBlocks block_M threads : Na
     subst htEq
     rfl
 
-/-! ## 4. Concrete multi-thread positive witnesses & full S4 `Dist.Run` + `Complete` witness -/
+/-! ## 4. Concrete multi-thread positive witnesses & S4 `Dist.Run` + `Complete` witness -/
 
 /-- Drive a worker through `programWithP2P` for a list of fire return values, collecting the
 emitted `(Event, AccessValue)` sequence and whether the cursor reached `.finish`. -/
@@ -1582,7 +1602,7 @@ theorem witness_dropEmpty_thread1 :
       ([(.fence .plain, .noValue)], Bool.true) := by
   refine ⟨by decide, by decide, by rfl', by rfl', by rfl'⟩
 
-/-! ### Full S4 `Dist.Run` + `Complete` end-to-end execution witness on `p2pGenLaunch 1 8 2` -/
+/-! ### Concrete S4 `Dist.Run` + `Complete` execution witness on `p2pGenLaunch 1 8 2` -/
 
 private theorem no_inFlight_of_no_init {h : History}
     (hno : ∀ occ ∈ h, ∀ a tr, occ.event? ≠ some (a, .initiate tr)) (p : Addr) :
@@ -2235,9 +2255,10 @@ private theorem run_one_thread_1_8_2 (pe : Fin 2) (t : Fin 2)
         Examples.writes.read_other _ _ _ _ (hnot 1 (by decide)),
         Examples.writes.read_other _ _ _ _ (hnot 0 (by decide))]
 
-/-- **Positive witness 3 (full end-to-end S4 `Dist.Run` + `Complete` + exact physical memory
-agreement with `Correct.lean`'s `TileScaleP2P.launch 1 8`)**: executing all 4 threads
-(2 ranks × 1 CTA × 2 threads) of `p2pGenLaunch 1 8 2 Examples.writes genWitnessInit` through
+/-- **Positive witness 3 (concrete S4 `Dist.Run` + `Complete` on bench-local `p2pGenLaunch 1 8 2`
++ physical memory agreement with `Correct.lean`'s `TileScaleP2P.launch 1 8`)**: executing all 4
+threads (2 ranks × 1 CTA × 2 threads) of `p2pGenLaunch 1 8 2 Examples.writes genWitnessInit`
+(exact grid `numBlocks = 1`, `block_M = 8`, `M = 8` with `M mod block_M = 0`) through
 `Dist.Run` reaches `Complete final` where every `dst[0..7]` on rank `pe` equals `src[0..7]` on
 `peer pe`, every untouched cell keeps its initial value, AND `final.mem.cell` equals
 `handFinal.mem.cell` for EVERY completed run of `Correct.lean`'s `TileScaleP2P.launch 1 8`. -/
@@ -2410,14 +2431,15 @@ theorem witness_full_s4_run_satisfies_correct_post :
 
 /-! ## 5. Fail-closed negative controls -/
 
-/-- **Negative control 1 (W6 `T.fence_sys()` alone grants no `SyncEdge` -> unsynchronized
+/-- **Negative control 1 (W6 `.fence .plain` alone grants no `SyncEdge` -> unsynchronized
 concurrent cross-rank read races and fails `Dist.DRF`)**:
-Consider two concurrent agents on distinct ranks (`a0` on rank 0, `a1` on rank 1):
-- `a0` stores plainly to `dstAddr 0 0`, then executes `T.fence_sys()` (emitting `.fence .plain`
-  via `resolveCutWithP2P`), and finishes.
+Hand-written two-agent race model (`fenceOnlyRaceLaunch` / `raceNext`) on distinct ranks
+(`a0` on rank 0, `a1` on rank 1):
+- `a0` stores plainly to `dstAddr 0 0`, emits `.fence .plain` (checked separately against
+  `resolveCutWithP2P` on `promotedFenceSysStmt`), and finishes.
 - `a1` concurrently reads `dstAddr 0 0` plainly with no release/acquire handshake.
-Because `T.fence_sys()` lowers under W6 to `.fence .plain` with zero `SyncEdge`, the store
-and load are unordered by `Dist.HB`, yielding a concrete `DataRace` and `¬ Dist.DRF`. -/
+Because `.fence .plain` grants zero `SyncEdge`, the store and load are unordered by `Dist.HB`,
+yielding a concrete `DataRace` and `¬ Dist.DRF`. -/
 inductive RacePC
   | store | fence | load | done
 
@@ -2431,8 +2453,9 @@ private def raceNext (a : Agent) : RacePC → Next RacePC
   | .load => .emitGroup ⟨a, .access .load raceCell .plain, .noValue⟩ [] fun _ => .done
   | .done => .finish
 
-/-- Two-rank S4 launch where rank 0 writes `dst[0]` and runs `T.fence_sys()` (`.fence .plain`)
-while rank 1 concurrently reads `dst[0]` plainly without release/acquire synchronization. -/
+/-- Hand-written two-rank S4 launch (`raceNext`) where rank 0 writes `dst[0]` and emits
+`.fence .plain` while rank 1 concurrently reads `dst[0]` plainly without release/acquire
+synchronization. -/
 def fenceOnlyRaceLaunch (w : CellWrites) : Dist.Launch RacePC where
   program a := ⟨fun _ => Dist.Protocol.idleSegment a, fun pc _ => raceNext a pc⟩
   start a :=
@@ -2507,9 +2530,11 @@ private theorem hb_same_program_of_plain_and_fence {P : Type} {l : Dist.Launch P
     have ⟨y, _, hy, _⟩ := hstep
     exact (ih x y hx hy).trans (hdirect hstep y z hy hz)
 
-/-- **Negative control 1 (`¬ Dist.DRF`)**: `T.fence_sys()` alone (even verified to come straight
-from `resolveCutWithP2P`) does not synchronize rank 0's plain store with rank 1's concurrent
-plain load, so `fenceOnlyRaceLaunch` exhibits a concrete S4 `DataRace` and fails `Dist.DRF`. -/
+/-- **Negative control 1 (`¬ Dist.DRF`)**: its race launch `fenceOnlyRaceLaunch` is hand-written
+(`raceNext`), and only its fence event (`.fence .plain`) is checked against `resolveCutWithP2P`
+on `promotedFenceSysStmt`. Because `.fence .plain` alone does not synchronize rank 0's plain
+store with rank 1's concurrent plain load, `fenceOnlyRaceLaunch` exhibits a concrete S4
+`DataRace` and fails `Dist.DRF`. -/
 theorem neg_fence_sys_alone_not_drf (w : CellWrites) (init : DistState) (q : Cursor)
     (layout : Addr → Option Frontend.SignalRegion.Reading) :
     (∃ k, resolveCutWithP2P q promotedFenceSysStmt raceAgent0 layout =
