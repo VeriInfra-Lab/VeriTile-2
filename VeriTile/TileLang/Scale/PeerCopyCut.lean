@@ -16,29 +16,40 @@ Both peer `T.copy` (with `src_pe` or `dst_pe` keyword) and statement-form `T.ato
 already recognized by frozen `Cursor.site`, so `Cursor.resolveCutWithPeerCopy` plugs directly into
 `ResolverProgram` with no new site classifier.
 
-- **Peer `T.copy` (W1, `Rows.TileScale.«copy»`, E-TS3)**: at TileScale pin `71e7145`, non-TMA
-  `T.copy` with `src_pe` or `dst_pe` lowers through `LowerRemoteSIMTCopy`
-  (`src/cuda/op/copy.cc:406-450`) to `tl::cp_block<N>(dst, src)` → `tl::threadgroup_cp<N>`
-  (`src/tl_templates/cuda/distributed/copy.h:75-147`). With `c = PutVec.chunk dtype int64`
-  (`16 / sizeof(dtype)` elements per 16-byte `int4` chunk), chunk `j < N / c` belongs to linear
-  thread `t < B` iff `j % B = t`, where `B` is the block size (`SyncCut.threadsOf q.names`).
+- **Peer `T.copy` (W1, `Rows.TileScale.«copy»`, E-TS3)**: at TileScale pin `71e7145`, `Copy::Lower`
+  (`src/cuda/op/copy.cc:983,1023-1027`) invokes `LowerRemoteSIMTCopy`
+  (`src/cuda/op/copy.cc:406-450`) only when `has_remote_pe = IsRemotePE(src_pe) || IsRemotePE(dst_pe)`
+  (otherwise it lowers through `LowerNormal` — inferred parallel-loop layout, `cp.async`, TMA, or
+  LDSM — and never emits `cp_block`). `LowerRemoteSIMTCopy` lowers to `tl::cp_block<N>(dst, src)`
+  → `tl::threadgroup_cp<N>` (`src/tl_templates/cuda/distributed/copy.h:75-147`). With
+  `c = PutVec.chunk dtype int64` (`16 / sizeof(dtype)` elements per 16-byte `int4` chunk), chunk
+  `j < N / c` belongs to linear thread `t < B` iff `j % B = t`, where `B` is the block size
+  (`SyncCut.threadsOf q.names`).
+  - *16-byte base-alignment premise*: the offset check `offset % c = 0` matches `threadgroup_cp`'s
+    `(uintptr_t)dst % 16 == 0` test (`copy.h:83`) under the premise that every local or
+    symmetric-heap remapped buffer base is 16-byte aligned (otherwise a misaligned base takes the
+    8/4/2/1-byte paths with a different chunk size).
+  - *`int4` granularity note*: one 16-byte `int4` load/store in `threadgroup_cp` is modeled as `c`
+    element loads/stores by the same owning thread; the per-thread owner sets match, so race
+    verdicts are unchanged.
   Admits exact 2 positional operands `(src, dst)` plus keyword arguments strictly from
-  `{`src_pe, `dst_pe}` with no duplicates and at least one present, at most one remote PE
+  `{`src_pe, `dst_pe}` with no duplicates and at least one present, **exactly one** remote PE
   (`IsRemotePE`, `src/op/distributed_utils.h:21-26`: every PE other than omitted or literal `-1`),
   contiguous source and destination regions (`copy.cc:414-417`), whole-chunk element count
   (`n % c = 0`), and 16-byte-aligned start offsets on both `src` and `dst`. Refuses any extra hint
   or TMA keyword (`use_tma`, `disable_tma`, `coalesced_width`, `eviction_policy`, `annotations`),
   wrong arity, non-thread agents, out-of-range threads, threads owning no chunk, memory-dependent
-  indices or PE expressions, non-literal `-1` PEs, two remote PEs, out-of-range or negative PEs,
-  remote non-global buffers, remote copies touching shared memory (`copy.cc:238-254`, E-TS4, where
-  TMA-capable targets may lower to TMA), non-global sides on remote copies, non-contiguous regions,
-  non-whole-chunk sizes, unaligned start offsets, empty regions, mismatched shapes or dtypes,
-  unsupported cell dtypes, and overlapping source/destination address lists. Emits one plain load
-  and one plain store per cell owned by thread `t` (16-byte `int4` chunks `j % B = t`, `cp_block` /
-  `threadgroup_cp`) via `Rows.TileScale.«copy»` (singleton `tail = []` satisfying `CASGroup`,
-  `.plain` mode, zero `SyncEdge`), carrying raw typed cells through
-  `PutCut.toScalar`/`PutCut.ofScalar` with fail-closed dtype verification on load and store (zero
-  new floating-point rounding semantics).
+  indices or PE expressions, non-literal `-1` PEs, two remote PEs, no remote PE (omitted or literal
+  `-1` on both sides, which lowers through `LowerNormal` rather than `LowerRemoteSIMTCopy`),
+  out-of-range or negative PEs, remote non-global buffers, remote copies touching shared memory
+  (`copy.cc:238-254`, E-TS4, where TMA-capable targets may lower to TMA), non-global sides on remote
+  copies, non-contiguous regions, non-whole-chunk sizes, unaligned start offsets, empty regions,
+  mismatched shapes or dtypes, unsupported cell dtypes, and overlapping source/destination address
+  lists. Emits one plain load and one plain store per cell owned by thread `t` (16-byte `int4`
+  chunks `j % B = t`, `cp_block` / `threadgroup_cp`) via `Rows.TileScale.«copy»` (singleton
+  `tail = []` satisfying `CASGroup`, `.plain` mode, zero `SyncEdge`), carrying raw typed cells
+  through `PutCut.toScalar`/`PutCut.ofScalar` with fail-closed dtype verification on load and store
+  (zero new floating-point rounding semantics).
 - **`T.atomic_add` (W6, `Rows.TileScale.«atomic_add»`, E-TS11)**: `Rows.TileScale.«atomic_add»`
   instantiates to `.unscopedAtomic x.cells` with no scope stated; `Cursor.resolveCutWithPeerCopy`
   refuses both statement (`.invoke `T.atomic_add _`) and assignment
@@ -210,6 +221,11 @@ def isPeerCopyOrAtomicAdd (s : Statement) : Bool :=
 /-- Named fail-closed diagnostic for unscoped `T.atomic_add` (W6, `Rows.TileScale.«atomic_add»`). -/
 def atomicAddRefusal : String :=
   "T.atomic_add is unscoped (W6, Rows.TileScale.atomic_add); use scoped T.atom_add"
+
+/-- Named fail-closed diagnostic for peer-keyword `T.copy` with no remote PE (`Copy::Lower` at
+`src/cuda/op/copy.cc:983,1023-1027` takes `LowerNormal`, not `LowerRemoteSIMTCopy`). -/
+def noRemotePeRefusal : String :=
+  "peer T.copy with no remote PE lowers through LowerNormal (not modeled)"
 
 /-- Parsed peer `T.copy` call operands. -/
 structure ParsedArgs where
@@ -475,21 +491,25 @@ namespace VeriTile.TileLang.Scale.Cursor
 open Lean VeriTile.Dist VeriTile.TileLang.Exec
 open VeriTile.Triton (MemCell TileDType)
 
+/-- Whether a `src_pe`/`dst_pe` keyword argument is syntactically omitted (`none`) or literal
+`-1` (`some (.neg (.integer 1))`). -/
+def isLiteralLocalPe : Option Value → Bool
+  | none | some (.neg (.integer 1)) => Bool.true
+  | _ => Bool.false
+
 /-- Evaluate an optional `src_pe`/`dst_pe` keyword lexically, refusing a non-literal `-1` (matching
 `IsRemotePE` in `src/op/distributed_utils.h:21-26`). -/
 private noncomputable def peerCopyPeArg (q : Cursor) (peerArg : Option Value) :
     Except String (Option Int) := do
   let pe ← q.peArg peerArg
-  let literal := match peerArg with
-    | none | some (.neg (.integer 1)) => Bool.true
-    | _ => Bool.false
-  if pe == some (-1) && !literal then throw "non-literal peer -1"
+  if pe == some (-1) && !isLiteralLocalPe peerArg then throw "non-literal peer -1"
   return pe
 
 /-- Validate a peer `T.copy(src, dst, src_pe=..., dst_pe=...)` call in the memory-erased frame
 `q.frame (.single default)`, producing a `PeerCopyCut.Plan` with non-empty contiguous
-16-byte-aligned whole-chunk remapped address lists, at most one remote PE, no remote shared side,
-pairwise disjoint source and destination addresses, and shared chunk-supported dtype. -/
+16-byte-aligned whole-chunk remapped address lists, exactly one remote PE, global source and
+destination buffers (no shared side), pairwise disjoint source and destination addresses, and
+shared chunk-supported dtype. -/
 noncomputable def peerCopyPlan (q : Cursor) (a : Agent) (args : List Argument) :
     Except String PeerCopyCut.Plan := do
   let parsed ← PeerCopyCut.parseArgs args
@@ -515,13 +535,14 @@ noncomputable def peerCopyPlan (q : Cursor) (a : Agent) (args : List Argument) :
   let dstPe ← peerCopyPeArg q parsed.dstPe
   if PeerCopyCut.isRemotePe srcPe && PeerCopyCut.isRemotePe dstPe then
     throw "SIMT remote copy cannot specify both src_pe and dst_pe"
+  unless PeerCopyCut.isRemotePe srcPe || PeerCopyCut.isRemotePe dstPe do
+    throw PeerCopyCut.noRemotePeRefusal
   let srcAddrs ← rawSrc.mapM (MemCut.peer a q.names · srcPe)
   let dstAddrs ← rawDst.mapM (MemCut.peer a q.names · dstPe)
-  if PeerCopyCut.isRemotePe srcPe || PeerCopyCut.isRemotePe dstPe then
-    if PeerCopyCut.isSharedSpace s.base.space || PeerCopyCut.isSharedSpace d.base.space then
-      throw "remote T.copy to or from shared memory may lower to TMA (E-TS4)"
-    unless PeerCopyCut.isGlobalSpace s.base.space && PeerCopyCut.isGlobalSpace d.base.space do
-      throw "SIMT remote copy requires global source and destination buffers"
+  if PeerCopyCut.isSharedSpace s.base.space || PeerCopyCut.isSharedSpace d.base.space then
+    throw "remote T.copy to or from shared memory may lower to TMA (E-TS4)"
+  unless PeerCopyCut.isGlobalSpace s.base.space && PeerCopyCut.isGlobalSpace d.base.space do
+    throw "SIMT remote copy requires global source and destination buffers"
   unless PeerCopyCut.disjoint srcAddrs dstAddrs do
     throw "peer copy source and destination overlap"
   return ⟨srcAddrs, dstAddrs, s.dtype, s.int64, c⟩
@@ -666,16 +687,40 @@ private theorem list_mapM_length {α β : Type} {f : α → Except String β} :
     cases h2
     simp [list_mapM_length hys']
 
+private theorem peerCopyPeArg_ok {q : Cursor} {peerArg : Option Value} {pe : Option Int}
+    (h : peerCopyPeArg q peerArg = .ok pe) : q.peArg peerArg = .ok pe := by
+  unfold peerCopyPeArg at h
+  obtain ⟨pe', hpe', h⟩ := Expr.bind_ok h
+  cases hcond : (pe' == some (-1) && !isLiteralLocalPe peerArg) with
+  | «true» => simp [hcond, bind, Except.bind] at h
+  | «false» =>
+    simp only [hcond, Bool.false_eq_true, ↓reduceIte, bind, Except.bind, pure, Except.pure,
+      Except.ok.injEq] at h
+    subst h; exact hpe'
+
+private theorem peerCopyPeArg_local (q : Cursor) {v : Option Value}
+    (hv : v = none ∨ v = some (.neg (.integer 1))) :
+    ∃ pe, peerCopyPeArg q v = .ok pe ∧ PeerCopyCut.isRemotePe pe = Bool.false := by
+  rcases hv with rfl | rfl
+  · exact ⟨none, rfl, rfl⟩
+  · exact ⟨some (-1), by rfl', rfl⟩
+
 /-- Every admitted `peerCopyPlan` has positive 16-byte chunk length `P.chunk`, non-empty
 equal-length whole-chunk source and destination address lists (`P.srcAddrs.length % P.chunk = 0`),
-pairwise disjoint (`∀ x ∈ P.srcAddrs, x ∉ P.dstAddrs`), and a chunk-supported dtype. -/
+pairwise disjoint (`∀ x ∈ P.srcAddrs, x ∉ P.dstAddrs`), a chunk-supported dtype, and **exactly
+one** remote PE (`(isRemotePe srcPe = true ∧ isRemotePe dstPe = false) ∨
+(isRemotePe srcPe = false ∧ isRemotePe dstPe = true)`). -/
 theorem peerCopyPlan_invariants {q : Cursor} {a : Agent} {args : List Argument}
     {P : PeerCopyCut.Plan} (h : q.peerCopyPlan a args = .ok P) :
     0 < P.chunk ∧ 0 < P.srcAddrs.length ∧ P.srcAddrs.length = P.dstAddrs.length ∧
       P.srcAddrs.length % P.chunk = 0 ∧ (∀ x ∈ P.srcAddrs, x ∉ P.dstAddrs) ∧
-      PutVec.chunk P.dtype P.int64 = some P.chunk ∧ PutCut.supported P.dtype = Bool.true := by
+      PutVec.chunk P.dtype P.int64 = some P.chunk ∧ PutCut.supported P.dtype = Bool.true ∧
+      ∃ parsed srcPe dstPe, PeerCopyCut.parseArgs args = .ok parsed ∧
+        q.peArg parsed.srcPe = .ok srcPe ∧ q.peArg parsed.dstPe = .ok dstPe ∧
+        ((PeerCopyCut.isRemotePe srcPe = Bool.true ∧ PeerCopyCut.isRemotePe dstPe = Bool.false) ∨
+         (PeerCopyCut.isRemotePe srcPe = Bool.false ∧ PeerCopyCut.isRemotePe dstPe = Bool.true)) := by
   unfold peerCopyPlan at h
-  obtain ⟨parsed, -, h⟩ := Expr.bind_ok h
+  obtain ⟨parsed, hparsed, h⟩ := Expr.bind_ok h
   obtain ⟨s, -, h⟩ := Expr.bind_ok h
   obtain ⟨d, -, h⟩ := Expr.bind_ok h
   cases hext : (s.extents == d.extents) with
@@ -705,58 +750,105 @@ theorem peerCopyPlan_invariants {q : Cursor} {a : Agent} {args : List Argument}
               | «false» => simp [hal] at h
               | «true» =>
                 simp only [hal, ↓reduceIte] at h
-                obtain ⟨srcPe, -, h⟩ := Expr.bind_ok h
-                obtain ⟨dstPe, -, h⟩ := Expr.bind_ok h
+                obtain ⟨srcPe, hsrcPe, h⟩ := Expr.bind_ok h
+                obtain ⟨dstPe, hdstPe, h⟩ := Expr.bind_ok h
                 cases hboth : (PeerCopyCut.isRemotePe srcPe && PeerCopyCut.isRemotePe dstPe) with
                 | «true» => simp [hboth] at h
                 | «false» =>
                   simp only [hboth, Bool.false_eq_true, ↓reduceIte] at h
-                  obtain ⟨srcAddrs, hms, h⟩ := Expr.bind_ok h
-                  obtain ⟨dstAddrs, hmd, h⟩ := Expr.bind_ok h
-                  have hpost : (if PeerCopyCut.disjoint srcAddrs dstAddrs = Bool.true then
-                        Except.ok { srcAddrs := srcAddrs, dstAddrs := dstAddrs, dtype := s.dtype,
-                                    int64 := s.int64, chunk := c }
-                      else Except.error "peer copy source and destination overlap") =
-                        (Except.ok P : Except String PeerCopyCut.Plan) := by
-                    cases hrem : (PeerCopyCut.isRemotePe srcPe || PeerCopyCut.isRemotePe dstPe) with
-                    | «false» =>
-                      simp only [hrem, Bool.false_eq_true, ↓reduceIte] at h
-                      exact h
-                    | «true» =>
-                      simp only [hrem, ↓reduceIte] at h
-                      cases hsh : (PeerCopyCut.isSharedSpace s.base.space ||
-                          PeerCopyCut.isSharedSpace d.base.space) with
-                      | «true» => simp [hsh] at h
-                      | «false» =>
-                        simp only [hsh, Bool.false_eq_true, ↓reduceIte] at h
-                        cases hgl : (PeerCopyCut.isGlobalSpace s.base.space &&
-                            PeerCopyCut.isGlobalSpace d.base.space) with
-                        | «false» => simp [hgl] at h
-                        | «true» =>
-                          simp only [hgl, ↓reduceIte] at h
-                          exact h
-                  cases hdisj : PeerCopyCut.disjoint srcAddrs dstAddrs with
-                  | «false» => simp [hdisj] at hpost
+                  cases hrem : (PeerCopyCut.isRemotePe srcPe || PeerCopyCut.isRemotePe dstPe) with
+                  | «false» => simp [hrem] at h
                   | «true» =>
-                    simp only [hdisj, ↓reduceIte, Except.ok.injEq] at hpost
-                    subst hpost
-                    have hls : srcAddrs.length = s.addrs.length := list_mapM_length hms
-                    have hld : dstAddrs.length = d.addrs.length := list_mapM_length hmd
-                    have hpos : 0 < s.addrs.length := by
-                      cases hs' : s.addrs with
-                      | nil => simp [hs'] at hne
-                      | cons _ _ => simp
-                    have haddEq : s.addrs.length = d.addrs.length := by
-                      simp [Expr.Region.addrs, hextEq]
-                    dsimp only
-                    exact ⟨PutVec.chunk_pos hch, by omega, by omega, by rw [hls]; exact hdvd,
-                      PeerCopyCut.disjoint_iff.mp hdisj, hch, PeerCopyCut.supported_of_chunk hch⟩
+                    simp only [hrem, ↓reduceIte] at h
+                    obtain ⟨srcAddrs, hms, h⟩ := Expr.bind_ok h
+                    obtain ⟨dstAddrs, hmd, h⟩ := Expr.bind_ok h
+                    cases hsh : (PeerCopyCut.isSharedSpace s.base.space ||
+                        PeerCopyCut.isSharedSpace d.base.space) with
+                    | «true» => simp [hsh] at h
+                    | «false» =>
+                      simp only [hsh, Bool.false_eq_true, ↓reduceIte] at h
+                      cases hgl : (PeerCopyCut.isGlobalSpace s.base.space &&
+                          PeerCopyCut.isGlobalSpace d.base.space) with
+                      | «false» => simp [hgl] at h
+                      | «true» =>
+                        simp only [hgl, ↓reduceIte] at h
+                        cases hdisj : PeerCopyCut.disjoint srcAddrs dstAddrs with
+                        | «false» => simp [hdisj] at h
+                        | «true» =>
+                          simp only [hdisj, ↓reduceIte, Except.ok.injEq] at h
+                          subst h
+                          have hls : srcAddrs.length = s.addrs.length := list_mapM_length hms
+                          have hld : dstAddrs.length = d.addrs.length := list_mapM_length hmd
+                          have hpos : 0 < s.addrs.length := by
+                            cases hs' : s.addrs with
+                            | nil => simp [hs'] at hne
+                            | cons _ _ => simp
+                          have haddEq : s.addrs.length = d.addrs.length := by
+                            simp [Expr.Region.addrs, hextEq]
+                          have hexact :
+                              (PeerCopyCut.isRemotePe srcPe = Bool.true ∧
+                                PeerCopyCut.isRemotePe dstPe = Bool.false) ∨
+                              (PeerCopyCut.isRemotePe srcPe = Bool.false ∧
+                                PeerCopyCut.isRemotePe dstPe = Bool.true) := by
+                            cases hr1 : PeerCopyCut.isRemotePe srcPe <;>
+                              cases hr2 : PeerCopyCut.isRemotePe dstPe <;>
+                              simp [hr1, hr2] at hboth hrem ⊢
+                          dsimp only
+                          exact ⟨PutVec.chunk_pos hch, by omega, by omega, by rw [hls]; exact hdvd,
+                            PeerCopyCut.disjoint_iff.mp hdisj, hch, PeerCopyCut.supported_of_chunk hch,
+                            ⟨parsed, srcPe, dstPe, hparsed, peerCopyPeArg_ok hsrcPe,
+                              peerCopyPeArg_ok hdstPe, hexact⟩⟩
             · simp [hdvd] at h
 
 theorem peerCopyPlan_disjoint {q : Cursor} {a : Agent} {args : List Argument}
     {P : PeerCopyCut.Plan} (h : q.peerCopyPlan a args = .ok P) :
     ∀ x ∈ P.srcAddrs, x ∉ P.dstAddrs :=
   (peerCopyPlan_invariants h).2.2.2.2.1
+
+/-- Any peer-keyword `T.copy` whose `src_pe` and `dst_pe` both evaluate to non-remote PEs
+(omitted or `-1`) is never admitted by `peerCopyPlan`. -/
+theorem peerCopyPlan_noRemotePe_not_ok {q : Cursor} {a : Agent} {args : List Argument}
+    {parsed : PeerCopyCut.ParsedArgs} {srcPe dstPe : Option Int}
+    (hp : PeerCopyCut.parseArgs args = .ok parsed)
+    (hs : q.peArg parsed.srcPe = .ok srcPe) (hd : q.peArg parsed.dstPe = .ok dstPe)
+    (hnoSrc : PeerCopyCut.isRemotePe srcPe = Bool.false)
+    (hnoDst : PeerCopyCut.isRemotePe dstPe = Bool.false) :
+    ∀ P, q.peerCopyPlan a args ≠ .ok P := by
+  intro P hok
+  obtain ⟨-, -, -, -, -, -, -, parsed', srcPe', dstPe', hp', hs', hd', hexact⟩ :=
+    peerCopyPlan_invariants hok
+  rw [hp] at hp'; cases hp'
+  rw [hs] at hs'; cases hs'
+  rw [hd] at hd'; cases hd'
+  rcases hexact with ⟨h1, _⟩ | ⟨_, h2⟩
+  · rw [hnoSrc] at h1; cases h1
+  · rw [hnoDst] at h2; cases h2
+
+/-- Any otherwise well-formed peer-keyword `T.copy` whose `src_pe` and `dst_pe` are each omitted or
+literal `-1` (so neither side is remote) is refused fail-closed with
+`PeerCopyCut.noRemotePeRefusal` (`LowerNormal`, `src/cuda/op/copy.cc:983,1023-1027`). -/
+theorem peerCopyPlan_noRemotePe_refused {q : Cursor} {a : Agent} {args : List Argument}
+    {parsed : PeerCopyCut.ParsedArgs} {s d : Expr.Region} {c : Nat}
+    (hp : PeerCopyCut.parseArgs args = .ok parsed)
+    (hs : PeerCopyCut.operand (q.frame (.single default)) parsed.src = .ok s)
+    (hd : PeerCopyCut.operand (q.frame (.single default)) parsed.dst = .ok d)
+    (hext : s.extents = d.extents)
+    (hdt : s.dtype = d.dtype) (hi64 : s.int64 = d.int64)
+    (hch : PutVec.chunk s.dtype s.int64 = some c)
+    (hne : s.addrs.isEmpty = Bool.false)
+    (hcs : PeerCopyCut.isContiguous s = Bool.true)
+    (hcd : PeerCopyCut.isContiguous d = Bool.true)
+    (hdvd : s.addrs.length % c = 0)
+    (hals : s.base.offset % c = 0) (hald : d.base.offset % c = 0)
+    (hsrc : parsed.srcPe = none ∨ parsed.srcPe = some (.neg (.integer 1)))
+    (hdst : parsed.dstPe = none ∨ parsed.dstPe = some (.neg (.integer 1))) :
+    q.peerCopyPlan a args = .error PeerCopyCut.noRemotePeRefusal := by
+  obtain ⟨srcPe, hsp, hns⟩ := peerCopyPeArg_local q hsrc
+  obtain ⟨dstPe, hdp, hnd⟩ := peerCopyPeArg_local q hdst
+  rw [hdt, hi64] at hch
+  unfold peerCopyPlan
+  simp [hp, hs, hd, hext, hdt, hi64, hch, hne, hcs, hcd, hdvd, hals, hald, hsp, hdp, hns, hnd,
+    bind, Except.bind, pure, Except.pure]
 
 /-- **ValidWork, peer `T.copy`.** Every successful `resolvePeerCopy` is issued by a thread `t < B`
 in a `B`-thread block and steps on thread `t`'s owned elements
@@ -787,6 +879,20 @@ theorem resolvePeerCopy_nonThread {q : Cursor} {s : Statement} {a : Agent} {args
   cases a with
   | thread c g t => exact absurd rfl (ha c g t)
   | _ => rfl
+
+/-- `resolvePeerCopy` never admits a peer-keyword `T.copy` whose `src_pe` and `dst_pe` both
+evaluate to non-remote PEs (omitted or `-1`). -/
+theorem resolvePeerCopy_noRemotePe_not_ok {q : Cursor} {s : Statement} {a : Agent}
+    {args : List Argument} {parsed : PeerCopyCut.ParsedArgs} {srcPe dstPe : Option Int}
+    (hp : PeerCopyCut.parseArgs args = .ok parsed)
+    (hs : q.peerCopyDone.peArg parsed.srcPe = .ok srcPe)
+    (hd : q.peerCopyDone.peArg parsed.dstPe = .ok dstPe)
+    (hnoSrc : PeerCopyCut.isRemotePe srcPe = Bool.false)
+    (hnoDst : PeerCopyCut.isRemotePe dstPe = Bool.false) :
+    ∀ n, q.resolvePeerCopy s a args ≠ .ok n := by
+  intro n hok
+  obtain ⟨_, _, _, _, P, _, -, -, -, hP, -, -⟩ := resolvePeerCopy_spec hok
+  exact peerCopyPlan_noRemotePe_not_ok hp hs hd hnoSrc hnoDst P hP
 
 /-- **W1 No-SyncEdge, `resolvePeerCopy`.** Every emitted peer-copy event is a singleton `.plain`
 access issued by `a`, satisfying `CASGroup`, and never participates in any `SyncEdge`. -/
@@ -1943,8 +2049,11 @@ end Unroll
 #axiomsClean VeriTile.TileLang.Scale.Cursor.peerCopyPlan_congr
 #axiomsClean VeriTile.TileLang.Scale.Cursor.peerCopyPlan_invariants
 #axiomsClean VeriTile.TileLang.Scale.Cursor.peerCopyPlan_disjoint
+#axiomsClean VeriTile.TileLang.Scale.Cursor.peerCopyPlan_noRemotePe_not_ok
+#axiomsClean VeriTile.TileLang.Scale.Cursor.peerCopyPlan_noRemotePe_refused
 #axiomsClean VeriTile.TileLang.Scale.Cursor.resolvePeerCopy_spec
 #axiomsClean VeriTile.TileLang.Scale.Cursor.resolvePeerCopy_nonThread
+#axiomsClean VeriTile.TileLang.Scale.Cursor.resolvePeerCopy_noRemotePe_not_ok
 #axiomsClean VeriTile.TileLang.Scale.Cursor.resolvePeerCopy_no_syncEdge
 #axiomsClean VeriTile.TileLang.Scale.Cursor.resolvePeerCopy_keeps
 #axiomsClean VeriTile.TileLang.Scale.Cursor.resolvePeerCopy_readFree

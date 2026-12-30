@@ -14,15 +14,22 @@ instantiations, and negative controls for `PeerCopyCut`, `Cursor.resolveCutWithP
     (`src[4..7]` -> `dst[4..7]`, first event `load src[4]`, never `load src[0]`).
   - Remote global-to-global pull `T.copy(src[0:8], dst[0:8], src_pe=peer_rank)` (peer global
     `src` -> local global `dst`).
-  - One literal `-1` + one remote PE: `T.copy(src_small, dst_small, src_pe=-1, dst_pe=peer_rank)`
-    on whole 4-element aligned buffers (1 chunk).
-  - Literal `-1` local copy `T.copy(src[0:4], dst[4:8], dst_pe=-1)`.
+  - One literal `-1` + one remote PE (both directions):
+    `T.copy(src_small, dst_small, src_pe=-1, dst_pe=peer_rank)` and
+    `T.copy(src_small, dst_small, src_pe=peer_rank, dst_pe=-1)` on whole 4-element aligned buffers
+    (1 chunk).
   - Contiguous 2D copy `T.copy(mat_src[0:2, 0:4], mat_dst[0:2, 0:4], dst_pe=peer_rank)` (8
     contiguous elements = 2 chunks, thread `0` owns `0..3` and thread `1` owns `4..7`).
   - `Cursor.programWithPeerCopy`, `Nested.programWithPeerCopy`, `Unroll.programWithPeerCopy`, and
     `Nested.threadLaunchAtWithPeerCopy` witnesses, plus symbolic `FootprintSound`, W1 no-`SyncEdge`,
     `peerCopy_pair` (on thread `1`, chunk `1`), and frozen-program agreement instantiations.
 - **Negative controls (exact error strings)**:
+  - No remote PE (`LowerNormal`, `src/cuda/op/copy.cc:983,1023-1027`):
+    - local global-to-shared `T.copy(src[0:8], sh_dst[0:8], dst_pe=-1)`,
+    - both-`-1` `T.copy(src[0:4], dst[4:8], src_pe=-1, dst_pe=-1)`,
+    - local global-to-global `T.copy(src[0:4], dst[4:8], dst_pe=-1)` and `src_pe=-1`
+    all fail closed with `"peer T.copy with no remote PE lowers through LowerNormal (not modeled)"`
+    and `headEmission = none` in `Cursor.programWithPeerCopy`.
   - Single-chunk copy `T.copy(src[0:4], dst[0:4], dst_pe=peer_rank)` (`int32`, `B = 2`): thread `0`
     copies `0..3`, while thread `1` fails closed with `"peer copy thread has no element"`; plus
     out-of-range thread (`t = 2`) and non-thread CTA agent.
@@ -40,8 +47,8 @@ instantiations, and negative controls for `PeerCopyCut`, `Cursor.resolveCutWithP
   - Extra keywords (`use_tma=True`, `disable_tma=True`, `coalesced_width=16`,
     `eviction_policy=0`), duplicate keyword, wrong arity.
   - Non-literal `-1` PE (`dst_pe=m1`, `src_pe=m1`), out-of-range PE, negative PE `-2`.
-  - Shape mismatch, dtype mismatch, overlapping local slices (`dst_pe=-1`), empty slice,
-    memory-dependent index, and loaded-cell dtype mismatch. -/
+  - Shape mismatch, dtype mismatch, overlapping remote self-peer slices (`dst_pe=self_rank`,
+    `src_pe=self_rank`), empty slice, memory-dependent index, and loaded-cell dtype mismatch. -/
 
 namespace VeriTile.Tests.TileScaleCursorPeerCopy
 open Lean VeriTile.Dist VeriTile.TileLang VeriTile.TileLang.Exec VeriTile.TileLang.Scale
@@ -65,12 +72,13 @@ private def shared (name : String) (shape : List Nat) (dtype : TileDType) : Expr
 scalar bindings. -/
 def frame (dtype : TileDType) : Expr.Frame :=
   { memory := .single default,
-    fixed := [`peer_rank, `p1, `p2],
+    fixed := [`peer_rank, `self_rank, `p1, `p2],
     floats := none,
     names :=
       [(SyncCut.threadsName, .integer 2),
        (MemCut.ranksName, .integer 4),
        (`peer_rank, .integer 2),
+       (`self_rank, .integer 1),
        (`p1, .integer 0),
        (`p2, .integer 3),
        (`m1, .integer (-1)),
@@ -118,6 +126,10 @@ def srcNeg1DstRemoteStmt : Statement :=
   .invoke `T.copy [.pos (.ident `src_small), .pos (.ident `dst_small),
     .keyword `src_pe (.neg (.integer 1)), .keyword `dst_pe (.ident `peer_rank)]
 
+def srcRemoteDstNeg1Stmt : Statement :=
+  .invoke `T.copy [.pos (.ident `src_small), .pos (.ident `dst_small),
+    .keyword `src_pe (.ident `peer_rank), .keyword `dst_pe (.neg (.integer 1))]
+
 def twoPeerStmt : Statement :=
   .invoke `T.copy [.pos (.ident `src_small), .pos (.ident `dst_small),
     .keyword `src_pe (.ident `p1), .keyword `dst_pe (.ident `p2)]
@@ -125,6 +137,18 @@ def twoPeerStmt : Statement :=
 def localNeg1Stmt : Statement :=
   .invoke `T.copy [.pos (slice1 `src 0 4), .pos (slice1 `dst 4 8),
     .keyword `dst_pe (.neg (.integer 1))]
+
+def localSrcNeg1Stmt : Statement :=
+  .invoke `T.copy [.pos (slice1 `src 0 4), .pos (slice1 `dst 4 8),
+    .keyword `src_pe (.neg (.integer 1))]
+
+def localSharedNeg1Stmt : Statement :=
+  .invoke `T.copy [.pos (slice1 `src 0 8), .pos (slice1 `sh_dst 0 8),
+    .keyword `dst_pe (.neg (.integer 1))]
+
+def bothNeg1Stmt : Statement :=
+  .invoke `T.copy [.pos (slice1 `src 0 4), .pos (slice1 `dst 4 8),
+    .keyword `src_pe (.neg (.integer 1)), .keyword `dst_pe (.neg (.integer 1))]
 
 def contig2dStmt : Statement :=
   .invoke `T.copy [.pos (slice2 `mat_src 0 2 0 4), .pos (slice2 `mat_dst 0 2 0 4),
@@ -218,18 +242,20 @@ theorem peer_copy_src_neg1_dst_remote :
        some ([z1], Bool.false)) := by
   rfl'
 
-/-- Literal `dst_pe=-1` stays on the local rank 1 (`src[0..3]` -> `dst[4..7]`). -/
-theorem peer_copy_local_neg1 :
+/-- Whole-buffer copy with remote `src_pe` and literal `dst_pe=-1`:
+`T.copy(src_small, dst_small, src_pe=peer_rank, dst_pe=-1)` (4 elements = 1 chunk) is admitted;
+thread `0` loads remote rank 2 `src_small[0..3]` and stores to local rank 1 `dst_small[0..3]`. -/
+theorem peer_copy_src_remote_dst_neg1 :
     trace 0 [[intCell 40], [], [intCell 41], [], [intCell 42], [], [intCell 43], []]
-        (Cursor.start (frame .int) [localNeg1Stmt, z1]) =
-      ([(.access .load ⟨.global 1, ⟨"src"⟩, 0⟩ .plain, .noValue),
-        (.access .store ⟨.global 1, ⟨"dst"⟩, 4⟩ .plain, .store (.of .int 40)),
-        (.access .load ⟨.global 1, ⟨"src"⟩, 1⟩ .plain, .noValue),
-        (.access .store ⟨.global 1, ⟨"dst"⟩, 5⟩ .plain, .store (.of .int 41)),
-        (.access .load ⟨.global 1, ⟨"src"⟩, 2⟩ .plain, .noValue),
-        (.access .store ⟨.global 1, ⟨"dst"⟩, 6⟩ .plain, .store (.of .int 42)),
-        (.access .load ⟨.global 1, ⟨"src"⟩, 3⟩ .plain, .noValue),
-        (.access .store ⟨.global 1, ⟨"dst"⟩, 7⟩ .plain, .store (.of .int 43))],
+        (Cursor.start (frame .int) [srcRemoteDstNeg1Stmt, z1]) =
+      ([(.access .load ⟨.global 2, ⟨"src_small"⟩, 0⟩ .plain, .noValue),
+        (.access .store ⟨.global 1, ⟨"dst_small"⟩, 0⟩ .plain, .store (.of .int 40)),
+        (.access .load ⟨.global 2, ⟨"src_small"⟩, 1⟩ .plain, .noValue),
+        (.access .store ⟨.global 1, ⟨"dst_small"⟩, 1⟩ .plain, .store (.of .int 41)),
+        (.access .load ⟨.global 2, ⟨"src_small"⟩, 2⟩ .plain, .noValue),
+        (.access .store ⟨.global 1, ⟨"dst_small"⟩, 2⟩ .plain, .store (.of .int 42)),
+        (.access .load ⟨.global 2, ⟨"src_small"⟩, 3⟩ .plain, .noValue),
+        (.access .store ⟨.global 1, ⟨"dst_small"⟩, 3⟩ .plain, .store (.of .int 43))],
        some ([z1], Bool.false)) := by
   rfl'
 
@@ -404,6 +430,28 @@ noncomputable def cutOf (f : Expr.Frame) (s : Statement) (a : Agent := .thread c
   | .ok _ => .error "not one event"
   | .error e => .error e
 
+/-- Negative control 0 (no remote PE / `LowerNormal`, `src/cuda/op/copy.cc:983,1023-1027`):
+peer-keyword `T.copy` with neither PE remote — local global-to-shared (`dst_pe=-1`), both-`-1`
+(`src_pe=-1, dst_pe=-1`), and local global-to-global (`dst_pe=-1` or `src_pe=-1`) — lowers through
+`LowerNormal` rather than `LowerRemoteSIMTCopy` and is refused fail-closed with the exact
+`PeerCopyCut.noRemotePeRefusal` diagnostic and `headEmission = none`. -/
+theorem neg_no_remote_pe_lower_normal :
+    cutOf (frame .int) localSharedNeg1Stmt =
+      .error "peer T.copy with no remote PE lowers through LowerNormal (not modeled)" ∧
+    headEmission ((Cursor.programWithPeerCopy (ctx 0) layout).next
+        (.ok (Cursor.start (frame .int) [localSharedNeg1Stmt])) (.single default)) = none ∧
+    cutOf (frame .int) bothNeg1Stmt =
+      .error "peer T.copy with no remote PE lowers through LowerNormal (not modeled)" ∧
+    headEmission ((Cursor.programWithPeerCopy (ctx 0) layout).next
+        (.ok (Cursor.start (frame .int) [bothNeg1Stmt])) (.single default)) = none ∧
+    cutOf (frame .int) localNeg1Stmt =
+      .error "peer T.copy with no remote PE lowers through LowerNormal (not modeled)" ∧
+    headEmission ((Cursor.programWithPeerCopy (ctx 0) layout).next
+        (.ok (Cursor.start (frame .int) [localNeg1Stmt])) (.single default)) = none ∧
+    cutOf (frame .int) localSrcNeg1Stmt =
+      .error "peer T.copy with no remote PE lowers through LowerNormal (not modeled)" := by
+  refine ⟨by rfl', by rfl', by rfl', by rfl', by rfl', by rfl', by rfl'⟩
+
 /-- Negative control 1 (ownership / thread bounds): on a single-chunk copy
 `T.copy(src[0:4], dst[0:4], dst_pe=peer_rank)` with `int32` (`c = 4`) and `B = 2`, thread `0`
 copies elements `0..3`, while thread `1` owns no chunk and is refused fail-closed with
@@ -538,8 +586,9 @@ theorem neg_invalid_pe :
       .error "invalid negative peer rank" := by
   refine ⟨by rfl', by rfl', by rfl', by rfl'⟩
 
-/-- Negative control 9: shape mismatch, dtype mismatch, overlapping local ranges (`dst_pe=-1`),
-empty slice, memory-dependent index, and loaded-cell dtype mismatch are all refused fail-closed. -/
+/-- Negative control 9: shape mismatch, dtype mismatch, overlapping remote self-peer ranges
+(`dst_pe=self_rank`, `src_pe=self_rank`), empty slice, memory-dependent index, and loaded-cell
+dtype mismatch are all refused fail-closed. -/
 theorem neg_shape_dtype_overlap_empty_mem :
     cutOf (frame .int) (.invoke `T.copy
       [.pos (slice1 `src 0 4), .pos (slice1 `dst 0 8), .keyword `dst_pe (.ident `peer_rank)]) =
@@ -548,7 +597,10 @@ theorem neg_shape_dtype_overlap_empty_mem :
       [.pos (slice1 `src 0 4), .pos (slice1 `dst_bf16 0 4), .keyword `dst_pe (.ident `peer_rank)]) =
       .error "peer copy source and destination dtypes differ" ∧
     cutOf (frame .int) (.invoke `T.copy
-      [.pos (slice1 `src 0 4), .pos (slice1 `src 0 4), .keyword `dst_pe (.neg (.integer 1))]) =
+      [.pos (slice1 `src 0 4), .pos (slice1 `src 0 4), .keyword `dst_pe (.ident `self_rank)]) =
+      .error "peer copy source and destination overlap" ∧
+    cutOf (frame .int) (.invoke `T.copy
+      [.pos (slice1 `src 0 4), .pos (slice1 `src 0 4), .keyword `src_pe (.ident `self_rank)]) =
       .error "peer copy source and destination overlap" ∧
     cutOf (frame .int) (.invoke `T.copy
       [.pos (slice1 `src 4 4), .pos (slice1 `dst 4 4), .keyword `dst_pe (.ident `peer_rank)]) =
@@ -559,7 +611,7 @@ theorem neg_shape_dtype_overlap_empty_mem :
       .error "expected scalar peer copy indices" ∧
     PeerCopyCut.loadResult .int (fun _ => ()) [some (.of .bool Bool.true)] =
       .error "peer copy loaded cell dtype mismatch" := by
-  refine ⟨by rfl', by rfl', by rfl', by rfl', by rfl', by rfl'⟩
+  refine ⟨by rfl', by rfl', by rfl', by rfl', by rfl', by rfl', by rfl'⟩
 
 /-! ## Axiom & Trust-Assumption Audits -/
 
@@ -567,7 +619,7 @@ theorem neg_shape_dtype_overlap_empty_mem :
 #axiomsClean VeriTile.Tests.TileScaleCursorPeerCopy.peer_copy_remote_push_t1
 #axiomsClean VeriTile.Tests.TileScaleCursorPeerCopy.peer_copy_remote_pull_global
 #axiomsClean VeriTile.Tests.TileScaleCursorPeerCopy.peer_copy_src_neg1_dst_remote
-#axiomsClean VeriTile.Tests.TileScaleCursorPeerCopy.peer_copy_local_neg1
+#axiomsClean VeriTile.Tests.TileScaleCursorPeerCopy.peer_copy_src_remote_dst_neg1
 #axiomsClean VeriTile.Tests.TileScaleCursorPeerCopy.peer_copy_contiguous_2d
 #axiomsClean VeriTile.Tests.TileScaleCursorPeerCopy.cursor_program_peer_copy
 #axiomsClean VeriTile.Tests.TileScaleCursorPeerCopy.nested_branch_peer_copy
@@ -576,6 +628,7 @@ theorem neg_shape_dtype_overlap_empty_mem :
 #axiomsClean VeriTile.Tests.TileScaleCursorPeerCopy.peerCopy_pair_fp32_symbolic
 #axiomsClean VeriTile.Tests.TileScaleCursorPeerCopy.no_syncEdge_witness
 #axiomsClean VeriTile.Tests.TileScaleCursorPeerCopy.frozen_agreement_witness
+#axiomsClean VeriTile.Tests.TileScaleCursorPeerCopy.neg_no_remote_pe_lower_normal
 #axiomsClean VeriTile.Tests.TileScaleCursorPeerCopy.neg_single_chunk_empty_thread
 #axiomsClean VeriTile.Tests.TileScaleCursorPeerCopy.neg_size_and_alignment
 #axiomsClean VeriTile.Tests.TileScaleCursorPeerCopy.neg_two_remote_sides
@@ -633,6 +686,18 @@ info: Trust assumptions used by VeriTile.TileLang.Scale.PeerCopyCut.atomic_add_r
   none
 -/
 #guard_msgs in #print_trust_assumptions VeriTile.TileLang.Scale.PeerCopyCut.atomic_add_row_unscoped
+
+/--
+info: Trust assumptions used by VeriTile.TileLang.Scale.Cursor.peerCopyPlan_invariants:
+  none
+-/
+#guard_msgs in #print_trust_assumptions VeriTile.TileLang.Scale.Cursor.peerCopyPlan_invariants
+
+/--
+info: Trust assumptions used by VeriTile.TileLang.Scale.Cursor.peerCopyPlan_noRemotePe_refused:
+  none
+-/
+#guard_msgs in #print_trust_assumptions VeriTile.TileLang.Scale.Cursor.peerCopyPlan_noRemotePe_refused
 
 /--
 info: Trust assumptions used by VeriTile.TileLang.Scale.Cursor.resolvePeerCopy_no_syncEdge:
