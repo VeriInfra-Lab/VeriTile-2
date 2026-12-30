@@ -983,6 +983,7 @@ globs = [
   "tests.lean.TileScaleLoopBarrier",
   "tests.lean.TileScaleCursorPutBlock",
   "tests.lean.TileScalePutBlockCutMeta",
+  "tests.lean.TileScaleUint32GuardCut",
   "tests.lean.TileScaleThreadReturn",
   "tests.lean.TileScaleScalarRewrite",
   "tests.lean.TileScaleLoopControl",
