@@ -262,6 +262,19 @@ premises by `rfl'`, so the check passes there.
 The resolver on main admits only literal signal subscripts, so a site such as `DD:68`, which
 names the binder `i`, also needs its cut arm (F1) to evaluate the subscript in the scope.
 
+Candidate DL-123 option (b) extension (#2774): when this lands, the DL-123 table row sentence
+"A resolver arm that adds a name, such as a sync arm's phase name, is therefore refused inside an
+admitted loop." is the sentence for the owner to rewrite. `Unroll.exitAt` now also admits
+continuations whose non-lowering user bindings, `fixed`, and `floats` match `g` and whose
+`isLoweringName` (`#`-prefixed) cut-state bindings (such as `SyncCut.phaseName`,
+`PutCut.stepName`, `PutCut.valueName`, and `WarpSyncCut.phaseName`) carry only non-region scalar
+values, propagating those `#`-prefixed lowering bindings out to the enclosing frame while still
+preserving `RegionsIn` / `Expr.Scoped` (`Unroll.exitAt_regionsIn`, `Unroll.exitAt_scoped`) and
+refusing any user-binding change or `#`-prefixed region binding with `Unroll.scopeRefusal`. For
+the lowering arm, `exitAt_run_lowering` only unfolds the continuation through the replayed frame
+`g'`. No theorem shows that `g'` agrees with `c.frame σ`, so the meaning of this arm is declared,
+not proved.
+
 ## DL-121 · Sites nested in loops
 
 The same walk still refuses a site nested in a local loop or a `T.ws` role, with the
