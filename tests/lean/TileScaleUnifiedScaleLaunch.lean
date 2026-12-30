@@ -25,9 +25,13 @@ audits for `VeriTile.TileLang.Scale.UnifiedScaleLaunch`:
      (`Uint32StoreCut`, `#3139`, storing `.of .nat 2147483647` into a `.nat` signal cell refused
      by frozen `Cursor.resolveSt`) + `T.fence_sys()` in one program (`nestedProgramWithScale`)
      and `threadLaunchAtWithScale`.
-  9. Concrete `FootprintSound`, `programWithTable_frame`, `landedScaleTable_sound`, W1/W6
-     no-`SyncEdge`, and exact frozen agreement (`cursorProgramWithScale_eq_program`,
-     `nestedProgramWithScale_eq_program`).
+  9. `LocalNormalCopy` (`#3143`) local `T.copy` (Regime B `global -> .local c t` non-singleton
+     with literal `dst_pe=-1` AND Regime A plain `shared -> shared`) composed with `T.get_block`,
+     remote peer `T.copy(..., dst_pe=peer_rank)`, and `T.fence_sys()` in one
+     `threadLaunchAtWithScale`, verifying exact local cell readback alongside emitted cut events.
+  10. Concrete `FootprintSound`, `programWithTable_frame`, `landedScaleTable_sound`, W1/W6
+      no-`SyncEdge`, and exact frozen agreement (`cursorProgramWithScale_default_eq_program`,
+      `nestedProgramWithScale_default_eq_program`).
 - **Per-cut fail-closed non-fallback negative controls (exact refusal strings checked)**:
   1. Bad `T.put_block` (CTA agent and unaligned offset) -> exact `PutBlockCut` refusal strings.
   2. Bad `T.get_block` (CTA agent, unaligned offset, and empty thread) -> exact `GetBlockCut`
@@ -52,8 +56,17 @@ audits for `VeriTile.TileLang.Scale.UnifiedScaleLaunch`:
      `"uint32 T.st value outside [0, 2^32)"`, non-integer value ->
      `"expected an integer uint32 T.st value"`, and layout conflict ->
      `"uint32 conflicts with a signed signal layout"`) -> exact `Uint32StoreCut` refusal strings.
-  10. Excluded cuts (non-peer local `T.copy` before `#3143` integration and unmodeled calls) ->
-      refused fail-closed via frozen `Cursor.resolveCut`. -/
+  10. `LocalNormalCopy` (`#3143`) non-fallback & mutual-disjointness controls (1-element `.local` /
+      `T.alloc_var` -> `LocalNormalCopy.threadLocalSingletonDstRefusal`, CTA `global <-> shared` ->
+      `LocalNormalCopy.ctaLocalNormalCopyRefusal`, CTA `-> .local` ->
+      `LocalNormalCopy.ctaLocalNormalLocalRefusal`, per-thread `global -> shared` ->
+      `Ops.threadCopyRefusal`, `.local -> .global` ->
+      `LocalNormalCopy.threadLocalToSharedGlobalRefusal`, non-`kNormal` hint ->
+      `LocalNormalCopy.nonNormalHintRefusal`, remote PE passed to local builders ->
+      `LocalNormalCopy.remotePeRefusal`, plus refused segments in `threadLaunchAtWithScale` and
+      `cursorProgramWithScale`).
+  11. Unmodeled calls outside all 11 landed cuts on `728c3356c` -> refused fail-closed via frozen
+      `Cursor.resolveCut`. -/
 
 namespace VeriTile.Tests.TileScaleUnifiedScaleLaunch
 open Lean VeriTile.Dist VeriTile.TileLang VeriTile.TileLang.Exec VeriTile.TileLang.Scale
@@ -647,6 +660,106 @@ theorem pos_mixed_uint32Guard_uint32Store_fenceSys_launch (env : Dist.Launch Uni
         some (.fence .plain), Bool.true) := by
   rfl'
 
+/-! ## 5e. Positive Witness: `LocalNormalCopy` (`#3143`) + `PeerCopyCut` + `T.get_block` + `T.fence_sys()` -/
+
+private def locBuf4 (c : Cta) (t : Nat) (name : String) : Expr.Scalar :=
+  .region ⟨⟨.local c t, ⟨name⟩, 0⟩, Expr.denseAxes [4], .int, Bool.false⟩
+
+private def locVar1 (c : Cta) (t : Nat) (name : String) : Expr.Scalar :=
+  .region ⟨⟨.local c t, ⟨name⟩, 0⟩, Expr.denseAxes [1], .int, Bool.false⟩
+
+private def locVar0 (c : Cta) (t : Nat) (name : String) : Expr.Scalar :=
+  .region ⟨⟨.local c t, ⟨name⟩, 0⟩, Expr.denseAxes [], .int, Bool.false⟩
+
+private def localCopyMixedScaleArgs : ScaleArgs where
+  rank := 1
+  numRanks := 4
+  cta := cta1
+  grid := [1]
+  binders := [`bid]
+  threads := [1, 1, 1]
+  threadCoord := [0, 0, 0]
+  tensors := [(`a, globalBuf 1 "a" [64] .int),
+              (`b, globalBuf 1 "b" [64] .int),
+              (`sh_src, sharedBuf cta1 "sh_src" [4] .int),
+              (`sh_dst, sharedBuf cta1 "sh_dst" [4] .int),
+              (`loc_dst, locBuf4 cta1 0 "loc_dst"),
+              (`signal_buf, globalBuf 1 "signal_buf" [4] .int)]
+  signalRegion := int32Layout
+  support := Ops.supportConservative
+
+private def localCopyMixedThreads : Agent → Option ScaleArgs
+  | a => if a = localCopyMixedScaleArgs.threadAgent then some localCopyMixedScaleArgs else none
+
+private def slice04 (n : Name) : Value :=
+  .index n [.slice (some (.integer 0)) (some (.integer 4))]
+
+private def localCopyMixedLaunchBody : List Statement :=
+  [.assign (.variable SyncCut.threadsName) (.integer 1),
+   .assign (.variable MemCut.ranksName) (.integer 4),
+   .assign (.variable `peer_rank) (.integer 2),
+   -- Regime B local copy (global -> non-singleton .local cta1 0) with literal dst_pe=-1
+   .invoke `T.copy [.pos (slice04 `a), .pos (slice04 `loc_dst), .keyword `dst_pe (.neg (.integer 1))],
+   -- Regime A local copy (shared -> shared, plain non-peer T.copy)
+   .invoke `T.copy [.pos (slice04 `sh_src), .pos (slice04 `sh_dst)],
+   -- Remote peer T.copy (PeerCopyCut) in the SAME body
+   peerCopyDstStmt `a `b 0 0 4,
+   -- Block transfer (GetBlockCut) + fence (FenceSysCut)
+   getBlockStmt `a `b 0 0 1,
+   fenceSysStmt,
+   z1Stmt]
+
+private def localCopyInitState : DistState :=
+  let s0 := state4
+  let s1 := s0.putCell ⟨.global 1, ⟨"a"⟩, 0⟩ (.of .int 101)
+  let s2 := s1.putCell ⟨.global 1, ⟨"a"⟩, 1⟩ (.of .int 102)
+  let s3 := s2.putCell ⟨.global 1, ⟨"a"⟩, 2⟩ (.of .int 103)
+  let s4 := s3.putCell ⟨.global 1, ⟨"a"⟩, 3⟩ (.of .int 104)
+  let s5 := s4.putCell ⟨.shared cta1, ⟨"sh_src"⟩, 0⟩ (.of .int 201)
+  let s6 := s5.putCell ⟨.shared cta1, ⟨"sh_src"⟩, 1⟩ (.of .int 202)
+  let s7 := s6.putCell ⟨.shared cta1, ⟨"sh_src"⟩, 2⟩ (.of .int 203)
+  s7.putCell ⟨.shared cta1, ⟨"sh_src"⟩, 3⟩ (.of .int 204)
+
+/-- Mixed `LocalNormalCopy` (`#3143`: Regime B `global -> .local` with literal `dst_pe=-1` +
+Regime A plain `shared -> shared`) composed with remote `PeerCopyCut` (`dst_pe=peer_rank`),
+`T.get_block`, and `T.fence_sys()` in ONE `UnifiedScaleLaunch.threadLaunchAtWithScale`:
+- local segment executes BOTH local copies and writes exact cells to `loc_dst[0..3]` and
+  `sh_dst[0..3]` without intercepting remote peer `T.copy`;
+- subsequent cut steps emit exact remote `PeerCopyCut`, `T.get_block`, and `T.fence_sys()` events. -/
+theorem pos_mixed_localNormalCopy_peerCopy_getBlock_fenceSys_launch (env : Dist.Launch Unit) :
+    let L := UnifiedScaleLaunch.threadLaunchAtWithScale unitPlan env localCopyInitState
+      localCopyMixedThreads localCopyMixedLaunchBody [`signal_buf]
+    let agent := localCopyMixedScaleArgs.threadAgent
+    let segCheck := (L.start agent).bind fun pc0 =>
+      ((L.program agent).segment pc0).run localCopyInitState |>.map fun σ' =>
+        (σ'.cell ⟨.local cta1 0, ⟨"loc_dst"⟩, 0⟩,
+         σ'.cell ⟨.local cta1 0, ⟨"loc_dst"⟩, 3⟩,
+         σ'.cell ⟨.shared cta1, ⟨"sh_dst"⟩, 0⟩,
+         σ'.cell ⟨.shared cta1, ⟨"sh_dst"⟩, 3⟩)
+    let cutCheck := (L.start agent).map
+      (driveProg (L.program agent) localCopyInitState
+        [[some (.of .int 101)], [],
+         [some (.of .int 102)], [],
+         [some (.of .int 103)], [],
+         [some (.of .int 104)], [],
+         [some (.of .int 88)], [],
+         []])
+    segCheck = some (.of .int 101, .of .int 104, .of .int 201, .of .int 204) ∧
+    cutCheck =
+      some ([(.thread cta1 0 0, .access .load ⟨.global 1, ⟨"a"⟩, 0⟩ .plain, .noValue),
+             (.thread cta1 0 0, .access .store ⟨.global 2, ⟨"b"⟩, 0⟩ .plain, .store (.of .int 101)),
+             (.thread cta1 0 0, .access .load ⟨.global 1, ⟨"a"⟩, 1⟩ .plain, .noValue),
+             (.thread cta1 0 0, .access .store ⟨.global 2, ⟨"b"⟩, 1⟩ .plain, .store (.of .int 102)),
+             (.thread cta1 0 0, .access .load ⟨.global 1, ⟨"a"⟩, 2⟩ .plain, .noValue),
+             (.thread cta1 0 0, .access .store ⟨.global 2, ⟨"b"⟩, 2⟩ .plain, .store (.of .int 103)),
+             (.thread cta1 0 0, .access .load ⟨.global 1, ⟨"a"⟩, 3⟩ .plain, .noValue),
+             (.thread cta1 0 0, .access .store ⟨.global 2, ⟨"b"⟩, 3⟩ .plain, .store (.of .int 104)),
+             (.thread cta1 0 0, .access .load ⟨.global 2, ⟨"a"⟩, 0⟩ .plain, .noValue),
+             (.thread cta1 0 0, .access .store ⟨.global 1, ⟨"b"⟩, 0⟩ .plain, .store (.of .int 88)),
+             (.thread cta1 0 0, .fence .plain, .noValue)],
+            some [z1Stmt]) := by
+  exact ⟨by rfl', by rfl'⟩
+
 /-! ## 6. Concrete Metatheorem Witnesses (`FootprintSound`, `frame`, `Sound`, `no_syncEdge`, Frozen Agreement) -/
 
 private theorem scoped_baseFrame : Expr.Scoped (threadWorker 0).agent (baseFrame 1).names := by
@@ -698,11 +811,13 @@ theorem meta_nested_program_frame_witness {σ τ σ' : DistState}
       (.ok (Cursor.start (baseFrame 1) p2pBody [`signal_buf])) σ := by
   have ha : AllocsScoped (threadWorker 0) := fun _ h => nomatch h
   have hf := Nested.programWithTable_frame UnifiedScaleLaunch.landedScaleTable
-    (contractsSound (threadWorker 0)) ha scoped_baseFrame hrun hag hl
+    (LocalNormalCopy.contractsSoundAt_libraryWithLocalNormalCopy (threadWorker 0))
+    ha scoped_baseFrame hrun hag hl
   exact ⟨hf.1, hf.2.2.2.2⟩
 
-/-- Exact frozen agreement witness (`Cursor` and `Nested`) on a body with no landed extension cuts
-or `uint32` cast guards. -/
+/-- Exact frozen agreement witness (`Cursor` and `Nested`, default `scaleLibraryAt` vs frozen
+`Ops.libraryAt`) on a body with no landed extension cuts, `uint32` cast guards, `T.st`, or
+`T.copy`. -/
 theorem meta_frozen_agreement_witness :
     let body : List Statement := [z1Stmt, .invoke `T.sync_threads []]
     let c := Cursor.start (baseFrame 1) body [`signal_buf]
@@ -715,9 +830,9 @@ theorem meta_frozen_agreement_witness :
      ∀ σ, (UnifiedScaleLaunch.nestedProgramWithScale (threadWorker 0) int32Layout).next (.ok c) σ =
       (Nested.program (threadWorker 0) int32Layout).next (.ok c) σ) := by
   have hno : UnifiedScaleLaunch.noScaleExtList [z1Stmt, .invoke `T.sync_threads []] :=
-    ⟨⟨rfl, rfl, rfl⟩, ⟨⟨rfl, rfl, rfl⟩, trivial⟩⟩
-  exact ⟨UnifiedScaleLaunch.cursorProgramWithScale_eq_program (threadWorker 0) int32Layout _ hno,
-         UnifiedScaleLaunch.nestedProgramWithScale_eq_program (threadWorker 0) int32Layout _ hno⟩
+    ⟨⟨rfl, rfl, rfl, rfl⟩, ⟨⟨rfl, rfl, rfl, rfl⟩, trivial⟩⟩
+  exact ⟨UnifiedScaleLaunch.cursorProgramWithScale_default_eq_program (threadWorker 0) rfl int32Layout hno,
+         UnifiedScaleLaunch.nestedProgramWithScale_default_eq_program (threadWorker 0) rfl int32Layout hno⟩
 
 /-! ## 7. Per-Cut Fail-Closed Non-Fallback Negative Controls (Exact Refusal Strings) -/
 
@@ -905,20 +1020,102 @@ theorem neg_uint32Store_nonFallback :
       .error "uint32 conflicts with a signed signal layout" := by
   exact ⟨by rfl', by rfl', by rfl', by rfl', by rfl'⟩
 
-/-- Neg 10 (Excluded cuts refused fail-closed via frozen `Cursor.resolveCut`):
-non-peer local `T.copy` (composed in the next commit via `#3143` `LocalNormalCopy`) and
-unmodeled calls are NOT handled by `isLandedInvokeCut`, delegate directly to frozen
+/-- Neg 10 (`LocalNormalCopy`, `#3143`): exact non-fallback refusal strings and mutual
+disjointness with `PeerCopyCut`:
+- 1-element `.local` destination (`T.alloc_var` / `local.var`, shape `[1]` and scalar `[]`) ->
+  `LocalNormalCopy.threadLocalSingletonDstRefusal` (and refused segment in
+  `threadLaunchAtWithScale`);
+- CTA agent `global -> shared` and `shared -> global` -> `LocalNormalCopy.ctaLocalNormalCopyRefusal`
+  (and refused segment in `cursorProgramWithScale ctaWorker`);
+- CTA agent `-> .local` -> `LocalNormalCopy.ctaLocalNormalLocalRefusal`;
+- per-thread `global -> shared` -> `Ops.threadCopyRefusal`;
+- per-thread `.local -> .global` -> `LocalNormalCopy.threadLocalToSharedGlobalRefusal`;
+- non-`kNormal` hint (`prefer_instruction="tma"`) -> `LocalNormalCopy.nonNormalHintRefusal`;
+- remote PE (`dst_pe=peer_rank`) passed to `scaleLibraryAt` or `scaleThreadLibraryAt` ->
+  `LocalNormalCopy.remotePeRefusal`, while `Cursor.siteWithScale` claims remote peer `T.copy` and
+  never intercepts plain or normalized local `T.copy`. -/
+theorem neg_localNormalCopy_nonFallback (env : Dist.Launch Unit) :
+    let locFrame : Expr.Frame :=
+      { baseFrame 1 with
+        names :=
+          (`g1, globalBuf 1 "g1" [1] .int) ::
+          (`g0, globalBuf 1 "g0" [] .int) ::
+          (`var1, locVar1 cta1 0 "var1") ::
+          (`var0, locVar0 cta1 0 "var0") ::
+          (`loc4, locBuf4 cta1 0 "loc4") ::
+          (`sh4, sharedBuf cta1 "sh4" [4] .int) ::
+          (baseFrame 1).names }
+    let tLib := UnifiedScaleLaunch.scaleThreadLibraryAt (threadWorker 0) unitPlan
+    let cLib := UnifiedScaleLaunch.scaleLibraryAt ctaWorker
+    let sVar1 : Statement := .invoke `T.copy [.pos (.ident `g1), .pos (.ident `var1)]
+    let sVar0 : Statement := .invoke `T.copy [.pos (.ident `g0), .pos (.ident `var0)]
+    let sG2S : Statement := .invoke `T.copy [.pos (slice04 `a), .pos (.ident `sh4)]
+    let sS2G : Statement := .invoke `T.copy [.pos (.ident `sh4), .pos (slice04 `a)]
+    let sCtaLoc : Statement := .invoke `T.copy [.pos (slice04 `a), .pos (.ident `loc4)]
+    let sLoc2G : Statement := .invoke `T.copy [.pos (.ident `loc4), .pos (slice04 `a)]
+    let tmaCall : TileOpCall :=
+      ⟨`T.copy,
+       [(`src, some (slice04 `a)), (`dst, some (slice04 `b)),
+        (`prefer_instruction, some (.string "tma"))]⟩
+    let sRemote : Statement := peerCopyDstStmt `a `b 0 0 4
+    let sNegOne : Statement :=
+      .invoke `T.copy [.pos (slice04 `a), .pos (.ident `loc4), .keyword `dst_pe (.neg (.integer 1))]
+    let varArgs : ScaleArgs :=
+      { localCopyMixedScaleArgs with
+        tensors := (`g1, globalBuf 1 "g1" [1] .int) ::
+                   (`var1, locVar1 cta1 0 "var1") ::
+                   localCopyMixedScaleArgs.tensors }
+    let varThreads : Agent → Option ScaleArgs :=
+      fun a => if a = varArgs.threadAgent then some varArgs else none
+    let Lvar := UnifiedScaleLaunch.threadLaunchAtWithScale unitPlan env state4 varThreads
+      [sVar1] [`signal_buf]
+    let ctaCursor := Cursor.start locFrame [sG2S] [`signal_buf]
+    contractFor (threadWorker 0).toContext locFrame sVar1 (threadWorker 0).agent tLib =
+      .error LocalNormalCopy.threadLocalSingletonDstRefusal ∧
+    contractFor (threadWorker 0).toContext locFrame sVar0 (threadWorker 0).agent tLib =
+      .error LocalNormalCopy.threadLocalSingletonDstRefusal ∧
+    contractFor ctaWorker.toContext locFrame sG2S ctaWorker.agent cLib =
+      .error LocalNormalCopy.ctaLocalNormalCopyRefusal ∧
+    contractFor ctaWorker.toContext locFrame sS2G ctaWorker.agent cLib =
+      .error LocalNormalCopy.ctaLocalNormalCopyRefusal ∧
+    contractFor ctaWorker.toContext locFrame sCtaLoc ctaWorker.agent cLib =
+      .error LocalNormalCopy.ctaLocalNormalLocalRefusal ∧
+    contractFor (threadWorker 0).toContext locFrame sG2S (threadWorker 0).agent tLib =
+      .error Ops.threadCopyRefusal ∧
+    contractFor (threadWorker 0).toContext locFrame sLoc2G (threadWorker 0).agent tLib =
+      .error LocalNormalCopy.threadLocalToSharedGlobalRefusal ∧
+    (tLib `T.copy).map (fun b => b (threadWorker 0).agent locFrame.names tmaCall) =
+      some (.error LocalNormalCopy.nonNormalHintRefusal) ∧
+    contractFor (threadWorker 0).toContext locFrame sRemote (threadWorker 0).agent tLib =
+      .error LocalNormalCopy.remotePeRefusal ∧
+    contractFor ctaWorker.toContext locFrame sRemote ctaWorker.agent cLib =
+      .error LocalNormalCopy.remotePeRefusal ∧
+    Cursor.siteWithScale [`signal_buf] sVar1 = Bool.false ∧
+    Cursor.siteWithScale [`signal_buf] (LocalNormalCopy.normalizeLocalNormalCopyStmt sNegOne) =
+      Bool.false ∧
+    Cursor.siteWithScale [`signal_buf] (LocalNormalCopy.normalizeLocalNormalCopyStmt sRemote) =
+      Bool.true ∧
+    ((Lvar.start varArgs.threadAgent).bind fun pc =>
+      ((Lvar.program varArgs.threadAgent).segment pc).run state4) = none ∧
+    ((UnifiedScaleLaunch.cursorProgramWithScale ctaWorker int32Layout).segment
+      (.ok ctaCursor)).run state4 = none := by
+  exact ⟨by rfl', by rfl', by rfl', by rfl', by rfl', by rfl', by rfl', by rfl', by rfl',
+         by rfl', rfl, rfl, rfl, by rfl', by rfl'⟩
+
+/-- Neg 11 (Unmodeled calls outside all 11 landed cuts on `728c3356c`):
+unknown/unmodeled calls are NOT handled by `isLandedInvokeCut`, delegate directly to frozen
 `Cursor.resolveCut`, and are refused fail-closed. -/
 theorem neg_excluded_cuts_refused :
-    let sLocalCopy : Statement :=
-      .invoke `T.copy [.pos (.ident `a), .pos (.ident `b)]
     let sUnknown : Statement :=
       .invoke `T.unmodeled_scale_op [.pos (.ident `a)]
-    UnifiedScaleLaunch.isLandedInvokeCut sLocalCopy = Bool.false ∧
+    let sUnknownAssign : Statement :=
+      .assign (.variable `x) (.call `T.unmodeled_scale_op [.pos (.ident `a)])
     UnifiedScaleLaunch.isLandedInvokeCut sUnknown = Bool.false ∧
-    Cursor.siteWithScale [`signal_buf, `sig_u32] sLocalCopy = Bool.false ∧
-    ((emptyCursor 32).resolveCutWithScale sLocalCopy (.thread cta1 0 0) int32Layout).isOk = Bool.false ∧
-    ((emptyCursor 32).resolveCutWithScale sUnknown (.thread cta1 0 0) int32Layout).isOk = Bool.false := by
+    UnifiedScaleLaunch.isLandedInvokeCut sUnknownAssign = Bool.false ∧
+    Cursor.siteWithScale [`signal_buf, `sig_u32] sUnknown = Bool.false ∧
+    ((emptyCursor 32).resolveCutWithScale sUnknown (.thread cta1 0 0) int32Layout).isOk = Bool.false ∧
+    ((emptyCursor 32).resolveCutWithScale sUnknownAssign (.thread cta1 0 0) int32Layout).isOk =
+      Bool.false := by
   exact ⟨rfl, rfl, rfl, by rfl', by rfl'⟩
 
 /-! ## 8. Axiom & Trust-Assumption Audits -/
@@ -931,6 +1128,8 @@ theorem neg_excluded_cuts_refused :
 #axiomsClean VeriTile.TileLang.Scale.Nested.programWithTable_sound
 #axiomsClean VeriTile.TileLang.Scale.Nested.programWithTable_frame
 #axiomsClean VeriTile.TileLang.Scale.Nested.programWithTable_eq_program
+#axiomsClean VeriTile.TileLang.Scale.Nested.threadLaunchAtLibWithTable_footprints
+#axiomsClean VeriTile.TileLang.Scale.Nested.threadLaunchAtLibWithTable_frame
 #axiomsClean VeriTile.TileLang.Scale.Nested.threadLaunchAtWithTable_footprints
 #axiomsClean VeriTile.TileLang.Scale.Nested.threadLaunchAtWithTable_frame
 #axiomsClean VeriTile.TileLang.Scale.Unroll.programWithTable_sound_lib
@@ -974,9 +1173,19 @@ theorem neg_excluded_cuts_refused :
 #axiomsClean VeriTile.TileLang.Scale.UnifiedScaleLaunch.resolveCutWithScale_frozen_error
 #axiomsClean VeriTile.TileLang.Scale.UnifiedScaleLaunch.resolveCutWithScale_landed_no_syncEdge
 #axiomsClean VeriTile.TileLang.Scale.UnifiedScaleLaunch.landedScaleTable_sound
+#axiomsClean VeriTile.TileLang.Scale.UnifiedScaleLaunch.siteWithScale_localCopy_false
+#axiomsClean VeriTile.TileLang.Scale.UnifiedScaleLaunch.siteWithScale_normalizeLocalNormalCopy_local_false
+#axiomsClean VeriTile.TileLang.Scale.UnifiedScaleLaunch.normalizeLocalNormalCopyStmt_remote_siteWithScale_true
+#axiomsClean VeriTile.TileLang.Scale.UnifiedScaleLaunch.scaleLibraryAt_remote_pe_refused
+#axiomsClean VeriTile.TileLang.Scale.UnifiedScaleLaunch.scaleThreadLibraryAt_local_singleton_refused
+#axiomsClean VeriTile.TileLang.Scale.UnifiedScaleLaunch.scaleLibraryAt_cta_crossSpace_refused
+#axiomsClean VeriTile.TileLang.Scale.UnifiedScaleLaunch.scaleThreadLibraryAt_crossSpace_refused
 #axiomsClean VeriTile.TileLang.Scale.UnifiedScaleLaunch.cursorProgramWithScale_eq_program
+#axiomsClean VeriTile.TileLang.Scale.UnifiedScaleLaunch.cursorProgramWithScale_default_eq_program
 #axiomsClean VeriTile.TileLang.Scale.UnifiedScaleLaunch.nestedProgramWithScale_eq_program
+#axiomsClean VeriTile.TileLang.Scale.UnifiedScaleLaunch.nestedProgramWithScale_default_eq_program
 #axiomsClean VeriTile.TileLang.Scale.UnifiedScaleLaunch.rewrittenLaunchAtWithScale_of_not_hasCast
+#axiomsClean VeriTile.TileLang.Scale.UnifiedScaleLaunch.threadLaunchAtWithScale_footprints
 #axiomsClean VeriTile.TileLang.Scale.UnifiedScaleLaunch.rewrittenLaunchAtWithScale_footprints
 
 #axiomsClean VeriTile.Tests.TileScaleUnifiedScaleLaunch.pos_mixed_getBlock_fenceSys_cursor
@@ -992,6 +1201,7 @@ theorem neg_excluded_cuts_refused :
 #axiomsClean VeriTile.Tests.TileScaleUnifiedScaleLaunch.pos_mixed_multimemSt_fenceSys_launch
 #axiomsClean VeriTile.Tests.TileScaleUnifiedScaleLaunch.pos_mixed_uint32Guard_uint32Store_fenceSys
 #axiomsClean VeriTile.Tests.TileScaleUnifiedScaleLaunch.pos_mixed_uint32Guard_uint32Store_fenceSys_launch
+#axiomsClean VeriTile.Tests.TileScaleUnifiedScaleLaunch.pos_mixed_localNormalCopy_peerCopy_getBlock_fenceSys_launch
 #axiomsClean VeriTile.Tests.TileScaleUnifiedScaleLaunch.meta_footprintSound_all_layers
 #axiomsClean VeriTile.Tests.TileScaleUnifiedScaleLaunch.meta_nested_program_frame_witness
 #axiomsClean VeriTile.Tests.TileScaleUnifiedScaleLaunch.meta_frozen_agreement_witness
@@ -1004,6 +1214,7 @@ theorem neg_excluded_cuts_refused :
 #axiomsClean VeriTile.Tests.TileScaleUnifiedScaleLaunch.neg_atomicAdd_nonFallback
 #axiomsClean VeriTile.Tests.TileScaleUnifiedScaleLaunch.neg_multimem_nonFallback
 #axiomsClean VeriTile.Tests.TileScaleUnifiedScaleLaunch.neg_uint32Store_nonFallback
+#axiomsClean VeriTile.Tests.TileScaleUnifiedScaleLaunch.neg_localNormalCopy_nonFallback
 #axiomsClean VeriTile.Tests.TileScaleUnifiedScaleLaunch.neg_excluded_cuts_refused
 
 /--
@@ -1131,5 +1342,29 @@ info: Trust assumptions used by VeriTile.Tests.TileScaleUnifiedScaleLaunch.neg_u
   none
 -/
 #guard_msgs in #print_trust_assumptions VeriTile.Tests.TileScaleUnifiedScaleLaunch.neg_uint32Store_nonFallback
+
+/--
+info: Trust assumptions used by VeriTile.TileLang.Scale.UnifiedScaleLaunch.scaleThreadLibraryAt_local_singleton_refused:
+  none
+-/
+#guard_msgs in #print_trust_assumptions VeriTile.TileLang.Scale.UnifiedScaleLaunch.scaleThreadLibraryAt_local_singleton_refused
+
+/--
+info: Trust assumptions used by VeriTile.TileLang.Scale.UnifiedScaleLaunch.scaleLibraryAt_cta_crossSpace_refused:
+  none
+-/
+#guard_msgs in #print_trust_assumptions VeriTile.TileLang.Scale.UnifiedScaleLaunch.scaleLibraryAt_cta_crossSpace_refused
+
+/--
+info: Trust assumptions used by VeriTile.Tests.TileScaleUnifiedScaleLaunch.pos_mixed_localNormalCopy_peerCopy_getBlock_fenceSys_launch:
+  none
+-/
+#guard_msgs in #print_trust_assumptions VeriTile.Tests.TileScaleUnifiedScaleLaunch.pos_mixed_localNormalCopy_peerCopy_getBlock_fenceSys_launch
+
+/--
+info: Trust assumptions used by VeriTile.Tests.TileScaleUnifiedScaleLaunch.neg_localNormalCopy_nonFallback:
+  none
+-/
+#guard_msgs in #print_trust_assumptions VeriTile.Tests.TileScaleUnifiedScaleLaunch.neg_localNormalCopy_nonFallback
 
 end VeriTile.Tests.TileScaleUnifiedScaleLaunch

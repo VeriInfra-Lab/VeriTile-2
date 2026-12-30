@@ -5,12 +5,13 @@ import VeriTile.TileLang.Scale.FenceSysCut
 import VeriTile.TileLang.Scale.CastRewrite
 import VeriTile.TileLang.Scale.Uint32GuardCut
 import VeriTile.TileLang.Scale.Uint32StoreCut
+import VeriTile.TileLang.Scale.LocalNormalCopy
 import VeriTile.TileLang.Scale.PeerCopyCut
 import VeriTile.TileLang.Scale.MultimemCutMeta
 import VeriTile.TileLang.Scale.LaunchRewrite
 
 /-! TileScale (#2596): Unified extensible TileScale launch and cut-table layer (`ScaleCutTable`)
-composing 10 cuts landed on `fork/main`:
+composing all 11 cuts landed on `fork/main` (`728c3356c`):
 
 1. `PutBlockCut` (`#3087`): `T.put_block`
 2. `GetBlockCut` (`#3109`): `T.get_block`
@@ -22,11 +23,9 @@ composing 10 cuts landed on `fork/main`:
    thread-private local cells and global `uint32` signal words)
 7. `CastRewrite` (`#3118`): `CastRewrite.rewriteCastL` composed at the `rewrittenLaunchAtWithTable`
    / `rewrittenLaunchAtWithScale` launch boundary
-8. `PeerCopyCut` (`#3131`): peer-keyword `T.copy` (`src_pe` / `dst_pe` with exactly one remote PE;
-   non-peer local `T.copy` is NOT intercepted and remains refused fail-closed via frozen
-   `Cursor.resolveCut`) and named W6 unscoped refusal for `T.atomic_add` (both statement
-   `.invoke `T.atomic_add _` and assignment `.assign _ (.call `T.atomic_add _)` forms returning
-   `PeerCopyCut.atomicAddRefusal`)
+8. `PeerCopyCut` (`#3131`): peer-keyword `T.copy` (`src_pe` / `dst_pe` with remote PE) and named
+   W6 unscoped refusal for `T.atomic_add` (both statement `.invoke `T.atomic_add _` and assignment
+   `.assign _ (.call `T.atomic_add _)` forms returning `PeerCopyCut.atomicAddRefusal`)
 9. `MultimemCut` (`#3128`): `T.multimem_st` (typed bit-copy broadcast across peer replicas via
    `Scale.Mem.lowerMultimem .st` for `.fp32`/`.fp16`/`.bf16`) and universal fail-closed refusal
    of `T.multimem_ld_reduce` (returning `MultimemCut.ldReduceRefusal` until floating-point
@@ -37,6 +36,16 @@ composing 10 cuts landed on `fork/main`:
     `.integer` values (including negative values, a documented coverage gap) with
     `"uint32 T.st value outside [0, 2^32)"`, while delegating non-`uint32` and non-signal `T.st`
     unchanged to frozen `Cursor.resolveCut`
+11. `LocalNormalCopy` (`#3143`): local-segment `LowerNormal` `T.copy` composed via
+    `scaleLibraryAt` (`LocalNormalCopy.libraryWithLocalNormalCopy`, CTA-level) and
+    `scaleThreadLibraryAt` (`LocalNormalCopy.threadLibraryWithLocalNormalCopy`, per-thread Regime A
+    `global -> global` / `shared -> shared` and Regime B non-singleton `-> .local c t`), plus
+    `LocalNormalCopy.normalizeLocalNormalCopyBody` at `threadLaunchAtWithScale` and
+    `rewrittenLaunchAtWithScale` (stripping only literal `-1` `src_pe`/`dst_pe` while leaving
+    remote/symbolic peer `T.copy` untouched for `PeerCopyCut`). Refuses one-element `.local`
+    destinations (`T.alloc_var` / `local.var`) with `LocalNormalCopy.threadLocalSingletonDstRefusal`,
+    CTA `global <-> shared` with `LocalNormalCopy.ctaLocalNormalCopyRefusal`, and remote/symbolic
+    PEs with `LocalNormalCopy.remotePeRefusal`
 
 **Strictly additive:** leaves `Cursor.lean`, `CursorNested.lean`, `CursorLoop.lean`,
 `ResolverProgram.lean`, `NestedLaunchAt.lean`, `LaunchRewrite.lean`, every cut module, and every
@@ -50,14 +59,20 @@ frozen definition completely untouched.
 - `Uint32StoreCut` (`#3139`) refuses negative `.integer` values fail-closed (`"uint32 T.st value
   outside [0, 2^32)"`, a documented coverage gap vs. modulo-`2^32` wrap) and refuses every
   `.int64 _` value (`"int64 T.st value lowers to a 64-bit store"`).
-- Exact frozen agreement is proved in this PR for `Cursor` (`cursorProgramWithScale_eq_program`)
-  and `Nested` (`nestedProgramWithScale_eq_program`). Exact frozen agreement for `Unroll`
+- `LocalNormalCopy` (`#3143`) refuses one-element `.local` destinations (`T.alloc_var` /
+  `local.var`, `LocalNormalCopy.threadLocalSingletonDstRefusal`), `global <-> shared` copies
+  (`Ops.threadCopyRefusal` / `LocalNormalCopy.ctaLocalNormalCopyRefusal`), `.local -> .shared`/
+  `.global` (`LocalNormalCopy.threadLocalToSharedGlobalRefusal`), `.fragment` src/dst, and
+  non-`kNormal` hints fail-closed.
+- Exact frozen agreement is proved in this PR for `Cursor` (`cursorProgramWithScale_eq_program`,
+  `cursorProgramWithScale_default_eq_program`) and `Nested` (`nestedProgramWithScale_eq_program`,
+  `nestedProgramWithScale_default_eq_program`). Exact frozen agreement for `Unroll`
   (`unrollProgramWithScale_eq_program`) is not proved in this PR; footprint soundness
   (`unrollProgramWithScale_sound`) and frame/determinism (`Unroll.programWithTable_frame`) are
   proved for `Unroll`.
-- Cuts not yet composed into `landedScaleTable` (`#3143` `LocalNormalCopy`, added in the next
-  commit) remain refused fail-closed by frozen `Cursor.resolveCut`; they plug into `ScaleCutTable`
-  cleanly without duplicating the `Cursor` / `Nested` / `Unroll` execution stack. -/
+- Unmodeled operations outside the 11 landed cuts remain refused fail-closed by frozen
+  `Cursor.resolveCut` and the local libraries; future landed cuts plug into `ScaleCutTable` cleanly
+  without duplicating the `Cursor` / `Nested` / `Unroll` execution stack. -/
 
 namespace VeriTile.TileLang.Scale
 open Lean VeriTile.Dist VeriTile.TileLang VeriTile.TileLang.Exec
@@ -1803,21 +1818,88 @@ end Unroll
 
 namespace Nested
 
-/-- `Nested.threadLaunchAt` parametrized by `ScaleCutTable` (backed by
-`Unroll.threadLaunchLibWithTable` so top-level, branch-nested, local `uint32`-guarded, and
-`T.serial` loop-nested cuts all execute through one launch entry point). -/
-noncomputable def threadLaunchAtWithTable (table : ScaleCutTable) (plan : Ops.FillPlan)
+/-- `Nested.threadLaunchAt` parametrized by both `ScaleCutTable` and per-thread `Ops.Library`
+builder `lib` (backed by `Unroll.threadLaunchLibWithTable` so top-level, branch-nested, local
+`uint32`-guarded, and `T.serial` loop-nested cuts all execute through one launch entry point). -/
+noncomputable def threadLaunchAtLibWithTable (table : ScaleCutTable)
     (env : Dist.Launch Unit) (σ : DistState) (threads : Agent → Option ScaleArgs)
-    (body : List Statement) (signals : List Name) (floats : Option Expr.Floats := none) :
+    (body : List Statement) (signals : List Name) (floats : Option Expr.Floats := none)
+    (lib : ScaleArgs → Ops.Library) :
     Dist.Launch (Except String Cursor) :=
-  let base := Unroll.threadLaunchLibWithTable table env σ threads body signals floats fun a =>
-    Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding plan
+  let base := Unroll.threadLaunchLibWithTable table env σ threads body signals floats lib
   { base with
     start := fun actor => match ThreadReturn.uniformCheck body with
       | .error e => (threads actor).map fun _ => .error e
       | .ok () => (threads actor).map fun a =>
           if actor = a.threadAgent then generatedStart a σ body signals floats
           else .error "TileScale thread identity mismatch" }
+
+/-- Participating-thread program of `Nested.threadLaunchAtLibWithTable`. -/
+theorem threadLaunchAtLibWithTable_program (table : ScaleCutTable)
+    {env : Dist.Launch Unit} {σ : DistState} {threads : Agent → Option ScaleArgs}
+    {body : List Statement} {signals : List Name} {floats : Option Expr.Floats}
+    {lib : ScaleArgs → Ops.Library} {a : ScaleArgs}
+    (h : threads a.threadAgent = some a) :
+    (threadLaunchAtLibWithTable table env σ threads body signals floats lib).program a.threadAgent =
+      Unroll.programWithTable table a.worker a.signalRegion (lib a) := by
+  simp only [threadLaunchAtLibWithTable, Unroll.threadLaunchLibWithTable, h, if_true]
+
+/-- Footprint soundness for every actor of `Nested.threadLaunchAtLibWithTable`. -/
+theorem threadLaunchAtLibWithTable_footprints (table : ScaleCutTable)
+    {env : Dist.Launch Unit} {σ : DistState} {threads : Agent → Option ScaleArgs}
+    {body : List Statement} {signals : List Name} {floats : Option Expr.Floats}
+    {lib : ScaleArgs → Ops.Library} (actor : Agent) (pc : Except String Cursor)
+    (hk : ∀ a, threads actor = some a → ContractsSoundAt a.worker (lib a))
+    (hs : ∀ a p, threads actor = some a → pc = .ok p → Expr.Scoped a.threadAgent p.names) :
+    (((threadLaunchAtLibWithTable table env σ threads body signals floats lib).program actor).segment
+      pc).FootprintSound :=
+  Unroll.threadLaunchLibWithTable_footprints table (env := env) (σ := σ) (body := body)
+    (signals := signals) (floats := floats) actor pc hk hs
+
+/-- Frame & next-event determinism lifted to `Nested.threadLaunchAtLibWithTable`. -/
+theorem threadLaunchAtLibWithTable_frame (table : ScaleCutTable)
+    {env : Dist.Launch Unit} {σ : DistState} {threads : Agent → Option ScaleArgs}
+    {body : List Statement} {signals : List Name} {floats : Option Expr.Floats}
+    {lib : ScaleArgs → Ops.Library} {a : ScaleArgs}
+    (h : threads a.threadAgent = some a) (hk : ContractsSoundAt a.worker (lib a)) {p : Cursor}
+    (hs : Expr.Scoped a.threadAgent p.names) {σ₁ τ σ' : DistState}
+    (hrun : (((threadLaunchAtLibWithTable table env σ threads body signals floats lib).program
+      a.threadAgent).segment (.ok p)).run σ₁ = some σ')
+    (hag : DistState.AgreesOn
+      ((((threadLaunchAtLibWithTable table env σ threads body signals floats lib).program
+        a.threadAgent).segment (.ok p)).reads σ₁) σ₁ τ)
+    (hl : DistState.SameLocal a.threadAgent σ₁ τ) :
+    (∀ q, q ∉ (((threadLaunchAtLibWithTable table env σ threads body signals floats lib).program
+      a.threadAgent).segment (.ok p)).writes σ₁ → σ'.cell q = σ₁.cell q) ∧
+    (((threadLaunchAtLibWithTable table env σ threads body signals floats lib).program
+      a.threadAgent).segment (.ok p)).reads τ =
+      (((threadLaunchAtLibWithTable table env σ threads body signals floats lib).program
+        a.threadAgent).segment (.ok p)).reads σ₁ ∧
+    (((threadLaunchAtLibWithTable table env σ threads body signals floats lib).program
+      a.threadAgent).segment (.ok p)).writes τ =
+      (((threadLaunchAtLibWithTable table env σ threads body signals floats lib).program
+        a.threadAgent).segment (.ok p)).writes σ₁ ∧
+    (∃ τ', (((threadLaunchAtLibWithTable table env σ threads body signals floats lib).program
+      a.threadAgent).segment (.ok p)).run τ = some τ' ∧
+      DistState.AgreesOn
+        ((((threadLaunchAtLibWithTable table env σ threads body signals floats lib).program
+          a.threadAgent).segment (.ok p)).writes σ₁) σ' τ' ∧
+      DistState.SameLocal a.threadAgent σ' τ') ∧
+    ((threadLaunchAtLibWithTable table env σ threads body signals floats lib).program
+      a.threadAgent).next (.ok p) τ =
+      ((threadLaunchAtLibWithTable table env σ threads body signals floats lib).program
+        a.threadAgent).next (.ok p) σ₁ := by
+  rw [threadLaunchAtLibWithTable_program table h] at hrun hag ⊢
+  exact Unroll.programWithTable_frame table hk (thread_allocsScoped _ _ _) hs hrun hag hl
+
+/-- `Nested.threadLaunchAt` parametrized by `ScaleCutTable` (backed by
+`Unroll.threadLaunchLibWithTable` with `Ops.threadLibraryAt`). -/
+noncomputable def threadLaunchAtWithTable (table : ScaleCutTable) (plan : Ops.FillPlan)
+    (env : Dist.Launch Unit) (σ : DistState) (threads : Agent → Option ScaleArgs)
+    (body : List Statement) (signals : List Name) (floats : Option Expr.Floats := none) :
+    Dist.Launch (Except String Cursor) :=
+  threadLaunchAtLibWithTable table env σ threads body signals floats fun a =>
+    Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding plan
 
 /-- Participating-thread program of `Nested.threadLaunchAtWithTable`. -/
 theorem threadLaunchAtWithTable_program (table : ScaleCutTable) {plan : Ops.FillPlan}
@@ -1826,8 +1908,8 @@ theorem threadLaunchAtWithTable_program (table : ScaleCutTable) {plan : Ops.Fill
     (h : threads a.threadAgent = some a) :
     (threadLaunchAtWithTable table plan env σ threads body signals floats).program a.threadAgent =
       Unroll.programWithTable table a.worker a.signalRegion
-        (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding plan) := by
-  simp only [threadLaunchAtWithTable, Unroll.threadLaunchLibWithTable, h, if_true]
+        (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding plan) :=
+  threadLaunchAtLibWithTable_program table h
 
 /-- Footprint soundness for every actor of `Nested.threadLaunchAtWithTable`. -/
 theorem threadLaunchAtWithTable_footprints (table : ScaleCutTable) {plan : Ops.FillPlan}
@@ -1837,8 +1919,7 @@ theorem threadLaunchAtWithTable_footprints (table : ScaleCutTable) {plan : Ops.F
     (hs : ∀ a p, threads actor = some a → pc = .ok p → Expr.Scoped a.threadAgent p.names) :
     (((threadLaunchAtWithTable table plan env σ threads body signals floats).program actor).segment
       pc).FootprintSound :=
-  Unroll.threadLaunchLibWithTable_footprints table (env := env) (σ := σ) (body := body)
-    (signals := signals) (floats := floats) actor pc
+  threadLaunchAtLibWithTable_footprints table actor pc
     (fun a _ => contractsSoundAt_threadLibraryAt a.worker plan) hs
 
 /-- Frame & next-event determinism lifted to `Nested.threadLaunchAtWithTable`. -/
@@ -1872,10 +1953,9 @@ theorem threadLaunchAtWithTable_frame (table : ScaleCutTable) {plan : Ops.FillPl
     ((threadLaunchAtWithTable table plan env σ threads body signals floats).program
       a.threadAgent).next (.ok p) τ =
       ((threadLaunchAtWithTable table plan env σ threads body signals floats).program
-        a.threadAgent).next (.ok p) σ₁ := by
-  rw [threadLaunchAtWithTable_program table h] at hrun hag ⊢
-  exact Unroll.programWithTable_frame table (contractsSoundAt_threadLibraryAt a.worker plan)
-    (thread_allocsScoped _ _ _) hs hrun hag hl
+        a.threadAgent).next (.ok p) σ₁ :=
+  threadLaunchAtLibWithTable_frame table h (contractsSoundAt_threadLibraryAt a.worker plan)
+    hs hrun hag hl
 
 end Nested
 
@@ -1992,7 +2072,7 @@ theorem rewrittenLaunchAtWithTable_frame (table : ScaleCutTable) {plan : Ops.Fil
 
 end UnifiedScaleLaunch
 
-/-! ## Part B: Concrete `landedScaleTable` (10 Landed Cuts on `fork/main`) -/
+/-! ## Part B: Concrete `landedScaleTable` (All 11 Landed Cuts on `fork/main` `728c3356c`) -/
 
 namespace Cursor
 
@@ -2085,15 +2165,16 @@ theorem siteWithScale_loop_false (signals : List Name) (bs : List Name) (it : Na
     (args : List Argument) (body : List Statement) :
     siteWithScale signals (.loop bs it args body) = Bool.false := rfl
 
-/-- Strictly-disjoint unified cut resolver composing 10 cuts landed on
-`fork/main`: `PutBlockCut`, `GetBlockCut`, `GetWarpCut`, `FenceSysCut`, `PeerCopyCut` (strictly
-peer-keyword `T.copy` with `src_pe`/`dst_pe`, plus named W6 unscoped refusal for `T.atomic_add`
-in both statement and assignment forms), `MultimemCut` (`T.multimem_st` and fail-closed
-`T.multimem_ld_reduce`), `Uint32StoreCut` (global `uint32` declared signal-word `T.st`, refusing
-`.int64` and negative/out-of-range values fail-closed), and `Uint32GuardCut` -> frozen
-`Cursor.resolveCut`.
-Non-peer local `T.copy` delegates to frozen `Cursor.resolveCut` (handled in the next commit via
-`#3143` `LocalNormalCopy`). -/
+/-- Strictly-disjoint unified cut resolver composing the communication cuts landed on
+`fork/main` (`728c3356c`): `PutBlockCut`, `GetBlockCut`, `GetWarpCut`, `FenceSysCut`, `PeerCopyCut`
+(strictly peer-keyword `T.copy` with `src_pe`/`dst_pe`, plus named W6 unscoped refusal for
+`T.atomic_add` in both statement and assignment forms), `MultimemCut` (`T.multimem_st` and
+fail-closed `T.multimem_ld_reduce`), `Uint32StoreCut` (global `uint32` declared signal-word
+`T.st`, refusing `.int64` and negative/out-of-range values fail-closed), and `Uint32GuardCut` ->
+frozen `Cursor.resolveCut`.
+Non-peer local `T.copy` is never classified as a communication cut (`siteWithScale = false`) and
+executes in the local segment through `LocalNormalCopy` (`scaleLibraryAt` /
+`scaleThreadLibraryAt`). -/
 noncomputable def resolveCutWithScale (q : Cursor) (s : Statement) (a : Agent)
     (layout : Addr → Option Frontend.SignalRegion.Reading) :
     Except String (Next (Except String Cursor)) :=
@@ -2129,7 +2210,9 @@ end Unroll
 
 namespace UnifiedScaleLaunch
 
-/-- Concrete `ScaleCutTable` composing 10 landed cuts on `fork/main`. -/
+/-- Concrete `ScaleCutTable` composing all landed communication cuts on `fork/main` (`728c3356c`),
+paired with `LocalNormalCopy` (`#3143`) local libraries (`scaleLibraryAt` /
+`scaleThreadLibraryAt`). -/
 noncomputable def landedScaleTable : ScaleCutTable where
   site := Cursor.siteWithScale
   site_superset := Cursor.siteWithScale_superset
@@ -2803,18 +2886,179 @@ theorem landedScaleTable_sound : landedScaleTable.Sound where
       | _ =>
         exact absurd rfl hne
 
-/-! ### Exact Frozen Agreement Predicate & Theorems for `landedScaleTable` -/
+/-! ### Local `T.copy` Libraries (`LocalNormalCopy`, `#3143`) & Exact Frozen Agreement -/
+
+/-- Whether a statement is any `T.copy` invocation (local or peer). -/
+def isCopyStmt : Statement → Bool
+  | .invoke `T.copy _ => Bool.true
+  | _ => Bool.false
+
+/-- Concrete CTA-level local library for `UnifiedScaleLaunch`: replaces `T.copy` with
+`LocalNormalCopy.localNormalCopyBuilder` (`#3143`) while preserving all other `Ops.libraryAt`
+builders unchanged. -/
+noncomputable abbrev scaleLibraryAt (ctx : Worker) : Ops.Library :=
+  LocalNormalCopy.libraryWithLocalNormalCopy ctx.mode ctx.support ctx.rounding
+
+/-- Concrete per-thread local library for `UnifiedScaleLaunch`: replaces `T.copy` with
+`LocalNormalCopy.threadLocalNormalCopyBuilder` (`#3143`, Regime A `global -> global` /
+`shared -> shared` partitioned copy and Regime B non-singleton `-> .local c t`, refusing
+one-element `.local` / `T.alloc_var` with `LocalNormalCopy.threadLocalSingletonDstRefusal`) while
+preserving all other `Ops.threadLibraryAt` builders unchanged. -/
+noncomputable abbrev scaleThreadLibraryAt (ctx : Worker) (plan : Ops.FillPlan) : Ops.Library :=
+  LocalNormalCopy.threadLibraryWithLocalNormalCopy ctx.mode ctx.support ctx.rounding plan
+
+/-! ### Per-Cut Disjointness & Non-Fallback Exact Refusal Preservation for `LocalNormalCopy` (`#3143`) -/
+
+/-- Non-peer `T.copy` (`PeerCopyCut.isPeerCopyArgs args = false`) is NEVER classified as a
+communication cut by `Cursor.siteWithScale` and executes in the local segment via
+`LocalNormalCopy`. -/
+theorem siteWithScale_localCopy_false (signals : List Name) {args : List Argument}
+    (h : PeerCopyCut.isPeerCopyArgs args = Bool.false) :
+    Cursor.siteWithScale signals (.invoke `T.copy args) = Bool.false := by
+  simp only [Cursor.siteWithScale, h, Bool.false_eq_true, ↓reduceIte]
+  exact h
+
+/-- Normalizing a local `T.copy` (plain or literal `-1` `src_pe`/`dst_pe`,
+`LocalNormalCopy.isLocalNormalCopyArgs args = true`) strips `src_pe`/`dst_pe` so that
+`PeerCopyCut` never intercepts it (`siteWithScale = false`). -/
+theorem siteWithScale_normalizeLocalNormalCopy_local_false (signals : List Name)
+    {args : List Argument} (h : LocalNormalCopy.isLocalNormalCopyArgs args = Bool.true) :
+    Cursor.siteWithScale signals (LocalNormalCopy.normalizeLocalNormalCopyStmt (.invoke `T.copy args)) =
+      Bool.false := by
+  have hpe : PeerCopyCut.isPeerCopyArgs (LocalNormalCopy.stripLocalPeArgs args) = Bool.false :=
+    LocalNormalCopy.hasPeKeyword_stripLocalPeArgs args
+  simp only [LocalNormalCopy.normalizeLocalNormalCopyStmt, beq_self_eq_true, h, Bool.and_self,
+    ↓reduceIte]
+  exact siteWithScale_localCopy_false signals hpe
+
+/-- A remote or symbolic peer `T.copy` (`hasPeKeyword = true`, `isLocalNormalCopyArgs = false`)
+is left untouched by `LocalNormalCopy.normalizeLocalNormalCopyStmt` and remains a `PeerCopyCut`
+communication site (`Cursor.siteWithScale = true`). -/
+theorem normalizeLocalNormalCopyStmt_remote_siteWithScale_true (signals : List Name)
+    {args : List Argument} (hhas : LocalNormalCopy.hasPeKeyword args = Bool.true)
+    (hnot : LocalNormalCopy.isLocalNormalCopyArgs args = Bool.false) :
+    LocalNormalCopy.normalizeLocalNormalCopyStmt (.invoke `T.copy args) = .invoke `T.copy args ∧
+      Cursor.siteWithScale signals (.invoke `T.copy args) = Bool.true := by
+  refine ⟨by simp [LocalNormalCopy.normalizeLocalNormalCopyStmt, hnot], ?_⟩
+  exact Cursor.siteWithScale_peerCopy signals hhas
+
+/-- Exact `T.copy` dispatch in `scaleLibraryAt` (CTA-level `LocalNormalCopy` builder). -/
+theorem scaleLibraryAt_copy (ctx : Worker) :
+    scaleLibraryAt ctx `T.copy =
+      some (LocalNormalCopy.localNormalCopyBuilder ctx.mode ctx.rounding) := rfl
+
+/-- Exact `T.copy` dispatch in `scaleThreadLibraryAt` (per-thread `LocalNormalCopy` builder). -/
+theorem scaleThreadLibraryAt_copy (ctx : Worker) (plan : Ops.FillPlan) :
+    scaleThreadLibraryAt ctx plan `T.copy =
+      some (LocalNormalCopy.threadLocalNormalCopyBuilder plan ctx.mode ctx.rounding) := rfl
+
+/-- Outside `T.copy`, `scaleLibraryAt` agrees identically with `Ops.libraryAt`. -/
+theorem scaleLibraryAt_ne_copy (ctx : Worker) {n : Name} (hn : n ≠ `T.copy) :
+    scaleLibraryAt ctx n = Ops.libraryAt ctx.mode ctx.support ctx.rounding n := by
+  unfold scaleLibraryAt LocalNormalCopy.libraryWithLocalNormalCopy
+  split
+  · exact absurd rfl hn
+  · rfl
+
+/-- Outside `T.copy`, `scaleThreadLibraryAt` agrees identically with `Ops.threadLibraryAt`. -/
+theorem scaleThreadLibraryAt_ne_copy (ctx : Worker) (plan : Ops.FillPlan) {n : Name}
+    (hn : n ≠ `T.copy) :
+    scaleThreadLibraryAt ctx plan n =
+      Ops.threadLibraryAt ctx.mode ctx.support ctx.rounding plan n := by
+  unfold scaleThreadLibraryAt LocalNormalCopy.threadLibraryWithLocalNormalCopy
+  split
+  · exact absurd rfl hn
+  · rfl
+
+/-- Per-cut non-fallback refusal preservation (`LocalNormalCopy`, `#3143`): any remote or symbolic
+`src_pe`/`dst_pe` passed to `scaleLibraryAt` or `scaleThreadLibraryAt` is refused fail-closed with
+`LocalNormalCopy.remotePeRefusal` (mutually disjoint from `PeerCopyCut`). -/
+theorem scaleLibraryAt_remote_pe_refused (ctx : Worker) (plan : Ops.FillPlan)
+    (agent : Agent) (names : List (Name × Expr.Scalar)) {c : TileOpCall} {k : Name} {v : Value}
+    (hm : (k, some v) ∈ c.operands) (hk : k = `src_pe ∨ k = `dst_pe)
+    (hlit : LocalNormalCopy.isLiteralNegOne v = Bool.false) :
+    (scaleLibraryAt ctx `T.copy).map (fun b => b agent names c) =
+      some (.error LocalNormalCopy.remotePeRefusal) ∧
+    (scaleThreadLibraryAt ctx plan `T.copy).map (fun b => b agent names c) =
+      some (.error LocalNormalCopy.remotePeRefusal) := by
+  refine ⟨?_, ?_⟩
+  · simp [scaleLibraryAt_copy, LocalNormalCopy.localNormalCopyBuilder_remote_pe_refused _ _ _ _ hm hk hlit]
+  · simp [scaleThreadLibraryAt_copy, LocalNormalCopy.threadLocalNormalCopyBuilder_remote_pe_refused _ _ _ _ _ hm hk hlit]
+
+/-- Per-cut non-fallback refusal preservation (`LocalNormalCopy`, `#3143`, `local.var` /
+`T.alloc_var` refused): any one-element `.local` destination (`(Expr.squeeze dst.extents).isEmpty`)
+is refused fail-closed through `scaleThreadLibraryAt` with
+`LocalNormalCopy.threadLocalSingletonDstRefusal` (never falling back to `Ops.threadLibraryAt`). -/
+theorem scaleThreadLibraryAt_local_singleton_refused (ctx : Worker) (plan : Ops.FillPlan)
+    (agent : Agent) (names : List (Name × Expr.Scalar)) {c : TileOpCall}
+    (hv : LocalNormalCopy.validateLocalNormalCopyCall c = .ok ())
+    {src dst : Expr.Region} {cta : Cta} {t : Nat}
+    (hsrc : Ops.copySide ctx.mode names (c.operand? `src) (c.operand? `dst) = .ok src)
+    (hdst : Ops.copySide ctx.mode names (c.operand? `dst) (c.operand? `src) = .ok dst)
+    (hs : (src.base.space matches .fragment _ | .barrier _ | .tmem _) = Bool.false)
+    (hd : dst.base.space = .local cta t)
+    (hsq : (Expr.squeeze dst.extents).isEmpty = Bool.true) :
+    (scaleThreadLibraryAt ctx plan `T.copy).map (fun b => b agent names c) =
+      some (.error LocalNormalCopy.threadLocalSingletonDstRefusal) := by
+  simp [scaleThreadLibraryAt_copy,
+    LocalNormalCopy.threadLocalNormalCopyBuilder_local_singleton_refused plan ctx.mode ctx.rounding
+      agent names hv hsrc hdst hs hd hsq]
+
+/-- Per-cut non-fallback refusal preservation (`LocalNormalCopy`, `#3143`): CTA `global <-> shared`
+copies are refused fail-closed through `scaleLibraryAt` with
+`LocalNormalCopy.ctaLocalNormalCopyRefusal` (narrower than `Ops.libraryAt` / A5, never falling
+back). -/
+theorem scaleLibraryAt_cta_crossSpace_refused (ctx : Worker)
+    (agent : Agent) (names : List (Name × Expr.Scalar)) {c : TileOpCall}
+    (hv : LocalNormalCopy.validateLocalNormalCopyCall c = .ok ())
+    {src dst : Expr.Region}
+    (hsrc : Ops.copySide ctx.mode names (c.operand? `src) (c.operand? `dst) = .ok src)
+    (hdst : Ops.copySide ctx.mode names (c.operand? `dst) (c.operand? `src) = .ok dst)
+    (hcross : (∃ r cta, src.base.space = .global r ∧ dst.base.space = .shared cta) ∨
+      (∃ cta r, src.base.space = .shared cta ∧ dst.base.space = .global r)) :
+    (scaleLibraryAt ctx `T.copy).map (fun b => b agent names c) =
+      some (.error LocalNormalCopy.ctaLocalNormalCopyRefusal) := by
+  rcases hcross with ⟨r, cta, hs, hd⟩ | ⟨cta, r, hs, hd⟩
+  · simp [scaleLibraryAt_copy,
+      LocalNormalCopy.localNormalCopyBuilder_global_shared_refused ctx.mode ctx.rounding agent names
+        hv hsrc hdst hs hd]
+  · simp [scaleLibraryAt_copy,
+      LocalNormalCopy.localNormalCopyBuilder_shared_global_refused ctx.mode ctx.rounding agent names
+        hv hsrc hdst hs hd]
+
+/-- Per-cut non-fallback refusal preservation (`LocalNormalCopy`, `#3143`): per-thread
+`global <-> shared` copies are refused fail-closed through `scaleThreadLibraryAt` with
+`Ops.threadCopyRefusal`. -/
+theorem scaleThreadLibraryAt_crossSpace_refused (ctx : Worker) (plan : Ops.FillPlan)
+    (agent : Agent) (names : List (Name × Expr.Scalar)) {c : TileOpCall}
+    (hv : LocalNormalCopy.validateLocalNormalCopyCall c = .ok ())
+    {src dst : Expr.Region}
+    (hsrc : Ops.copySide ctx.mode names (c.operand? `src) (c.operand? `dst) = .ok src)
+    (hdst : Ops.copySide ctx.mode names (c.operand? `dst) (c.operand? `src) = .ok dst)
+    (hcross : (∃ r cta, src.base.space = .global r ∧ dst.base.space = .shared cta) ∨
+      (∃ cta r, src.base.space = .shared cta ∧ dst.base.space = .global r)) :
+    (scaleThreadLibraryAt ctx plan `T.copy).map (fun b => b agent names c) =
+      some (.error Ops.threadCopyRefusal) := by
+  rcases hcross with ⟨r, cta, hs, hd⟩ | ⟨cta, r, hs, hd⟩
+  · simp [scaleThreadLibraryAt_copy,
+      LocalNormalCopy.threadLocalNormalCopyBuilder_global_shared_refused plan ctx.mode ctx.rounding
+        agent names hv hsrc hdst hs hd]
+  · simp [scaleThreadLibraryAt_copy,
+      LocalNormalCopy.threadLocalNormalCopyBuilder_shared_global_refused plan ctx.mode ctx.rounding
+        agent names hv hsrc hdst hs hd]
 
 /-- Statement contains none of the landed extension cuts (including `T.atomic_add`
-statement and assignment forms), explicit `uint32 -> int32` cast guards, or `T.st` invocations. -/
+statement and assignment forms), explicit `uint32 -> int32` cast guards, `T.st` invocations,
+or `T.copy` invocations. -/
 def noScaleExtAtom (s : Statement) : Prop :=
   isLandedInvokeCut s = Bool.false ∧
   Uint32GuardCut.hasUint32Guard s = Bool.false ∧
-  Uint32StoreCut.hasSt s = Bool.false
+  Uint32StoreCut.hasSt s = Bool.false ∧
+  isCopyStmt s = Bool.false
 
 /-- Statement list contains none of the landed extension cuts (including `T.atomic_add`
-statement and assignment forms), explicit `uint32 -> int32` cast guards, or `T.st` invocations
-at any AST depth. -/
+statement and assignment forms), explicit `uint32 -> int32` cast guards, `T.st` invocations,
+or `T.copy` invocations at any AST depth. -/
 abbrev noScaleExtList (ss : List Statement) : Prop := allStmtsL noScaleExtAtom ss
 
 private theorem siteWithScale_eq_site_of_noScaleExt (signals : List Name) {s : Statement}
@@ -2858,46 +3102,63 @@ noncomputable abbrev cutAfterWithScale (ctx : Worker) (p : Cursor)
     (layout : Addr → Option Frontend.SignalRegion.Reading) (f : Expr.Frame) :=
   p.cutAfterWithTable landedScaleTable ctx layout f
 
-/-- `Cursor.programWithTable` instantiated with `landedScaleTable`. -/
+/-- `Cursor.programWithTable` instantiated with `landedScaleTable` and defaulting to
+`scaleLibraryAt ctx` (`LocalNormalCopy.libraryWithLocalNormalCopy`, `#3143`). -/
 noncomputable abbrev cursorProgramWithScale (ctx : Worker)
     (layout : Addr → Option Frontend.SignalRegion.Reading)
-    (lib : Ops.Library := Ops.libraryAt ctx.mode ctx.support ctx.rounding) :=
+    (lib : Ops.Library := scaleLibraryAt ctx) :=
   Cursor.programWithTable landedScaleTable ctx layout lib
 
-/-- `Nested.walkWithTable` instantiated with `landedScaleTable`. -/
+/-- `Nested.walkWithTable` instantiated with `landedScaleTable` and defaulting to
+`scaleLibraryAt ctx` (`LocalNormalCopy.libraryWithLocalNormalCopy`, `#3143`). -/
 noncomputable abbrev nestedWalkWithScale (ctx : Worker)
     (layout : Addr → Option Frontend.SignalRegion.Reading) (p : Cursor)
-    (lib : Ops.Library := Ops.libraryAt ctx.mode ctx.support ctx.rounding) :=
+    (lib : Ops.Library := scaleLibraryAt ctx) :=
   Nested.walkWithTable landedScaleTable ctx layout p lib
 
-/-- `Nested.programWithTable` instantiated with `landedScaleTable`. -/
+/-- `Nested.programWithTable` instantiated with `landedScaleTable` and defaulting to
+`scaleLibraryAt ctx` (`LocalNormalCopy.libraryWithLocalNormalCopy`, `#3143`). -/
 noncomputable abbrev nestedProgramWithScale (ctx : Worker)
     (layout : Addr → Option Frontend.SignalRegion.Reading)
-    (lib : Ops.Library := Ops.libraryAt ctx.mode ctx.support ctx.rounding) :=
+    (lib : Ops.Library := scaleLibraryAt ctx) :=
   Nested.programWithTable landedScaleTable ctx layout lib
 
-/-- `Unroll.programWithTable` instantiated with `landedScaleTable`. -/
+/-- `Unroll.programWithTable` instantiated with `landedScaleTable` and defaulting to
+`scaleLibraryAt ctx` (`LocalNormalCopy.libraryWithLocalNormalCopy`, `#3143`). -/
 noncomputable abbrev unrollProgramWithScale (ctx : Worker)
     (layout : Addr → Option Frontend.SignalRegion.Reading)
-    (lib : Ops.Library := Ops.libraryAt ctx.mode ctx.support ctx.rounding) :=
+    (lib : Ops.Library := scaleLibraryAt ctx) :=
   Unroll.programWithTable landedScaleTable ctx layout lib
 
-/-- `Nested.threadLaunchAtWithTable` instantiated with `landedScaleTable`. -/
+/-- Per-thread TileScale launch instantiated with `landedScaleTable`,
+`LocalNormalCopy.normalizeLocalNormalCopyBody` (stripping only literal `-1` `src_pe`/`dst_pe`
+while leaving remote peer `T.copy` untouched for `PeerCopyCut`), and `scaleThreadLibraryAt`
+(`LocalNormalCopy.threadLibraryWithLocalNormalCopy`, `#3143`). -/
 noncomputable abbrev threadLaunchAtWithScale (plan : Ops.FillPlan)
     (env : Dist.Launch Unit) (σ : DistState) (threads : Agent → Option ScaleArgs)
     (body : List Statement) (signals : List Name) (floats : Option Expr.Floats := none) :=
-  Nested.threadLaunchAtWithTable landedScaleTable plan env σ threads body signals floats
+  Nested.threadLaunchAtLibWithTable landedScaleTable env σ threads
+    (LocalNormalCopy.normalizeLocalNormalCopyBody body) signals floats
+    (fun a => scaleThreadLibraryAt a.worker plan)
 
-/-- `CastRewrite`-composed unified launch instantiated with `landedScaleTable`.
-Handles `T.put_block`, `T.get_block`, `T.get_warp`, `T.fence_sys`/`T.fence_gpu`, peer-keyword
-`T.copy`, `T.multimem_st` (and fail-closed `T.multimem_ld_reduce`), global `uint32` signal `T.st`
-(`Uint32StoreCut`), `T.cast(..., "int32")` / `T.cast(..., "int64")`, explicit `uint32 -> int32`
-cast guards, and all frozen `Cursor` operations through a single launch entry point. -/
-noncomputable abbrev rewrittenLaunchAtWithScale (plan : Ops.FillPlan)
+/-- `CastRewrite`-composed unified launch instantiated with `landedScaleTable` and
+`LocalNormalCopy` (`#3143`). Handles all 11 landed cuts on `fork/main` (`728c3356c`):
+`T.put_block`, `T.get_block`, `T.get_warp`, `T.fence_sys`/`T.fence_gpu`, peer-keyword `T.copy`,
+local normal `T.copy` (Regime A `global -> global` / `shared -> shared` and Regime B non-singleton
+`-> .local c t`, plain or literal `-1` PE), `T.multimem_st` (and fail-closed
+`T.multimem_ld_reduce`), global `uint32` signal `T.st` (`Uint32StoreCut`),
+`T.cast(..., "int32")` / `T.cast(..., "int64")`, explicit `uint32 -> int32` cast guards, and all
+frozen `Cursor` operations through a single launch entry point. -/
+noncomputable def rewrittenLaunchAtWithScale (plan : Ops.FillPlan)
     (env : Dist.Launch Unit) (σ : DistState) (threads : Agent → Option ScaleArgs)
     (outer : List Name) (body : List Statement) (signals : List Name)
-    (floats : Option Expr.Floats := none) :=
-  rewrittenLaunchAtWithTable landedScaleTable plan env σ threads outer body signals floats
+    (floats : Option Expr.Floats := none) : Dist.Launch (Except String Cursor) :=
+  match Nested.launchBody outer (CastRewrite.rewriteCastL body) with
+  | .ok (allocs, code) =>
+    threadLaunchAtWithScale plan env σ (Nested.withAllocs allocs threads) code signals floats
+  | .error e =>
+    { threadLaunchAtWithScale plan env σ threads [] signals floats with
+      start := fun actor => (threads actor).map fun _ => .error e }
 
 /-- On cast-free bodies, `rewrittenLaunchAtWithScale` skips `CastRewrite`
 identically. -/
@@ -2912,10 +3173,157 @@ theorem rewrittenLaunchAtWithScale_of_not_hasCast {plan : Ops.FillPlan}
       | .error e =>
         { threadLaunchAtWithScale plan env σ threads [] signals floats with
           start := fun actor => (threads actor).map fun _ => .error e } := by
-  simp only [rewrittenLaunchAtWithScale, rewrittenLaunchAtWithTable,
-    CastRewrite.rewriteCastL_of_not_hasCast body h]
+  simp only [rewrittenLaunchAtWithScale, CastRewrite.rewriteCastL_of_not_hasCast body h]
 
-/-- Exact frozen agreement (`Cursor`) for `landedScaleTable`. -/
+private theorem contractFor_scaleLibraryAt (ctx : Worker) (hm : ctx.mode = .tileScale)
+    (n : Name) (args : List Argument) (f : Expr.Frame)
+    (hn : isCopyStmt (.invoke n args) = Bool.false) :
+    contractFor ctx.toContext f (.invoke n args) ctx.agent (scaleLibraryAt ctx) =
+      contractFor ctx.toContext f (.invoke n args) ctx.agent
+        (Ops.libraryAt ctx.mode ctx.support ctx.rounding) := by
+  have hne : n ≠ `T.copy := by
+    intro h; subst h; simp [isCopyStmt] at hn
+  unfold contractFor
+  cases hc : (Statement.invoke n args).tileOpAt ctx.mode with
+  | error e => rfl
+  | ok call =>
+    have he : call.contract = n := tileOpAt_tileScale_contract (hm ▸ hc)
+    simp only [bind, Except.bind, he, scaleLibraryAt_ne_copy ctx hne]
+
+private theorem anyNested_isCopyStmt_false_of_noScaleExtS {s : Statement}
+    (h : allStmtsS noScaleExtAtom s) : Macro.anyNested isCopyStmt s = Bool.false := by
+  have aux : ∀ s, allStmtsS noScaleExtAtom s → Macro.anyNested isCopyStmt s = Bool.false := by
+    intro s
+    induction hn : sizeOf s using Nat.strong_induction_on generalizing s with
+    | _ m ih =>
+    intro hs
+    have hL : ∀ l : List Statement, sizeOf l < m → allStmtsL noScaleExtAtom l →
+        Macro.anyNestedList isCopyStmt l = Bool.false := by
+      intro l
+      induction l with
+      | nil => intro _ _; rfl
+      | cons x xs ihl =>
+        intro hsz hxs
+        have hxlt : sizeOf x < m := by
+          simp only [List.cons.sizeOf_spec] at hsz; omega
+        have hxslt : sizeOf xs < m := by
+          simp only [List.cons.sizeOf_spec] at hsz; omega
+        simp only [Macro.anyNestedList, ih _ hxlt x rfl hxs.1, ihl hxslt hxs.2, Bool.or_self]
+    cases s
+    case branch c yes no =>
+      have hy : sizeOf yes < m := by subst hn; simp only [Statement.branch.sizeOf_spec]; omega
+      have hno : sizeOf no < m := by subst hn; simp only [Statement.branch.sizeOf_spec]; omega
+      simp only [Macro.anyNested, hs.1.2.2.2, hL yes hy hs.2.1, hL no hno hs.2.2, Bool.or_self]
+    case loop bs it args body =>
+      have hb : sizeOf body < m := by subst hn; simp only [Statement.loop.sizeOf_spec]; omega
+      simp only [Macro.anyNested, hs.1.2.2.2, hL body hb hs.2, Bool.or_self]
+    case whileLoop c body =>
+      have hb : sizeOf body < m := by subst hn; simp only [Statement.whileLoop.sizeOf_spec]; omega
+      simp only [Macro.anyNested, hs.1.2.2.2, hL body hb hs.2, Bool.or_self]
+    case role n body =>
+      have hb : sizeOf body < m := by subst hn; simp only [Statement.role.sizeOf_spec]; omega
+      simp only [Macro.anyNested, hs.1.2.2.2, hL body hb hs.2, Bool.or_self]
+    case kernel g bs body =>
+      have hb : sizeOf body < m := by subst hn; simp only [Statement.kernel.sizeOf_spec]; omega
+      simp only [Macro.anyNested, hs.1.2.2.2, hL body hb hs.2, Bool.or_self]
+    all_goals
+      simp only [Macro.anyNested, hs.2.2.2]
+  exact aux s h
+
+private theorem anyNestedList_isCopyStmt_false_of_noScaleExt {ss : List Statement}
+    (h : noScaleExtList ss) : Macro.anyNestedList isCopyStmt ss = Bool.false := by
+  induction ss with
+  | nil => rfl
+  | cons s ss ih =>
+    simp only [Macro.anyNestedList, anyNested_isCopyStmt_false_of_noScaleExtS h.1, ih h.2,
+      Bool.or_self]
+
+private theorem nestedWalkL_lib_congr (ctx : Worker) (signals : List Name)
+    (chk : List Statement → Expr.Frame → Except String Unit) {lib₁ lib₂ : Ops.Library}
+    (bad : Statement → Bool)
+    (h : ∀ n args f, bad (.invoke n args) = Bool.false →
+      contractFor ctx.toContext f (.invoke n args) ctx.agent lib₁ =
+        contractFor ctx.toContext f (.invoke n args) ctx.agent lib₂) :
+    ∀ l after K, Macro.anyNestedList bad l = Bool.false →
+      Nested.walkL ctx signals chk l after K lib₁ =
+        Nested.walkL ctx signals chk l after K lib₂ := by
+  intro l
+  induction hn : sizeOf l using Nat.strong_induction_on generalizing l with
+  | _ n ih =>
+  intro after K hl
+  cases l with
+  | nil => rfl
+  | cons s ss =>
+    simp only [Macro.anyNestedList, Bool.or_eq_false_iff] at hl
+    have hss : Nested.walkL ctx signals chk ss after K lib₁ =
+        Nested.walkL ctx signals chk ss after K lib₂ :=
+      ih (sizeOf ss) (by subst hn; simp only [List.cons.sizeOf_spec]; omega) ss rfl after K hl.2
+    show Nested.walkS ctx signals chk s (ss ++ after)
+        (Nested.walkL ctx signals chk ss after K lib₁) lib₁ =
+      Nested.walkS ctx signals chk s (ss ++ after)
+        (Nested.walkL ctx signals chk ss after K lib₂) lib₂
+    rw [hss]
+    cases s
+    case branch c yes no =>
+      have hbr := hl.1
+      simp only [Macro.anyNested, Bool.or_eq_false_iff] at hbr
+      have hy : Nested.walkL ctx signals chk yes (ss ++ after)
+          (Nested.walkL ctx signals chk ss after K lib₂) lib₁ =
+        Nested.walkL ctx signals chk yes (ss ++ after)
+          (Nested.walkL ctx signals chk ss after K lib₂) lib₂ :=
+        ih (sizeOf yes) (by subst hn; simp only [List.cons.sizeOf_spec, Statement.branch.sizeOf_spec]; omega)
+          yes rfl _ _ hbr.1.2
+      have hno : Nested.walkL ctx signals chk no (ss ++ after)
+          (Nested.walkL ctx signals chk ss after K lib₂) lib₁ =
+        Nested.walkL ctx signals chk no (ss ++ after)
+          (Nested.walkL ctx signals chk ss after K lib₂) lib₂ :=
+        ih (sizeOf no) (by subst hn; simp only [List.cons.sizeOf_spec, Statement.branch.sizeOf_spec]; omega)
+          no rfl _ _ hbr.2
+      simp only [Nested.walkS]
+      split
+      · rfl
+      · split
+        · congr 1; funext v
+          cases v with
+          | boolean b => cases b <;> simp [hy, hno]
+          | _ => rfl
+        · rw [stmtFx_lib_congr ctx bad h _ hl.1]
+    all_goals
+      simp only [Nested.walkS, Nested.plain]
+      split
+      · rfl
+      · split
+        · rfl
+        · rw [stmtFx_lib_congr ctx bad h _ hl.1]
+
+private theorem nestedProgram_lib_congr (ctx : Worker) {lib₁ lib₂ : Ops.Library}
+    (bad : Statement → Bool)
+    (h : ∀ n args f, bad (.invoke n args) = Bool.false →
+      contractFor ctx.toContext f (.invoke n args) ctx.agent lib₁ =
+        contractFor ctx.toContext f (.invoke n args) ctx.agent lib₂)
+    (layout : Addr → Option Frontend.SignalRegion.Reading) {p : Cursor}
+    (hp : Macro.anyNestedList bad p.todo = Bool.false) :
+    (Nested.program ctx layout lib₁).segment (.ok p) =
+      (Nested.program ctx layout lib₂).segment (.ok p) ∧
+    ∀ σ, (Nested.program ctx layout lib₁).next (.ok p) σ =
+      (Nested.program ctx layout lib₂).next (.ok p) σ := by
+  have hw : Nested.walk ctx layout p lib₁ = Nested.walk ctx layout p lib₂ := by
+    unfold Nested.walk
+    split
+    · rw [nestedWalkL_lib_congr ctx p.signals (Nested.check ctx layout p) bad h p.todo [] _ hp]
+    · have he := Cursor.effect_lib_congr ctx bad h p hp
+      simp only [Nested.flat, Cursor.checkedEffect, he]
+  refine ⟨?_, fun σ => ?_⟩
+  · show (Nested.walk ctx layout p lib₁).fx.segment ctx (p.frame (.single default)) =
+      (Nested.walk ctx layout p lib₂).fx.segment ctx (p.frame (.single default))
+    rw [hw]
+  · show ((Nested.walk ctx layout p lib₁).run (p.frame σ) >>= fun fr =>
+        (Nested.resume p fr.2).cutAfter ctx layout fr.1).toOption.getD .finish =
+      ((Nested.walk ctx layout p lib₂).run (p.frame σ) >>= fun fr =>
+        (Nested.resume p fr.2).cutAfter ctx layout fr.1).toOption.getD .finish
+    rw [hw]
+
+/-- Exact frozen agreement (`Cursor`, parametric in `lib`) for `landedScaleTable`. -/
 theorem cursorProgramWithScale_eq_program (ctx : Worker)
     (layout : Addr → Option Frontend.SignalRegion.Reading)
     (lib : Ops.Library := Ops.libraryAt ctx.mode ctx.support ctx.rounding)
@@ -2926,10 +3334,24 @@ theorem cursorProgramWithScale_eq_program (ctx : Worker)
       (Cursor.program ctx layout lib).next (.ok p) σ :=
   Cursor.programWithTable_eq_program landedScaleTable
     (fun sigs _ h => siteWithScale_eq_site_of_noScaleExt sigs h)
-    (fun q s a layout h => resolveCutWithScale_frozen_fallback q s a layout h.1 h.2.1 h.2.2)
+    (fun q s a layout h => resolveCutWithScale_frozen_fallback q s a layout h.1 h.2.1 h.2.2.1)
     ctx layout lib hp
 
-/-- Exact frozen agreement (`Nested`) for `landedScaleTable`. -/
+/-- Exact frozen agreement (`Cursor`, default `scaleLibraryAt` vs frozen `Ops.libraryAt`)
+for TileScale workers on `T.copy`-free and extension-free cursors. -/
+theorem cursorProgramWithScale_default_eq_program (ctx : Worker) (hm : ctx.mode = .tileScale)
+    (layout : Addr → Option Frontend.SignalRegion.Reading)
+    {p : Cursor} (hp : noScaleExtList p.todo) :
+    (cursorProgramWithScale ctx layout).segment (.ok p) =
+      (Cursor.program ctx layout).segment (.ok p) ∧
+    ∀ σ, (cursorProgramWithScale ctx layout).next (.ok p) σ =
+      (Cursor.program ctx layout).next (.ok p) σ := by
+  have h1 := cursorProgramWithScale_eq_program ctx layout (scaleLibraryAt ctx) hp
+  have h2 := Cursor.program_lib_congr ctx isCopyStmt (contractFor_scaleLibraryAt ctx hm)
+    layout (.ok p) (fun _ h => by cases h; exact anyNestedList_isCopyStmt_false_of_noScaleExt hp)
+  exact ⟨h1.1.trans h2.1, fun σ => (h1.2 σ).trans (h2.2 σ)⟩
+
+/-- Exact frozen agreement (`Nested`, parametric in `lib`) for `landedScaleTable`. -/
 theorem nestedProgramWithScale_eq_program (ctx : Worker)
     (layout : Addr → Option Frontend.SignalRegion.Reading)
     (lib : Ops.Library := Ops.libraryAt ctx.mode ctx.support ctx.rounding)
@@ -2940,30 +3362,47 @@ theorem nestedProgramWithScale_eq_program (ctx : Worker)
       (Nested.program ctx layout lib).next (.ok p) σ :=
   Nested.programWithTable_eq_program landedScaleTable
     (fun sigs _ h => siteWithScale_eq_site_of_noScaleExt sigs h)
-    (fun q s a layout h => resolveCutWithScale_frozen_fallback q s a layout h.1 h.2.1 h.2.2)
+    (fun q s a layout h => resolveCutWithScale_frozen_fallback q s a layout h.1 h.2.1 h.2.2.1)
     (fun _ h => h.2.1)
     ctx layout lib hp
+
+/-- Exact frozen agreement (`Nested`, default `scaleLibraryAt` vs frozen `Ops.libraryAt`)
+for TileScale workers on `T.copy`-free and extension-free cursors. -/
+theorem nestedProgramWithScale_default_eq_program (ctx : Worker) (hm : ctx.mode = .tileScale)
+    (layout : Addr → Option Frontend.SignalRegion.Reading)
+    {p : Cursor} (hp : noScaleExtList p.todo) :
+    (nestedProgramWithScale ctx layout).segment (.ok p) =
+      (Nested.program ctx layout).segment (.ok p) ∧
+    ∀ σ, (nestedProgramWithScale ctx layout).next (.ok p) σ =
+      (Nested.program ctx layout).next (.ok p) σ := by
+  have h1 := nestedProgramWithScale_eq_program ctx layout (scaleLibraryAt ctx) hp
+  have h2 := nestedProgram_lib_congr ctx isCopyStmt (contractFor_scaleLibraryAt ctx hm)
+    layout (anyNestedList_isCopyStmt_false_of_noScaleExt hp)
+  exact ⟨h1.1.trans h2.1, fun σ => (h1.2 σ).trans (h2.2 σ)⟩
 
 /-- Footprint soundness of `cursorProgramWithScale`. -/
 theorem cursorProgramWithScale_sound {ctx : Worker} (ha : AllocsScoped ctx)
     (layout : Addr → Option Frontend.SignalRegion.Reading) (pc : Except String Cursor)
     (hs : ∀ p, pc = .ok p → Expr.Scoped ctx.agent p.names) :
     ((cursorProgramWithScale ctx layout).segment pc).FootprintSound :=
-  Cursor.programWithTable_sound landedScaleTable ha layout pc hs
+  Cursor.programWithTable_sound_lib landedScaleTable
+    (LocalNormalCopy.contractsSoundAt_libraryWithLocalNormalCopy ctx) ha layout pc hs
 
 /-- Footprint soundness of `nestedProgramWithScale`. -/
 theorem nestedProgramWithScale_sound {ctx : Worker} (ha : AllocsScoped ctx)
     (layout : Addr → Option Frontend.SignalRegion.Reading) (pc : Except String Cursor)
     (hs : ∀ p, pc = .ok p → Expr.Scoped ctx.agent p.names) :
     ((nestedProgramWithScale ctx layout).segment pc).FootprintSound :=
-  Nested.programWithTable_sound landedScaleTable ha layout pc hs
+  Nested.programWithTable_sound_lib landedScaleTable
+    (LocalNormalCopy.contractsSoundAt_libraryWithLocalNormalCopy ctx) ha layout pc hs
 
 /-- Footprint soundness of `unrollProgramWithScale`. -/
 theorem unrollProgramWithScale_sound {ctx : Worker} (ha : AllocsScoped ctx)
     (layout : Addr → Option Frontend.SignalRegion.Reading) (pc : Except String Cursor)
     (hs : ∀ p, pc = .ok p → Expr.Scoped ctx.agent p.names) :
     ((unrollProgramWithScale ctx layout).segment pc).FootprintSound :=
-  Unroll.programWithTable_sound landedScaleTable ha layout pc hs
+  Unroll.programWithTable_sound_lib landedScaleTable
+    (LocalNormalCopy.contractsSoundAt_libraryWithLocalNormalCopy ctx) ha layout pc hs
 
 /-- Footprint soundness for every actor of `threadLaunchAtWithScale`. -/
 theorem threadLaunchAtWithScale_footprints {plan : Ops.FillPlan}
@@ -2973,7 +3412,8 @@ theorem threadLaunchAtWithScale_footprints {plan : Ops.FillPlan}
     (hs : ∀ a p, threads actor = some a → pc = .ok p → Expr.Scoped a.threadAgent p.names) :
     (((threadLaunchAtWithScale plan env σ threads body signals floats).program actor).segment
       pc).FootprintSound :=
-  Nested.threadLaunchAtWithTable_footprints landedScaleTable actor pc hs
+  Nested.threadLaunchAtLibWithTable_footprints landedScaleTable actor pc
+    (fun a _ => LocalNormalCopy.contractsSoundAt_threadLibraryWithLocalNormalCopy a.worker plan) hs
 
 /-- Footprint soundness for every actor of `rewrittenLaunchAtWithScale`. -/
 theorem rewrittenLaunchAtWithScale_footprints {plan : Ops.FillPlan}
@@ -2982,8 +3422,24 @@ theorem rewrittenLaunchAtWithScale_footprints {plan : Ops.FillPlan}
     {floats : Option Expr.Floats} (actor : Agent) (pc : Except String Cursor)
     (hs : ∀ a p, threads actor = some a → pc = .ok p → Expr.Scoped a.threadAgent p.names) :
     (((rewrittenLaunchAtWithScale plan env σ threads outer body signals floats).program
-      actor).segment pc).FootprintSound :=
-  rewrittenLaunchAtWithTable_footprints landedScaleTable actor pc hs
+      actor).segment pc).FootprintSound := by
+  unfold rewrittenLaunchAtWithScale
+  cases hb : Nested.launchBody outer (CastRewrite.rewriteCastL body) with
+  | error e =>
+    exact threadLaunchAtWithScale_footprints (plan := plan) (env := env) (σ := σ)
+      (body := []) (signals := signals) (floats := floats) actor pc hs
+  | ok ac =>
+    obtain ⟨allocs, code⟩ := ac
+    refine threadLaunchAtWithScale_footprints (plan := plan) (env := env) (σ := σ)
+      (body := code) (signals := signals) (floats := floats) actor pc fun a' p ha' hp => ?_
+    cases allocs with
+    | none => exact hs a' p ha' hp
+    | some l =>
+      simp only [Nested.withAllocs, Option.map_eq_some_iff] at ha'
+      obtain ⟨a, ha, rfl⟩ := ha'
+      have hag : (Nested.entry (some l) a).threadAgent = a.threadAgent :=
+        Nested.entry_agent (some l) a
+      simpa only [Nested.entry, hag] using hs a p ha hp
 
 end UnifiedScaleLaunch
 end VeriTile.TileLang.Scale
