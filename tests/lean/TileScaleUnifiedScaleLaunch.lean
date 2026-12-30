@@ -19,7 +19,9 @@ audits for `VeriTile.TileLang.Scale.UnifiedScaleLaunch`:
      `threadLaunchAtWithScale`.
   6. Peer-keyword `T.copy` (`PeerCopyCut`, `#3131`) + `T.fence_sys()` in one program &
      `threadLaunchAtWithScale`.
-  7. Concrete `FootprintSound`, `programWithTable_frame`, `landedScaleTable_sound`, W1/W6
+  7. `T.multimem_st` (`MultimemCut`, `#3128`) + `T.fence_sys()` in one program
+     (`cursorProgramWithScale`, CTA `.bf16`) and `threadLaunchAtWithScale` (thread `.bf16`).
+  8. Concrete `FootprintSound`, `programWithTable_frame`, `landedScaleTable_sound`, W1/W6
      no-`SyncEdge`, and exact frozen agreement (`cursorProgramWithScale_eq_program`,
      `nestedProgramWithScale_eq_program`).
 - **Per-cut fail-closed non-fallback negative controls (exact refusal strings checked)**:
@@ -38,8 +40,11 @@ audits for `VeriTile.TileLang.Scale.UnifiedScaleLaunch`:
      or without `dst_pe`, and assignment `.assign _ (.call `T.atomic_add _)`) -> exact
      `PeerCopyCut.atomicAddRefusal` through both `Cursor.resolveCutWithScale` and
      `UnifiedScaleLaunch.cutAfterWithScale`.
-  8. Excluded cuts (`T.multimem_ld_reduce` and `T.multimem_st` excluded in this PR and added in a
-     separate follow-up commit; non-peer local `T.copy`) -> refused fail-closed via frozen
+  8. `MultimemCut` non-fallback controls (`T.multimem_ld_reduce` -> `MultimemCut.ldReduceRefusal`,
+     `.thread` on `.fp32` `T.multimem_st`, packed-16 odd destination start offset, non-fragment
+     source buffer, and `.group` agent) -> exact `MultimemCut` refusal strings.
+  9. Excluded cuts (non-peer local `T.copy` and `T.st` `uint32` store from `#3139`, excluded in
+     this PR and added in a separate follow-up commit) -> refused fail-closed via frozen
      `Cursor.resolveCut`. -/
 
 namespace VeriTile.Tests.TileScaleUnifiedScaleLaunch
@@ -456,6 +461,109 @@ theorem pos_mixed_peerCopy_fenceSys_launch (env : Dist.Launch Unit) :
             some [z1Stmt]) := by
   rfl'
 
+/-! ## 5c. Positive Witness: `T.multimem_st` (`MultimemCut`, `#3128`) + `T.fence_sys()` -/
+
+private def fragBuf (c : Cta) (name : String) (shape : List Nat) (dtype : TileDType) :
+    Expr.Scalar :=
+  .region ⟨⟨.fragment c, ⟨name⟩, 0⟩, Expr.denseAxes shape, dtype, Bool.false⟩
+
+private def sharedBuf (c : Cta) (name : String) (shape : List Nat) (dtype : TileDType) :
+    Expr.Scalar :=
+  .region ⟨⟨.shared c, ⟨name⟩, 0⟩, Expr.denseAxes shape, dtype, Bool.false⟩
+
+private def bfCell (x : ℝ) : Option MemCell := some (.of .bf16 (some x))
+
+private def multimemStStmt (src dst : Name) (lo hi : Nat) : Statement :=
+  .invoke `T.multimem_st
+    [.pos (.ident src),
+     .pos (.index dst [.slice (some (.integer lo)) (some (.integer hi))])]
+
+private def multimemFrame (threads : Nat := 1) : Expr.Frame :=
+  { memory := .single default
+    fixed := [`mcast_bf16, `mcast_fp32, `acc_bf16, `acc_fp32, `sh_bf16]
+    floats := none
+    names :=
+      [(SyncCut.threadsName, Expr.Scalar.integer threads),
+       (MemCut.ranksName, .integer 2),
+       (`mcast_bf16, globalBuf 1 "mcast_bf16" [8] .bf16),
+       (`mcast_fp32, globalBuf 1 "mcast_fp32" [8] .fp32),
+       (`acc_bf16, fragBuf cta1 "acc_bf16" [2] .bf16),
+       (`acc_fp32, fragBuf cta1 "acc_fp32" [2] .fp32),
+       (`sh_bf16, sharedBuf cta1 "sh_bf16" [2] .bf16),
+       (`signal_buf, globalBuf 1 "signal_buf" [4] .int)] }
+
+private def multimemFenceBody : List Statement :=
+  [multimemStStmt `acc_bf16 `mcast_bf16 2 4, fenceSysStmt, z1Stmt]
+
+/-- Mixed `T.multimem_st(acc_bf16, mcast_bf16[2:4])` (CTA, `.bf16`, `W = 2`, symbolic `u, v : ℝ`)
+followed immediately by `T.fence_sys()` (`.fence .plain`) and trailing `z = 1` in one
+`cursorProgramWithScale`. -/
+theorem pos_mixed_multimemSt_fenceSys (u v : ℝ) :
+    let prog := UnifiedScaleLaunch.cursorProgramWithScale ctaWorker int32Layout
+    let c0 := Cursor.start (multimemFrame 1) multimemFenceBody [`signal_buf]
+    driveProg prog (.single default)
+        [[bfCell u], [], [],
+         [bfCell v], [], [],
+         []] (.ok c0) =
+      ([(.cta cta1, .access .load ⟨.fragment cta1, ⟨"acc_bf16"⟩, 0⟩ .plain, .noValue),
+        (.cta cta1, .access .store ⟨.global 0, ⟨"mcast_bf16"⟩, 2⟩ .plain, .store (.of .bf16 (some u))),
+        (.cta cta1, .access .store ⟨.global 1, ⟨"mcast_bf16"⟩, 2⟩ .plain, .store (.of .bf16 (some u))),
+        (.cta cta1, .access .load ⟨.fragment cta1, ⟨"acc_bf16"⟩, 1⟩ .plain, .noValue),
+        (.cta cta1, .access .store ⟨.global 0, ⟨"mcast_bf16"⟩, 3⟩ .plain, .store (.of .bf16 (some v))),
+        (.cta cta1, .access .store ⟨.global 1, ⟨"mcast_bf16"⟩, 3⟩ .plain, .store (.of .bf16 (some v))),
+        (.cta cta1, .fence .plain, .noValue)],
+       some [z1Stmt]) := by
+  rfl'
+
+private def multimemScaleArgs : ScaleArgs where
+  rank := 1
+  numRanks := 2
+  cta := cta1
+  grid := [1]
+  binders := [`bid]
+  threads := [1, 1, 1]
+  threadCoord := [0, 0, 0]
+  tensors := [(`mcast_bf16, globalBuf 1 "mcast_bf16" [8] .bf16),
+              (`acc_bf16, fragBuf cta1 "acc_bf16" [2] .bf16),
+              (`signal_buf, globalBuf 1 "signal_buf" [4] .int)]
+  signalRegion := int32Layout
+  support := Ops.supportConservative
+
+private def state2 : DistState := { DistState.single default with numRanks := 2 }
+
+private def multimemLaunchBody : List Statement :=
+  [.assign (.variable SyncCut.threadsName) (.integer 1),
+   .assign (.variable MemCut.ranksName) (.integer 2)] ++ multimemFenceBody
+
+private def multimemThreads : Agent → Option ScaleArgs
+  | a => if a = multimemScaleArgs.threadAgent then some multimemScaleArgs else none
+
+set_option maxRecDepth 8192 in
+/-- Packed 16-bit thread-owned `T.multimem_st(acc_bf16, mcast_bf16[2:4])` + `T.fence_sys()`
+executed through `UnifiedScaleLaunch.threadLaunchAtWithScale` (`W = 2`, `B = 1` thread, symbolic
+`u, v : ℝ`). -/
+theorem pos_mixed_multimemSt_fenceSys_launch (env : Dist.Launch Unit) (u v : ℝ) :
+    let L := UnifiedScaleLaunch.threadLaunchAtWithScale unitPlan env state2 multimemThreads
+      multimemLaunchBody [`signal_buf]
+    (L.start multimemScaleArgs.threadAgent).map
+        (driveProg (L.program multimemScaleArgs.threadAgent) state2
+          [[bfCell u], [], [],
+           [bfCell v], [], [],
+           []]) =
+      some ([(.thread cta1 0 0, .access .load ⟨.fragment cta1, ⟨"acc_bf16"⟩, 0⟩ .plain, .noValue),
+             (.thread cta1 0 0, .access .store ⟨.global 0, ⟨"mcast_bf16"⟩, 2⟩ .plain,
+               .store (.of .bf16 (some u))),
+             (.thread cta1 0 0, .access .store ⟨.global 1, ⟨"mcast_bf16"⟩, 2⟩ .plain,
+               .store (.of .bf16 (some u))),
+             (.thread cta1 0 0, .access .load ⟨.fragment cta1, ⟨"acc_bf16"⟩, 1⟩ .plain, .noValue),
+             (.thread cta1 0 0, .access .store ⟨.global 0, ⟨"mcast_bf16"⟩, 3⟩ .plain,
+               .store (.of .bf16 (some v))),
+             (.thread cta1 0 0, .access .store ⟨.global 1, ⟨"mcast_bf16"⟩, 3⟩ .plain,
+               .store (.of .bf16 (some v))),
+             (.thread cta1 0 0, .fence .plain, .noValue)],
+            some [z1Stmt]) := by
+  rfl'
+
 /-! ## 6. Concrete Metatheorem Witnesses (`FootprintSound`, `frame`, `Sound`, `no_syncEdge`, Frozen Agreement) -/
 
 private theorem scoped_baseFrame : Expr.Scoped (threadWorker 0).agent (baseFrame 1).names := by
@@ -659,27 +767,50 @@ theorem neg_atomicAdd_nonFallback :
       .error PeerCopyCut.atomicAddRefusal := by
   exact ⟨rfl, rfl, rfl, rfl, rfl, by rfl', by rfl', by rfl', by rfl', by rfl', by rfl'⟩
 
-/-- Neg 8 (Excluded cuts refused fail-closed via frozen `Cursor.resolveCut`):
-`T.multimem_ld_reduce` and `T.multimem_st` (excluded in this PR; added in a separate follow-up
-commit) and non-peer local `T.copy` are NOT handled by `isLandedInvokeCut`, delegate directly to
-frozen `Cursor.resolveCut`, and are refused fail-closed. -/
+/-- Neg 8 (`MultimemCut`): `T.multimem_ld_reduce` universal refusal (`MultimemCut.ldReduceRefusal`),
+`.thread` on `.fp32` `T.multimem_st`, packed-16 odd destination start offset, non-fragment source,
+and `.group` agent return exact `MultimemCut` refusal strings through `resolveCutWithScale`
+(never falling back to frozen `Cursor`). -/
+theorem neg_multimem_nonFallback :
+    let mc := Cursor.start (multimemFrame 1) [] [`signal_buf]
+    let sLd : Statement :=
+      .invoke `T.multimem_ld_reduce
+        [.pos (.index `mcast_bf16 [.slice (some (.integer 0)) (some (.integer 2))]),
+         .pos (.ident `acc_bf16)]
+    mc.resolveCutWithScale sLd (.cta cta1) int32Layout =
+      .error MultimemCut.ldReduceRefusal ∧
+    mc.resolveCutWithScale sLd (.thread cta1 0 0) int32Layout =
+      .error MultimemCut.ldReduceRefusal ∧
+    mc.resolveCutWithScale (multimemStStmt `acc_fp32 `mcast_fp32 0 2) (.thread cta1 0 0) int32Layout =
+      .error "multimem_st fp32 thread ownership requires inferred fragment layout" ∧
+    mc.resolveCutWithScale (multimemStStmt `acc_bf16 `mcast_bf16 1 3) (.cta cta1) int32Layout =
+      .error "multimem_st packed 16-bit multicast destination requires an even start offset" ∧
+    mc.resolveCutWithScale (multimemStStmt `sh_bf16 `mcast_bf16 0 2) (.cta cta1) int32Layout =
+      .error "multimem_st source must be a local.fragment buffer" ∧
+    mc.resolveCutWithScale (multimemStStmt `acc_bf16 `mcast_bf16 0 2) (.group cta1 0) int32Layout =
+      .error "multimem_st needs a CTA or thread agent" := by
+  exact ⟨rfl, rfl, by rfl', by rfl', by rfl', by rfl'⟩
+
+/-- Neg 9 (Excluded cuts refused fail-closed via frozen `Cursor.resolveCut`):
+non-peer local `T.copy` and `T.st` `uint32` store (`#3139` `Uint32StoreCut`, excluded in this PR
+and added in a separate follow-up commit) are NOT handled by `isLandedInvokeCut`, delegate
+directly to frozen `Cursor.resolveCut`, and are refused fail-closed. -/
 theorem neg_excluded_cuts_refused :
-    let sMultimemLd : Statement :=
-      .invoke `T.multimem_ld_reduce [.pos (.ident `a), .pos (.ident `b)]
-    let sMultimemSt : Statement :=
-      .invoke `T.multimem_st [.pos (.ident `a), .pos (.ident `b)]
     let sLocalCopy : Statement :=
       .invoke `T.copy [.pos (.ident `a), .pos (.ident `b)]
-    UnifiedScaleLaunch.isLandedInvokeCut sMultimemLd = Bool.false ∧
-    UnifiedScaleLaunch.isLandedInvokeCut sMultimemSt = Bool.false ∧
+    let sUint32St : Statement :=
+      .invoke `T.st
+        [.pos (.index `sig_u32 [.atIndex (.integer 0)]),
+         .pos (.integer 1),
+         .keyword `scope (.string "gpu"),
+         .keyword `sem (.string "release")]
     UnifiedScaleLaunch.isLandedInvokeCut sLocalCopy = Bool.false ∧
-    Cursor.siteWithScale [`signal_buf] sMultimemLd = Bool.true ∧
-    Cursor.siteWithScale [`signal_buf] sMultimemSt = Bool.true ∧
-    Cursor.siteWithScale [`signal_buf] sLocalCopy = Bool.false ∧
-    ((emptyCursor 32).resolveCutWithScale sMultimemLd (.thread cta1 0 0) int32Layout).isOk = Bool.false ∧
-    ((emptyCursor 32).resolveCutWithScale sMultimemSt (.thread cta1 0 0) int32Layout).isOk = Bool.false ∧
-    ((emptyCursor 32).resolveCutWithScale sLocalCopy (.thread cta1 0 0) int32Layout).isOk = Bool.false := by
-  exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, by rfl', by rfl', by rfl'⟩
+    UnifiedScaleLaunch.isLandedInvokeCut sUint32St = Bool.false ∧
+    Cursor.siteWithScale [`signal_buf, `sig_u32] sLocalCopy = Bool.false ∧
+    Cursor.siteWithScale [`signal_buf, `sig_u32] sUint32St = Bool.true ∧
+    ((emptyCursor 32).resolveCutWithScale sLocalCopy (.thread cta1 0 0) int32Layout).isOk = Bool.false ∧
+    ((emptyCursor 32).resolveCutWithScale sUint32St (.thread cta1 0 0) u32Layout).isOk = Bool.false := by
+  exact ⟨rfl, rfl, rfl, rfl, by rfl', by rfl'⟩
 
 /-! ## 8. Axiom & Trust-Assumption Audits -/
 
@@ -715,6 +846,12 @@ theorem neg_excluded_cuts_refused :
 #axiomsClean VeriTile.TileLang.Scale.UnifiedScaleLaunch.resolveCutWithScale_atomicAdd
 #axiomsClean VeriTile.TileLang.Scale.UnifiedScaleLaunch.resolveCutWithScale_atomicAdd_assign
 #axiomsClean VeriTile.TileLang.Scale.UnifiedScaleLaunch.resolveCutWithScale_localCopy_fallback
+#axiomsClean VeriTile.TileLang.Scale.UnifiedScaleLaunch.resolveCutWithScale_multimemSt
+#axiomsClean VeriTile.TileLang.Scale.UnifiedScaleLaunch.resolveCutWithScale_multimemSt_error
+#axiomsClean VeriTile.TileLang.Scale.UnifiedScaleLaunch.resolveCutWithScale_multimemLdReduce
+#axiomsClean VeriTile.TileLang.Scale.UnifiedScaleLaunch.resolveCutWithScale_multimemLdReduce_error
+#axiomsClean VeriTile.TileLang.Scale.UnifiedScaleLaunch.resolveCutWithScale_multimemSt_no_syncEdge
+#axiomsClean VeriTile.TileLang.Scale.UnifiedScaleLaunch.resolveCutWithScale_multimemLdReduce_no_syncEdge
 #axiomsClean VeriTile.TileLang.Scale.UnifiedScaleLaunch.resolveCutWithScale_uint32Guard_fallback
 #axiomsClean VeriTile.TileLang.Scale.UnifiedScaleLaunch.resolveCutWithScale_uint32Guard_branch_error
 #axiomsClean VeriTile.TileLang.Scale.UnifiedScaleLaunch.resolveCutWithScale_uint32Guard_while_error
@@ -736,6 +873,8 @@ theorem neg_excluded_cuts_refused :
 #axiomsClean VeriTile.Tests.TileScaleUnifiedScaleLaunch.pos_loop_getBlock_fenceSys_launch
 #axiomsClean VeriTile.Tests.TileScaleUnifiedScaleLaunch.pos_mixed_peerCopy_fenceSys
 #axiomsClean VeriTile.Tests.TileScaleUnifiedScaleLaunch.pos_mixed_peerCopy_fenceSys_launch
+#axiomsClean VeriTile.Tests.TileScaleUnifiedScaleLaunch.pos_mixed_multimemSt_fenceSys
+#axiomsClean VeriTile.Tests.TileScaleUnifiedScaleLaunch.pos_mixed_multimemSt_fenceSys_launch
 #axiomsClean VeriTile.Tests.TileScaleUnifiedScaleLaunch.meta_footprintSound_all_layers
 #axiomsClean VeriTile.Tests.TileScaleUnifiedScaleLaunch.meta_nested_program_frame_witness
 #axiomsClean VeriTile.Tests.TileScaleUnifiedScaleLaunch.meta_frozen_agreement_witness
@@ -746,7 +885,32 @@ theorem neg_excluded_cuts_refused :
 #axiomsClean VeriTile.Tests.TileScaleUnifiedScaleLaunch.neg_uint32Guard_overflow_nonFallback
 #axiomsClean VeriTile.Tests.TileScaleUnifiedScaleLaunch.neg_peerCopy_nonFallback
 #axiomsClean VeriTile.Tests.TileScaleUnifiedScaleLaunch.neg_atomicAdd_nonFallback
+#axiomsClean VeriTile.Tests.TileScaleUnifiedScaleLaunch.neg_multimem_nonFallback
 #axiomsClean VeriTile.Tests.TileScaleUnifiedScaleLaunch.neg_excluded_cuts_refused
+
+/--
+info: Trust assumptions used by VeriTile.TileLang.Scale.UnifiedScaleLaunch.resolveCutWithScale_multimemSt_no_syncEdge:
+  none
+-/
+#guard_msgs in #print_trust_assumptions VeriTile.TileLang.Scale.UnifiedScaleLaunch.resolveCutWithScale_multimemSt_no_syncEdge
+
+/--
+info: Trust assumptions used by VeriTile.Tests.TileScaleUnifiedScaleLaunch.pos_mixed_multimemSt_fenceSys:
+  none
+-/
+#guard_msgs in #print_trust_assumptions VeriTile.Tests.TileScaleUnifiedScaleLaunch.pos_mixed_multimemSt_fenceSys
+
+/--
+info: Trust assumptions used by VeriTile.Tests.TileScaleUnifiedScaleLaunch.pos_mixed_multimemSt_fenceSys_launch:
+  none
+-/
+#guard_msgs in #print_trust_assumptions VeriTile.Tests.TileScaleUnifiedScaleLaunch.pos_mixed_multimemSt_fenceSys_launch
+
+/--
+info: Trust assumptions used by VeriTile.Tests.TileScaleUnifiedScaleLaunch.neg_multimem_nonFallback:
+  none
+-/
+#guard_msgs in #print_trust_assumptions VeriTile.Tests.TileScaleUnifiedScaleLaunch.neg_multimem_nonFallback
 
 /--
 info: Trust assumptions used by VeriTile.TileLang.Scale.UnifiedScaleLaunch.resolveCutWithScale_peerCopy_no_syncEdge:
