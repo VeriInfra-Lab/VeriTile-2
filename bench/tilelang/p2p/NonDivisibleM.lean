@@ -2,13 +2,18 @@ import bench.tilelang.p2p.GeneratedLaunchLink
 import VeriTile.Meta.StatementAudit
 import VeriTile.Dist.Meta.PrintTrustAssumptions
 
-/-! #2596: Exact non-divisible `M` (`M mod block_M ≠ 0`) refusal at the launch arguments for
+/-! #2596: Tail-CTA `T.get_block` cut refusal for non-divisible `M` (`M mod block_M ≠ 0`) on
 pinned TileScale `_kernel_get_block` (`bench/tilelang/p2p/References/P2PGetBlock.lean`, from
 `tile-ai/tilescale@71e71457d40ed6e6a2dad297936bfdbff21d104b`,
 `testing/python/distributed/primitives/comm/test_put_get.py:35-49`), resolving the `#3141`
 `M mod block_M = 0` boundary strictly additively in a single new file under `bench/tilelang/p2p/`.
 
-### Pin inspection (`tile-ai/tilescale@71e71457`, `test_put_get.py:35-49, 200-208`)
+The launch arguments themselves are accepted (`p2pNonDivScaleArgs_valid`,
+`p2pNonDivLaunch_start_prefix`), launching the tail CTA (`grid = [ceildiv M block_M]`); the refusal
+happens at the tail CTA's first `T.get_block` cut (`"slice outside region"`), which gives
+`Dist.Fault` at the initial configuration `L.initial`.
+
+### Pin inspection and model coverage gap (`tile-ai/tilescale@71e71457`)
 In the vendored source `bench/tilelang/p2p/test_put_get.py:35-49`, `_kernel_get_block(M, num_rank,
 block_M, threads)` declares 1D tensors `dst: T.Tensor((M), "float32")` and
 `src: T.Tensor((M), "float32")`, launches `with T.Kernel(T.ceildiv(M, block_M), threads=threads)
@@ -16,17 +21,30 @@ as (bx):`, and invokes:
 `T.get_block(src=T.address_of(src[bx * block_M]), dst=T.address_of(dst[bx * block_M]),
 size=block_M, src_pe=rank[0] ^ 1)`
 followed by `T.fence_sys()`.
-- `size=block_M` is a compile-time constant template parameter (`test_put_get.py:200-208`, lowered
-  to `tl::cp_block<size>` -> `tl::threadgroup_cp<size>`; see `VeriTile/TileLang/Scale/GetBlockCut.lean`
-  and `PutBlockCut.lean`).
-- `_kernel_get_block` contains no tail-clamping guard or reduced last-block size: every CTA
-  `bx < T.ceildiv(M, block_M)` issues a fixed `block_M`-element transfer starting at `bx * block_M`.
-- The host test (`test_put_get.py:25-27`) only runs `_M = 65536, _BLOCK_M = 4096, _THREADS = 128`,
-  where `M % block_M = 0`.
-- Whenever `M % block_M ≠ 0`, `ceildiv M block_M = M / block_M + 1`, so the tail CTA
-  `bx = M / block_M = ceildiv M block_M - 1` requests the slice `[bx * block_M, bx * block_M + block_M)`
-  with `bx * block_M + block_M = ceildiv M block_M * block_M > M`, overrunning both `M`-element
-  tensors.
+- The pin neither refuses non-divisible `M` nor asserts divisibility (`comm.py:62-66` lowers
+  `get_block` to `tl.tileop.get` with compile-time constant `size=block_M`, `copy.h` `cp_block<N>`
+  / `threadgroup_cp<N>` copy `N` elements unconditionally, and
+  `src/transform/legalize_safe_memory_access.cc:496-499, 613-620` checks only the start index
+  `bx * block_M < M` on `call_extern` / atomic calls). The host test (`test_put_get.py:25-27`)
+  only runs `_M = 65536, _BLOCK_M = 4096, _THREADS = 128` (`M % block_M = 0`).
+- **Source-inferred candidate overrun (not observed on a GPU):** whenever `M % block_M ≠ 0`,
+  `ceildiv M block_M = M / block_M + 1`, so the pin launches tail CTA
+  `bx = M / block_M = ceildiv M block_M - 1`, and by source inspection its fixed `block_M`-element
+  transfer starting at `bx * block_M` is inferred (not observed on hardware) to copy past the end
+  of both `M`-element tensors (`bx * block_M + block_M = ceildiv M block_M * block_M > M`).
+- **Model coverage gap:** the model does not describe an out-of-bounds tail copy; instead it fails
+  closed at the tail CTA's first `T.get_block` cut (`"slice outside region"`). Refusing
+  non-divisible `M` is therefore a coverage gap of the model, not a refusal of the pin.
+
+### Inherited hand-written parts and scope (see `GeneratedLaunchLink.lean`)
+This module inherits the bench-local harness and hand-written parts of `GeneratedLaunchLink.lean`:
+- hand-supplied `p2pNonDivScaleArgs` (`numRanks = 2`, `signalRegion = none`, `symmetric`,
+  `dstAddr`/`srcAddr` bases, `support = Ops.supportConservative`, and `consts`);
+- the hand-written `#threads` prefix of `launchBody`;
+- the bench-local `promoteLocalRank` rewrite (observable-event bisimulation proved relative to the
+  bench-local `uint64` cell model in `PromoteLocalRankEquiv.lean`);
+- the bench-local `boundLaunchWithP2P` (not the front end's `UnifiedLaunch` / `rewrittenLaunchAt`);
+- W6 `T.fence_sys()` modeled as `.fence .plain`, which is weaker than the pin's `acq_rel` fence.
 
 ### What this module commits (strictly additive, zero edits outside this file)
 1. **Exact divisibility boundary** (`ceildiv_mul_le_iff_mod_eq_zero`,
@@ -35,12 +53,12 @@ followed by `T.fence_sys()`.
    `bx < ceildiv M block_M` stays inside `[0, M)` if and only if `M % block_M = 0`.
 2. **General launch arguments for arbitrary `(M, block_M, threads)`** (`p2pNonDivScaleArgs`,
    `p2pNonDivThreads`, `p2pNonDivLaunch`): sets `grid = [ceildiv M block_M]` and tensor extents
-   `[M]` directly from `_kernel_get_block` without assuming `M % block_M = 0`, proving
-   `ScaleArgs.valid = true`, `FootprintSound`, and clean start + local prefix execution on every
-   CTA including the tail CTA (`p2pNonDivScaleArgs_valid`, `p2pNonDivLaunch_footprints`,
-   `p2pNonDivLaunch_start_prefix`).
-3. **Exact fail-closed refusal at the tail CTA for arbitrary non-divisible `M`**
-   (`nonDiv_tail_getBlock_refused`, `nonDiv_launch_initial_fault_and_no_complete`):
+   `[M]` without assuming `M % block_M = 0`, proving `ScaleArgs.valid = true`, `FootprintSound`,
+   and clean start + local prefix execution on every CTA including the tail CTA
+   (`p2pNonDivScaleArgs_valid`, `p2pNonDivLaunch_footprints`, `p2pNonDivLaunch_start_prefix`).
+3. **Exact fail-closed refusal at the tail CTA's first `T.get_block` cut for arbitrary
+   non-divisible `M`** (`nonDiv_tail_getBlock_refused`,
+   `nonDiv_launch_initial_fault_and_no_complete`):
    for any `block_M > 0` and any `M` with `M % block_M ≠ 0` (and `(M / block_M) * block_M < 2^31`),
    on the tail CTA `bx = M / block_M = ceildiv M block_M - 1`, `PutCut.range` on both `src` and
    `dst`, `Cursor.getBlockPlan`, `resolveCutWithP2P`, and `cutAfterWithP2P` all fail closed with
@@ -59,8 +77,12 @@ followed by `T.fence_sys()`.
 6. **Positive & floor-div contrasts + `M = 0` edge case** (`divisible_launch_eq_genLaunch`,
    `positive_contrast_block4_M4_and_M8`, `floordiv_launch_inBounds_but_misses_tail`,
    `zero_extent_edge_case`): on divisible `M = numBlocks * block_M`, `p2pNonDivLaunch` equals
-   `GeneratedLaunchLink.p2pGenLaunch` identically; truncating the grid to `M / block_M` keeps
-   launched CTAs in bounds yet leaves tail element `M - 1` uncovered. -/
+   `GeneratedLaunchLink.p2pGenLaunch` identically. In `positive_contrast_block4_M4_and_M8`, the
+   `M = 2 * block_M` (`M = 8, block_M = 4`) control checks `Cursor.getBlockPlan` at the plan level
+   only (while multi-CTA S4 traces for `M = 2 * block_M = 16, block_M = 8, threads = 2` transfer
+   via `divisible_launch_eq_genLaunch 2 8 2` from landed
+   `GeneratedLaunchLink.witness_multithread_multicta_traces`). Truncating the grid to `M / block_M`
+   keeps launched CTAs in bounds yet leaves tail element `M - 1` uncovered. -/
 
 namespace VeriTile.Bench.TileScaleP2P.NonDivisibleM
 open Lean VeriTile.Dist VeriTile.Dist.Primitive VeriTile.Dist.Protocol
@@ -168,10 +190,10 @@ theorem ceildiv_zero {block_M : Nat} (hb : 0 < block_M) :
 
 /-! ## 2. General launch arguments for arbitrary `(M, block_M, threads)` -/
 
-/-- Per-thread `ScaleArgs` for `_kernel_get_block` at arbitrary extent `M` and chunk size `block_M`
-(no `M % block_M = 0` restriction): `grid = [ceildiv M block_M]` matches verbatim
-`with T.Kernel(T.ceildiv(M, block_M), threads=threads) as (bx):`, and both `dst` and `src` have
-verbatim 1D tensor extent `[M]`. -/
+/-- Hand-supplied per-thread `ScaleArgs` for `_kernel_get_block` at arbitrary extent `M` and chunk
+size `block_M` (no `M % block_M = 0` restriction): `grid = [ceildiv M block_M]` and 1D tensor
+extents `[M]` follow `_kernel_get_block`, with hand-supplied `numRanks = 2`, `signalRegion = none`,
+`symmetric`, `dstAddr`/`srcAddr` bases, `support = Ops.supportConservative`, and `consts`. -/
 def p2pNonDivScaleArgs (M block_M threads : Nat) (pe : Fin 2)
     (bx : Fin (ceildiv M block_M)) (t : Fin threads) : ScaleArgs where
   rank := pe.val
