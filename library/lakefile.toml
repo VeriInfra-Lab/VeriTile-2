@@ -988,6 +988,7 @@ globs = [
   "tests.lean.TileScaleThreadReturn",
   "tests.lean.TileScaleThreadReturnLaunch",
   "tests.lean.TileScaleScalarRewrite",
+  "tests.lean.TileScaleCastRewrite",
   "tests.lean.TileScaleLoopControl",
   "tests.lean.TileScaleArgs",
   "tests.lean.TileLangSync",
