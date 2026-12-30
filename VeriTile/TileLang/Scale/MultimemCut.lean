@@ -10,10 +10,19 @@ Scope and fail-closed boundaries (TileScale pin `71e71457`):
   reduction and no `int32` reduction are modeled here; Part C1 (`one_shot` `bf16` pilot upgrade)
   waits on FP.
 - **`T.multimem_st(src, dst)`** (`tilelang/language/distributed/multimem.py:54-83`,
-  `src/op/multimem.cc:35-43,228-244,250-304,311-341,475-477`) is modeled strictly as a typed bit-copy
-  (zero arithmetic): each owned element of the `local.fragment` source buffer `src` is read via a
-  plain load and broadcast via `Scale.Mem.lowerMultimem .st` as W1 plain per-replica stores to every
-  peer replica `r ∈ 0 .. numRanks - 1` of the symmetric global slice `dst`.
+  `src/op/multimem.cc:35-43,228-244,250-304,311-341,429-434,475-477`) is modeled strictly as a
+  typed bit-copy (zero arithmetic): each owned element of the `local.fragment` source buffer `src`
+  is read via a plain load and broadcast via `Scale.Mem.lowerMultimem .st` as W1 plain per-replica
+  stores to every peer replica `r ∈ 0 .. numRanks - 1` of the symmetric global slice `dst`.
+- **Matching region rank (`src/op/multimem.cc:429-434`):**
+  - Operand selection (`selectRegionPreservingRank`) retains one axis per subscript, turning each
+    scalar `.point` index into an extent-1 axis rather than squeezing it away (matching TileScale
+    `to_buffer_region` + `MultimemOp`, where `src_range.size() == src->shape.size()` and
+    `dst_range.size() == dst->shape.size()`).
+  - `multimemStPlan` checks `src.axes.length == dst.axes.length` across all pin-admissible dtypes
+    (`.fp32`, `.fp16`, `.bf16`) and all agents (`.cta`, `.thread`), refusing rank-mismatched
+    regions fail-closed with `rankMismatchRefusal` immediately after `isWholeZeroBased` and before
+    per-axis extent, dtype, and packed 16-bit destination layout checks.
 - **Source buffer restrictions (`src/op/multimem.cc:228-244,475-477`):**
   - `src` must reside in `local.fragment` of the issuing CTA (`Space.fragment c`); `.shared`,
     `.global`, `.local`, `.barrier`, `.tmem`, and foreign-CTA `.fragment` sources are refused
@@ -70,6 +79,11 @@ open VeriTile.Triton (MemCell TileDType)
 floating-point reduction semantics land (`#1677`–`#1691`, zenan; owner lists 71/72). -/
 def ldReduceRefusal : String :=
   "T.multimem_ld_reduce is refused until floating-point reduction semantics land (#1677-#1691, zenan; owner lists 71/72)"
+
+/-- Exact fail-closed refusal message returned when `T.multimem_st` receives source and
+destination regions of different rank (`src/op/multimem.cc:429-434`, TileScale pin `71e71457`). -/
+def rankMismatchRefusal : String :=
+  "multimem expects source and destination regions with matching rank"
 
 /-! ## Reserved cursor state bindings -/
 
@@ -136,6 +150,36 @@ def isLocalFragment (a : Agent) : Space → Bool
 def isWholeZeroBased (baseView src : Expr.Region) : Bool :=
   src.base.offset == 0 && src.base == baseView.base && src.axes == baseView.axes
 
+/-- Select axes from `axs` according to `subs` while preserving one axis per subscript
+(`src/op/multimem.cc:429-434`, TileScale pin `71e71457`): a scalar `.point i` subscript advances
+the base offset by `i * ax.stride` and retains an extent-1 axis `⟨1, ax.stride⟩` instead of
+squeezing the axis away. -/
+def selectAxesPreservingRank :
+    List Expr.Axis → List Expr.Subscript → Nat → Except String (Nat × List Expr.Axis)
+  | [], [], off => .ok (off, [])
+  | ax :: axs, sub :: subs, off => do
+    match sub with
+    | .point i =>
+      unless 0 ≤ i && i < ax.extent do throw "element index outside region"
+      let (off', rest) ← selectAxesPreservingRank axs subs (off + i.toNat * ax.stride)
+      return (off', ⟨1, ax.stride⟩ :: rest)
+    | .range low high =>
+      let i := low.getD 0
+      let j := high.getD (Int.ofNat ax.extent)
+      unless 0 ≤ i && i ≤ j && j ≤ ax.extent do throw "slice outside region"
+      let (off', rest) ← selectAxesPreservingRank axs subs (off + i.toNat * ax.stride)
+      return (off', ⟨(j - i).toNat, ax.stride⟩ :: rest)
+  | _, _, _ => .error "index rank differs from region rank"
+
+/-- Rank-preserving region selection for `T.multimem_st` operands (`src/op/multimem.cc:429-434`).
+Unlike `Expr.Region.select`, scalar `.point` subscripts retain an extent-1 axis so that every
+admitted region keeps the full rank of its underlying buffer (`r.axes.length = v.axes.length`). -/
+def selectRegionPreservingRank (v : Expr.Region) (subs : List Expr.Subscript) :
+    Except String Expr.Region := do
+  unless subs.length == v.axes.length do throw "index rank differs from region rank"
+  let (off, axes) ← selectAxesPreservingRank v.axes subs v.base.offset
+  return { v with base := { v.base with offset := off }, axes := axes }
+
 /-- Check whether `r` is a packed 16-bit dtype (`.fp16` or `.bf16`). -/
 def isPacked16 : TileDType → Bool
   | .fp16 | .bf16 => Bool.true
@@ -183,6 +227,27 @@ other dtypes (such as `.fp32`, which uses the generic `ParallelOp` path). -/
 def checkPacked16DstFor (dtype : TileDType) (dst : Expr.Region) : Except String Unit :=
   if isPacked16 dtype then checkPacked16Dst dst else .ok ()
 
+/-- Pin-admissible `T.multimem_st` dtypes (`src/op/multimem.cc:35-43`, `DTypeToTag`): strictly
+`.fp32`, `.fp16`, and `.bf16`. Pure typed bit-copy; zero arithmetic. -/
+def stSupported : TileDType → Bool
+  | .fp32 | .fp16 | .bf16 => Bool.true
+  | _ => Bool.false
+
+/-- Check rank, per-axis shape, and dtype compatibility of `T.multimem_st` source and destination
+regions (`src/op/multimem.cc:35-43,429-434,439-452`). Region rank is checked first so any
+rank-mismatched call returns `rankMismatchRefusal` before shape or dtype checks. -/
+def checkStCompat (src dst : Expr.Region) : Except String Unit :=
+  if !(src.axes.length == dst.axes.length) then
+    .error rankMismatchRefusal
+  else if !(src.extents == dst.extents) then
+    .error "multimem source and destination shapes differ"
+  else if !(decide (src.dtype = dst.dtype) && src.int64 == dst.int64) then
+    .error "multimem source and destination dtypes differ"
+  else if !stSupported src.dtype then
+    .error "unsupported multimem_st dtype (expected fp32, fp16, or bf16)"
+  else
+    .ok ()
+
 /-- Physical replica addresses of a global cell `p` across all ranks `0 .. numRanks - 1`. -/
 def replicaAddrs (p : Addr) (numRanks : Nat) : List Addr :=
   (List.range numRanks).map fun r => { p with space := .global r }
@@ -210,12 +275,6 @@ def lowerReplicaEvents (a : Agent) (p : Addr) (numRanks : Nat) :
   match Mem.lowerMultimem .st (primArgs a p numRanks) with
   | some (.lanes lanes) => lanes.mapM extractLaneEvent
   | _ => throw "unexpected multimem row instance"
-
-/-- Pin-admissible `T.multimem_st` dtypes (`src/op/multimem.cc:35-43`, `DTypeToTag`): strictly
-`.fp32`, `.fp16`, and `.bf16`. Pure typed bit-copy; zero arithmetic. -/
-def stSupported : TileDType → Bool
-  | .fp32 | .fp16 | .bf16 => Bool.true
-  | _ => Bool.false
 
 /-- Number of scalar elements packed into one 32-bit multimem vector unit at TileScale pin
 `71e71457` (`src/op/multimem.cc:311-341`): `1` for `.fp32`, `2` for `.fp16` / `.bf16`
@@ -367,6 +426,102 @@ theorem lookup_acc_bindState (j q : Nat) (v : Expr.Scalar)
 theorem vecElems_pos_of_stSupported {d : TileDType} (h : stSupported d = Bool.true) :
     0 < vecElems d := by
   cases d <;> simp [stSupported] at h <;> simp [vecElems]
+
+/-- `selectAxesPreservingRank` preserves the axis count on every successful selection. -/
+theorem selectAxesPreservingRank_length {axs : List Expr.Axis} {subs : List Expr.Subscript}
+    {off off' : Nat} {axes : List Expr.Axis}
+    (h : selectAxesPreservingRank axs subs off = .ok (off', axes)) :
+    axes.length = axs.length := by
+  induction axs generalizing subs off off' axes with
+  | nil =>
+    cases subs with
+    | nil => cases h; rfl
+    | cons _ _ => cases h
+  | cons ax axs ih =>
+    cases subs with
+    | nil => cases h
+    | cons sub subs =>
+      cases sub with
+      | point i =>
+        unfold selectAxesPreservingRank at h
+        dsimp only [Bind.bind, Except.bind, Pure.pure, Except.pure, throw, throwThe,
+          MonadExceptOf.throw] at h
+        split at h; swap; · cases h
+        cases hrec : selectAxesPreservingRank axs subs (off + i.toNat * ax.stride) with
+        | error _ => simp [hrec] at h
+        | ok p =>
+          simp [hrec] at h
+          obtain ⟨-, rfl⟩ := h
+          simp [ih hrec]
+      | range low high =>
+        unfold selectAxesPreservingRank at h
+        dsimp only [Bind.bind, Except.bind, Pure.pure, Except.pure, throw, throwThe,
+          MonadExceptOf.throw] at h
+        split at h; swap; · cases h
+        cases hrec : selectAxesPreservingRank axs subs
+            (off + (low.getD 0).toNat * ax.stride) with
+        | error _ => simp [hrec] at h
+        | ok p =>
+          simp [hrec] at h
+          obtain ⟨-, rfl⟩ := h
+          simp [ih hrec]
+
+/-- `selectRegionPreservingRank` preserves the underlying buffer's rank (`r.axes.length =
+v.axes.length`) and matches the subscript count (`r.axes.length = subs.length`). -/
+theorem selectRegionPreservingRank_rank {v r : Expr.Region} {subs : List Expr.Subscript}
+    (h : selectRegionPreservingRank v subs = .ok r) :
+    r.axes.length = v.axes.length ∧ r.axes.length = subs.length := by
+  unfold selectRegionPreservingRank at h
+  dsimp only [Bind.bind, Except.bind, Pure.pure, Except.pure, throw, throwThe,
+    MonadExceptOf.throw] at h
+  split at h; swap; · cases h
+  rename_i hlen
+  cases hrec : selectAxesPreservingRank v.axes subs v.base.offset with
+  | error _ => simp [hrec] at h
+  | ok p =>
+    simp [hrec] at h
+    subst h
+    have hax := selectAxesPreservingRank_length hrec
+    exact ⟨hax, by rw [hax]; exact (beq_iff_eq.mp hlen).symm⟩
+
+/-- `checkStCompat` refuses any source and destination regions of different rank with exact
+`rankMismatchRefusal` (`src/op/multimem.cc:429-434`). -/
+theorem checkStCompat_rank_mismatch {src dst : Expr.Region}
+    (hne : src.axes.length ≠ dst.axes.length) :
+    checkStCompat src dst = .error rankMismatchRefusal := by
+  have hbeq : (src.axes.length == dst.axes.length) = Bool.false := by
+    cases h : (src.axes.length == dst.axes.length) with
+    | «false» => rfl
+    | «true» => exact absurd (beq_iff_eq.mp h) hne
+  simp [checkStCompat, hbeq]
+
+/-- Characterization of `checkStCompat` success. -/
+theorem checkStCompat_ok_iff {src dst : Expr.Region} :
+    checkStCompat src dst = .ok () ↔
+      src.axes.length = dst.axes.length ∧
+      src.extents = dst.extents ∧
+      src.dtype = dst.dtype ∧
+      src.int64 = dst.int64 ∧
+      stSupported src.dtype = Bool.true := by
+  unfold checkStCompat
+  constructor
+  · intro h
+    cases hr : (src.axes.length == dst.axes.length) with
+    | «false» => simp [hr] at h
+    | «true» =>
+      cases he : (src.extents == dst.extents) with
+      | «false» => simp [hr, he] at h
+      | «true» =>
+        cases hd : (decide (src.dtype = dst.dtype) && src.int64 == dst.int64) with
+        | «false» => simp [hr, he, hd] at h
+        | «true» =>
+          cases hs : stSupported src.dtype with
+          | «false» => simp [hr, he, hd, hs] at h
+          | «true» =>
+            simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at hr he hd
+            exact ⟨hr, he, hd.1, hd.2, rfl⟩
+  · rintro ⟨hr, he, hdt, hi64, hs⟩
+    simp [hr, he, ← hdt, hi64, hs]
 
 /-- Characterization of `checkPacked16Dst` success in terms of the three packed 16-bit multicast
 destination invariants (`src/op/multimem.cc:250-304`). -/
@@ -587,7 +742,7 @@ open Lean VeriTile.Dist VeriTile.TileLang.Exec
 
 /-- Evaluate a whole-buffer (`buf`) or indexed/sliced (`buf[lo:hi, ...]`) multimem source operand
 from lexical cursor bindings only, returning both the underlying declared buffer view and the
-selected region. -/
+rank-preserving selected region (`src/op/multimem.cc:429-434`). -/
 noncomputable def evalMultimemSrc (q : Cursor) : Value → Except String (Expr.Region × Expr.Region)
   | .ident n =>
     match q.names.lookup n with
@@ -598,12 +753,14 @@ noncomputable def evalMultimemSrc (q : Cursor) : Value → Except String (Expr.R
       throw "multimem operand indices must be lexical"
     let some (.region view) := q.names.lookup n
       | throw s!"unknown multimem buffer {n}"
-    let sel ← view.select (← Expr.subscripts (q.frame (.single default)) cs)
+    let sel ← MultimemCut.selectRegionPreservingRank view
+      (← Expr.subscripts (q.frame (.single default)) cs)
     return (view, sel)
   | _ => .error "expected a buffer or slice multimem operand"
 
 /-- Evaluate a whole-buffer (`buf`) or indexed/sliced (`buf[lo:hi, ...]`) multimem operand from
-lexical cursor bindings only (no `DistState` read). -/
+lexical cursor bindings only (no `DistState` read), preserving buffer rank across scalar `.point`
+subscripts (`src/op/multimem.cc:429-434`). -/
 noncomputable def evalMultimemRegion (q : Cursor) : Value → Except String Expr.Region
   | .ident n =>
     match q.names.lookup n with
@@ -614,14 +771,17 @@ noncomputable def evalMultimemRegion (q : Cursor) : Value → Except String Expr
       throw "multimem operand indices must be lexical"
     let some (.region view) := q.names.lookup n
       | throw s!"unknown multimem buffer {n}"
-    view.select (← Expr.subscripts (q.frame (.single default)) cs)
+    MultimemCut.selectRegionPreservingRank view
+      (← Expr.subscripts (q.frame (.single default)) cs)
   | _ => .error "expected a buffer or slice multimem operand"
 
 /-- Validate and plan `T.multimem_st(src, dst)` from lexical cursor bindings only, enforcing
-`local.fragment` whole-buffer zero-offset source, even last extent and packed 16-bit multicast
-destination layout (`ValidatePacked16BitPhysicalBuffers`) for `.fp16` / `.bf16`, pin-admissible
-dtypes (`.fp32`, `.fp16`, `.bf16`), and single-owner element assignment (with `.thread` restricted
-to packed `.fp16` / `.bf16`). -/
+`local.fragment` whole-buffer zero-offset source, matching source/destination region rank
+(`src/op/multimem.cc:429-434`, checked before per-axis extents, dtype, and packed 16-bit
+destination layout), even last extent and packed 16-bit multicast destination layout
+(`ValidatePacked16BitPhysicalBuffers`) for `.fp16` / `.bf16`, pin-admissible dtypes (`.fp32`,
+`.fp16`, `.bf16`), and single-owner element assignment (with `.thread` restricted to packed
+`.fp16` / `.bf16`). -/
 noncomputable def multimemStPlan (q : Cursor) (a : Agent) (args : List Argument) :
     Except String MultimemCut.StPlan := do
   match a with
@@ -641,12 +801,7 @@ noncomputable def multimemStPlan (q : Cursor) (a : Agent) (args : List Argument)
     throw "multimem_st destination must be a global buffer on the local rank"
   unless MultimemCut.isWholeZeroBased srcBase src do
     throw "multimem_st source must cover the whole fragment buffer starting at offset 0"
-  unless src.extents == dst.extents do
-    throw "multimem source and destination shapes differ"
-  unless decide (src.dtype = dst.dtype) && src.int64 == dst.int64 do
-    throw "multimem source and destination dtypes differ"
-  unless MultimemCut.stSupported src.dtype do
-    throw "unsupported multimem_st dtype (expected fp32, fp16, or bf16)"
+  let _ ← MultimemCut.checkStCompat src dst
   let allSrc := src.addrs
   let allDst := dst.addrs
   unless !allSrc.isEmpty do throw "multimem operand is empty"

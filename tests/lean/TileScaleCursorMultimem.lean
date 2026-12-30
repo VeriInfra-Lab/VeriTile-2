@@ -44,14 +44,25 @@ Coverage:
         `.fp16`, with `headEmission = none`;
       - `d2`: odd varying leading stride (`f22` `[2, 2]` to `m33[0:2, 0:2]`, stride `3`) refused
         on `.bf16` (`.cta` and `.thread`) and `.fp16`, with `headEmission = none`;
-      - `d3`: non-contiguous last dimension (`acc` `[2]` to `m33[0:2, 0]` stride `3` and
-        `m44[0:2, 0]` even stride `4 ≠ 1`) refused on `.bf16` (`.cta` and `.thread`) with
-        `headEmission = none`;
+      - `d3`: non-contiguous last dimension on matching-rank strided 1D views (`acc` `[2]` to
+        `m_strided3` stride `3` and `m_strided4` even stride `4 ≠ 1`) refused on `.bf16` (`.cta`
+        and `.thread`) with `headEmission = none`;
       - Positive controls: `.fp32` `.cta` remains admitted on odd start offset (`mcast_buf[5:7]`),
         odd leading stride (`m33[0:2, 0:2]`), and `[2, 3]`; `.bf16` `.cta` is admitted on even
         leading stride (`m44[0:2, 0:2]`); and `.bf16` (`.cta` and `.thread`) is admitted on a
         non-varying leading dimension (`f12` `[1, 2]` to `m33[0:1, 0:2]`, extent `1`, stride `3`);
-  11. Non-global destination, foreign-rank destination, dtype/shape/arity mismatch, empty fragment,
+  11. Matching region rank (`src/op/multimem.cc:429-434`):
+      - Negative controls (`neg_st_rank_mismatch_refused`): `bf16` `acc` (`[2]`) to `m44[1, 0:2]`
+        (`.cta`, `.thread`, and `.fp16` `.cta`), `fp32` `acc` (`[2]`) to `m33[0:2, 0]` (`.cta`),
+        `bf16` `acc` (`[2]`) to `m33[0:2, 0]` and `m44[0:2, 0]` (`.cta` and `.thread`), and
+        reverse 2D-to-1D (`f12` to `mcast_buf[4:6]`, `f22` to `mcast_buf[4:8]`) are all refused
+        with exact `MultimemCut.rankMismatchRefusal` and `headEmission = none`;
+      - Positive same-rank scalar-indexed controls (`pos_st_same_rank_scalar_indexed`): `bf16`
+        `f12` (`[1, 2]`) to `m44[1, 0:2]` (`.cta` trace and `.thread`) and `m33[2, 0:2]`, and
+        `fp32` `f21` (`[2, 1]`) to `m33[0:2, 0]` (`.cta` trace), alongside same-rank packed 16-bit
+        boundary refusals (`bf16` `f21` to `m33[0:2, 0]` odd last extent, `bf16` `f12` to
+        `m33[1, 0:2]` odd start offset);
+  12. Non-global destination, foreign-rank destination, dtype/shape/arity mismatch, empty fragment,
       and zero/missing world size. -/
 
 namespace VeriTile.Tests.TileScaleCursorMultimem
@@ -74,6 +85,10 @@ private def globalBuf (r : Nat) (name : String) (shape : List Nat) (dtype : Tile
     (int64 : Bool := Bool.false) : Expr.Scalar :=
   .region ⟨⟨.global r, ⟨name⟩, 0⟩, Expr.denseAxes shape, dtype, int64⟩
 
+private def stridedGlobalBuf (r : Nat) (name : String) (axes : List Expr.Axis) (dtype : TileDType) :
+    Expr.Scalar :=
+  .region ⟨⟨.global r, ⟨name⟩, 0⟩, axes, dtype, Bool.false⟩
+
 private def fragBuf (r bx : Nat) (name : String) (shape : List Nat) (dtype : TileDType)
     (int64 : Bool := Bool.false) : Expr.Scalar :=
   .region ⟨⟨.fragment (cta r bx), ⟨name⟩, 0⟩, Expr.denseAxes shape, dtype, int64⟩
@@ -83,13 +98,14 @@ private def sharedBuf (r bx : Nat) (name : String) (shape : List Nat) (dtype : T
   .region ⟨⟨.shared (cta r bx), ⟨name⟩, 0⟩, Expr.denseAxes shape, dtype, Bool.false⟩
 
 /-- Frame for rank `r` of `W`, CTA `bx`, with `mcast_buf`, `mcast2x3`, `m33`, `m44`, `result`,
-`acc`, `acc4`, `acc3`, `acc0`, `acc2x3`, `f22`, `f12`, `acc_f32`, `sh_buf`, `foreign_buf`,
-`foreign_frag`, scalar `offset`, and optional `#block_threads`. -/
+`acc`, `acc4`, `acc3`, `acc0`, `acc2x3`, `f22`, `f12`, `f21`, `m_strided3`, `m_strided4`,
+`acc_f32`, `sh_buf`, `foreign_buf`, `foreign_frag`, scalar `offset`, and optional
+`#block_threads`. -/
 def testFrame (W r bx : Nat) (dtype : TileDType) (offsetVal : Nat := 2)
     (includeRanks : Bool := Bool.true) (blockThreads : Option Nat := none) : Expr.Frame :=
   { memory := .single default
     fixed := [`bx, `offset, `mcast_buf, `mcast2x3, `m33, `m44, `result,
-      `acc, `acc4, `acc3, `acc0, `acc2x3, `f22, `f12]
+      `acc, `acc4, `acc3, `acc0, `acc2x3, `f22, `f12, `f21, `m_strided3, `m_strided4]
     floats := none
     names := (if includeRanks then [(MemCut.ranksName, Expr.Scalar.integer W)] else []) ++
       (match blockThreads with
@@ -112,7 +128,10 @@ def testFrame (W r bx : Nat) (dtype : TileDType) (offsetVal : Nat := 2)
        (`f12, fragBuf r bx "f12" [1, 2] dtype),
        (`acc_f32, fragBuf r bx "acc_f32" [2] .fp32),
        (`foreign_frag, fragBuf r (bx + 1) "foreign_frag" [2] dtype),
-       (`sh_buf, sharedBuf r bx "sh_buf" [2] dtype)] }
+       (`sh_buf, sharedBuf r bx "sh_buf" [2] dtype),
+       (`f21, fragBuf r bx "f21" [2, 1] dtype),
+       (`m_strided3, stridedGlobalBuf r "m_strided3" [⟨2, 3⟩] dtype),
+       (`m_strided4, stridedGlobalBuf r "m_strided4" [⟨2, 4⟩] dtype)] }
 
 /-- Slice `bx * block_N : (bx + 1) * block_N` (modeled on `oneShot` in `Kernels.lean`). -/
 def oneShotSlice (blockN : Nat) : Index :=
@@ -610,8 +629,9 @@ theorem neg_zero_numRanks_refused :
   `.thread` (`B = 2`), and `.fp16` `.cta`, with `headEmission = none`;
 - `d2`: `bf16` `f22` (`[2, 2]`) to `m33[0:2, 0:2]` (leading stride `3` odd, extent `2 ≠ 1`)
   refused for `.cta`, `.thread` (`B = 2`), and `.fp16` `.cta`, with `headEmission = none`;
-- `d3`: non-contiguous last dimension (`acc` `[2]` to `m33[0:2, 0]` stride `3`, and `m44[0:2, 0]`
-  even stride `4 ≠ 1`) refused for `.bf16` `.cta` and `.thread`, with `headEmission = none`. -/
+- `d3`: non-contiguous last dimension on matching-rank strided 1D views (`acc` `[2]` to
+  `m_strided3` stride `3`, and `m_strided4` even stride `4 ≠ 1`) refused for `.bf16` `.cta` and
+  `.thread`, with `headEmission = none`. -/
 theorem neg_st_packed16_dst_layout :
     let fBf := testFrame 2 0 0 .bf16 5 Bool.true (some 2)
     let fFp := testFrame 2 0 0 .fp16 5 Bool.true (some 2)
@@ -624,15 +644,13 @@ theorem neg_st_packed16_dst_layout :
       .pos (.index `m33 [.slice (some (.integer 0)) (some (.integer 2)),
                          .slice (some (.integer 0)) (some (.integer 2))])
     ]
-    let stColM33 : Statement := .invoke `T.multimem_st [
+    let stStrided3 : Statement := .invoke `T.multimem_st [
       .pos (.ident `acc),
-      .pos (.index `m33 [.slice (some (.integer 0)) (some (.integer 2)),
-                         .atIndex (.integer 0)])
+      .pos (.ident `m_strided3)
     ]
-    let stColM44 : Statement := .invoke `T.multimem_st [
+    let stStrided4 : Statement := .invoke `T.multimem_st [
       .pos (.ident `acc),
-      .pos (.index `m44 [.slice (some (.integer 0)) (some (.integer 2)),
-                         .atIndex (.integer 0)])
+      .pos (.ident `m_strided4)
     ]
     -- d1: odd start offset
     cutResult fBf stOddOff (.cta (cta 0 0)) =
@@ -656,17 +674,17 @@ theorem neg_st_packed16_dst_layout :
         (.ok (Cursor.start fBf [stOddLead])) (.single default)) = none ∧
     cutResult fFp stOddLead (.cta (cta 0 0)) =
       .error "multimem_st packed 16-bit multicast destination requires an even stride on every varying leading dimension" ∧
-    -- d3: non-contiguous last dimension (odd stride 3 and even stride 4 != 1)
-    cutResult fBf stColM33 (.cta (cta 0 0)) =
+    -- d3: non-contiguous last dimension (odd stride 3 and even stride 4 != 1, matching rank 1)
+    cutResult fBf stStrided3 (.cta (cta 0 0)) =
       .error "multimem_st packed 16-bit multicast destination requires contiguous last dimension (stride 1)" ∧
     headEmission ((Cursor.programWithMultimem (ctaWorker 0 0) layout).next
-        (.ok (Cursor.start fBf [stColM33])) (.single default)) = none ∧
-    cutResult fBf stColM33 (.thread (cta 0 0) 0 0) =
+        (.ok (Cursor.start fBf [stStrided3])) (.single default)) = none ∧
+    cutResult fBf stStrided3 (.thread (cta 0 0) 0 0) =
       .error "multimem_st packed 16-bit multicast destination requires contiguous last dimension (stride 1)" ∧
-    cutResult fBf stColM44 (.cta (cta 0 0)) =
+    cutResult fBf stStrided4 (.cta (cta 0 0)) =
       .error "multimem_st packed 16-bit multicast destination requires contiguous last dimension (stride 1)" ∧
     headEmission ((Cursor.programWithMultimem (ctaWorker 0 0) layout).next
-        (.ok (Cursor.start fBf [stColM44])) (.single default)) = none := by
+        (.ok (Cursor.start fBf [stStrided4])) (.single default)) = none := by
   refine ⟨by rfl', by rfl', by rfl', by rfl', by rfl',
           by rfl', by rfl', by rfl', by rfl', by rfl',
           by rfl', by rfl', by rfl', by rfl', by rfl'⟩
@@ -748,6 +766,125 @@ theorem pos_st_packed16_dst_boundaries (u0 u1 u2 u3 : ℝ) :
     cutResult fBf stNonVarying (.thread (cta 0 0) 0 0) = .ok () := by
   refine ⟨by rfl', by rfl', by rfl', by rfl', by rfl', by rfl'⟩
 
+/-- Negative 11 (Matching region rank, `src/op/multimem.cc:429-434`):
+- `bf16` `acc` (`[2]`, rank 1) to `m44[1, 0:2]` (rank 2, scalar-indexed row) refused with exact
+  `MultimemCut.rankMismatchRefusal` for `.cta`, `.thread` (`B = 2`), and `.fp16` `.cta`, with
+  `headEmission = none`;
+- `fp32` `acc` (`[2]`, rank 1) to `m33[0:2, 0]` (rank 2, scalar-indexed column) refused with exact
+  `MultimemCut.rankMismatchRefusal` for `.cta`, with `headEmission = none`;
+- `bf16` `acc` (`[2]`, rank 1) to `m33[0:2, 0]` and `m44[0:2, 0]` (rank 2) refused with exact
+  `MultimemCut.rankMismatchRefusal` for `.cta` and `.thread`;
+- Reverse 2D-to-1D (`bf16` `f12` `[1, 2]` to `mcast_buf[4:6]`, `fp32` `f22` `[2, 2]` to
+  `mcast_buf[4:8]`) refused with exact `MultimemCut.rankMismatchRefusal`. -/
+theorem neg_st_rank_mismatch_refused :
+    let fBf := testFrame 2 0 0 .bf16 4 Bool.true (some 2)
+    let fFp := testFrame 2 0 0 .fp16 4 Bool.true (some 2)
+    let fF32 := testFrame 2 0 0 .fp32 4
+    let stRowM44 : Statement := .invoke `T.multimem_st [
+      .pos (.ident `acc),
+      .pos (.index `m44 [.atIndex (.integer 1),
+                         .slice (some (.integer 0)) (some (.integer 2))])
+    ]
+    let stColM33 : Statement := .invoke `T.multimem_st [
+      .pos (.ident `acc),
+      .pos (.index `m33 [.slice (some (.integer 0)) (some (.integer 2)),
+                         .atIndex (.integer 0)])
+    ]
+    let stColM44 : Statement := .invoke `T.multimem_st [
+      .pos (.ident `acc),
+      .pos (.index `m44 [.slice (some (.integer 0)) (some (.integer 2)),
+                         .atIndex (.integer 0)])
+    ]
+    let st2dTo1dBf : Statement := .invoke `T.multimem_st [
+      .pos (.ident `f12),
+      .pos (.index `mcast_buf [.slice (some (.integer 4)) (some (.integer 6))])
+    ]
+    let st2dTo1dF32 : Statement := .invoke `T.multimem_st [
+      .pos (.ident `f22),
+      .pos (.index `mcast_buf [.slice (some (.integer 4)) (some (.integer 8))])
+    ]
+    -- Probe 1: bf16 acc -> m44[1, 0:2]
+    cutResult fBf stRowM44 (.cta (cta 0 0)) = .error MultimemCut.rankMismatchRefusal ∧
+    headEmission ((Cursor.programWithMultimem (ctaWorker 0 0) layout).next
+        (.ok (Cursor.start fBf [stRowM44])) (.single default)) = none ∧
+    cutResult fBf stRowM44 (.thread (cta 0 0) 0 0) = .error MultimemCut.rankMismatchRefusal ∧
+    headEmission ((Cursor.programWithMultimem (threadWorker 0 0 0) layout).next
+        (.ok (Cursor.start fBf [stRowM44])) (.single default)) = none ∧
+    cutResult fFp stRowM44 (.cta (cta 0 0)) = .error MultimemCut.rankMismatchRefusal ∧
+    -- Probe 2: fp32 acc -> m33[0:2, 0]
+    cutResult fF32 stColM33 (.cta (cta 0 0)) = .error MultimemCut.rankMismatchRefusal ∧
+    headEmission ((Cursor.programWithMultimem (ctaWorker 0 0) layout).next
+        (.ok (Cursor.start fF32 [stColM33])) (.single default)) = none ∧
+    -- bf16 1D -> 2D column slices
+    cutResult fBf stColM33 (.cta (cta 0 0)) = .error MultimemCut.rankMismatchRefusal ∧
+    cutResult fBf stColM33 (.thread (cta 0 0) 0 0) = .error MultimemCut.rankMismatchRefusal ∧
+    cutResult fBf stColM44 (.cta (cta 0 0)) = .error MultimemCut.rankMismatchRefusal ∧
+    -- Reverse 2D -> 1D
+    cutResult fBf st2dTo1dBf (.cta (cta 0 0)) = .error MultimemCut.rankMismatchRefusal ∧
+    cutResult fBf st2dTo1dBf (.thread (cta 0 0) 0 0) = .error MultimemCut.rankMismatchRefusal ∧
+    cutResult fF32 st2dTo1dF32 (.cta (cta 0 0)) = .error MultimemCut.rankMismatchRefusal := by
+  refine ⟨by rfl', by rfl', by rfl', by rfl', by rfl',
+          by rfl', by rfl',
+          by rfl', by rfl', by rfl',
+          by rfl', by rfl', by rfl'⟩
+
+/-- Positive same-rank scalar-indexed controls and same-rank packed 16-bit boundaries
+(`src/op/multimem.cc:240-304,429-434`):
+- `bf16` `f12` (`[1, 2]`, rank 2) to `m44[1, 0:2]` (rank 2, start offset `4` even, last stride `1`,
+  leading extent `1`) is admitted for `.cta` (writing offsets `4, 5`) and `.thread` (`B = 2`);
+- `bf16` `f12` (`[1, 2]`) to `m33[2, 0:2]` (start offset `6` even, non-varying leading stride `3`)
+  is admitted, while `m33[1, 0:2]` (start offset `3` odd) is refused;
+- `fp32` `f21` (`[2, 1]`, rank 2) to `m33[0:2, 0]` (rank 2) is admitted for `.cta` (writing
+  offsets `0, 3`), while `bf16` `f21` (`[2, 1]`) to `m33[0:2, 0]` is refused on odd last extent `1`. -/
+theorem pos_st_same_rank_scalar_indexed (u0 u1 : ℝ) :
+    let fBf := testFrame 2 0 0 .bf16 0 Bool.true (some 2)
+    let fF32 := testFrame 2 0 0 .fp32 0
+    let stRowM44 : Statement := .invoke `T.multimem_st [
+      .pos (.ident `f12),
+      .pos (.index `m44 [.atIndex (.integer 1),
+                         .slice (some (.integer 0)) (some (.integer 2))])
+    ]
+    let stRowM33Even : Statement := .invoke `T.multimem_st [
+      .pos (.ident `f12),
+      .pos (.index `m33 [.atIndex (.integer 2),
+                         .slice (some (.integer 0)) (some (.integer 2))])
+    ]
+    let stRowM33Odd : Statement := .invoke `T.multimem_st [
+      .pos (.ident `f12),
+      .pos (.index `m33 [.atIndex (.integer 1),
+                         .slice (some (.integer 0)) (some (.integer 2))])
+    ]
+    let stColM33 : Statement := .invoke `T.multimem_st [
+      .pos (.ident `f21),
+      .pos (.index `m33 [.slice (some (.integer 0)) (some (.integer 2)),
+                         .atIndex (.integer 0)])
+    ]
+    trace (ctaWorker 0 0) [[bfCell u0], [], [], [bfCell u1], [], []]
+        (Cursor.start fBf [stRowM44, z1]) =
+      ([(.access .load ⟨.fragment (cta 0 0), ⟨"f12"⟩, 0⟩ .plain, .noValue),
+        (.access .store ⟨.global 0, ⟨"m44"⟩, 4⟩ .plain, .store (.of .bf16 (some u0))),
+        (.access .store ⟨.global 1, ⟨"m44"⟩, 4⟩ .plain, .store (.of .bf16 (some u0))),
+        (.access .load ⟨.fragment (cta 0 0), ⟨"f12"⟩, 1⟩ .plain, .noValue),
+        (.access .store ⟨.global 0, ⟨"m44"⟩, 5⟩ .plain, .store (.of .bf16 (some u1))),
+        (.access .store ⟨.global 1, ⟨"m44"⟩, 5⟩ .plain, .store (.of .bf16 (some u1)))],
+       some ([z1], Bool.false)) ∧
+    cutResult fBf stRowM44 (.thread (cta 0 0) 0 0) = .ok () ∧
+    cutResult fBf stRowM33Even (.cta (cta 0 0)) = .ok () ∧
+    cutResult fBf stRowM33Odd (.cta (cta 0 0)) =
+      .error "multimem_st packed 16-bit multicast destination requires an even start offset" ∧
+    trace (ctaWorker 0 0) [[fp32Cell u0], [], [], [fp32Cell u1], [], []]
+        (Cursor.start fF32 [stColM33, z1]) =
+      ([(.access .load ⟨.fragment (cta 0 0), ⟨"f21"⟩, 0⟩ .plain, .noValue),
+        (.access .store ⟨.global 0, ⟨"m33"⟩, 0⟩ .plain, .store (.of .fp32 (some u0))),
+        (.access .store ⟨.global 1, ⟨"m33"⟩, 0⟩ .plain, .store (.of .fp32 (some u0))),
+        (.access .load ⟨.fragment (cta 0 0), ⟨"f21"⟩, 1⟩ .plain, .noValue),
+        (.access .store ⟨.global 0, ⟨"m33"⟩, 3⟩ .plain, .store (.of .fp32 (some u1))),
+        (.access .store ⟨.global 1, ⟨"m33"⟩, 3⟩ .plain, .store (.of .fp32 (some u1)))],
+       some ([z1], Bool.false)) ∧
+    cutResult fBf stColM33 (.cta (cta 0 0)) =
+      .error "multimem_st packed 16-bit source requires an even last extent" := by
+  refine ⟨by rfl', by rfl', by rfl', by rfl', by rfl', by rfl'⟩
+
 /-! ## 5. `#axiomsClean` and `#print_trust_assumptions` Audits -/
 
 #axiomsClean VeriTile.Tests.TileScaleCursorMultimem.st_w2_bf16
@@ -773,6 +910,8 @@ theorem pos_st_packed16_dst_boundaries (u0 u1 u2 u3 : ℝ) :
 #axiomsClean VeriTile.Tests.TileScaleCursorMultimem.neg_zero_numRanks_refused
 #axiomsClean VeriTile.Tests.TileScaleCursorMultimem.neg_st_packed16_dst_layout
 #axiomsClean VeriTile.Tests.TileScaleCursorMultimem.pos_st_packed16_dst_boundaries
+#axiomsClean VeriTile.Tests.TileScaleCursorMultimem.neg_st_rank_mismatch_refused
+#axiomsClean VeriTile.Tests.TileScaleCursorMultimem.pos_st_same_rank_scalar_indexed
 
 /--
 info: Trust assumptions used by VeriTile.Tests.TileScaleCursorMultimem.st_w3_bf16:
@@ -839,5 +978,35 @@ info: Trust assumptions used by VeriTile.Tests.TileScaleCursorMultimem.pos_st_pa
   none
 -/
 #guard_msgs in #print_trust_assumptions VeriTile.Tests.TileScaleCursorMultimem.pos_st_packed16_dst_boundaries
+
+/--
+info: Trust assumptions used by VeriTile.TileLang.Scale.Cursor.multimemStPlan_rank_eq:
+  none
+-/
+#guard_msgs in #print_trust_assumptions VeriTile.TileLang.Scale.Cursor.multimemStPlan_rank_eq
+
+/--
+info: Trust assumptions used by VeriTile.TileLang.Scale.Cursor.multimemStPlan_rank_mismatch_refused:
+  none
+-/
+#guard_msgs in #print_trust_assumptions VeriTile.TileLang.Scale.Cursor.multimemStPlan_rank_mismatch_refused
+
+/--
+info: Trust assumptions used by VeriTile.TileLang.Scale.Cursor.multimemStPlan_rank_mismatch_error:
+  none
+-/
+#guard_msgs in #print_trust_assumptions VeriTile.TileLang.Scale.Cursor.multimemStPlan_rank_mismatch_error
+
+/--
+info: Trust assumptions used by VeriTile.Tests.TileScaleCursorMultimem.neg_st_rank_mismatch_refused:
+  none
+-/
+#guard_msgs in #print_trust_assumptions VeriTile.Tests.TileScaleCursorMultimem.neg_st_rank_mismatch_refused
+
+/--
+info: Trust assumptions used by VeriTile.Tests.TileScaleCursorMultimem.pos_st_same_rank_scalar_indexed:
+  none
+-/
+#guard_msgs in #print_trust_assumptions VeriTile.Tests.TileScaleCursorMultimem.pos_st_same_rank_scalar_indexed
 
 end VeriTile.Tests.TileScaleCursorMultimem
