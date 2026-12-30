@@ -22,7 +22,9 @@ composing the 8 cuts already landed on `fork/main`:
    / `rewrittenLaunchAtWithScale` launch boundary
 8. `PeerCopyCut` (`#3131`): peer-keyword `T.copy` (`src_pe` / `dst_pe` with exactly one remote PE;
    non-peer local `T.copy` is NOT intercepted and remains refused fail-closed via frozen
-   `Cursor.resolveCut`)
+   `Cursor.resolveCut`) and named W6 unscoped refusal for `T.atomic_add` (both statement
+   `.invoke `T.atomic_add _` and assignment `.assign _ (.call `T.atomic_add _)` forms returning
+   `PeerCopyCut.atomicAddRefusal`)
 
 **Strictly additive:** leaves `Cursor.lean`, `CursorNested.lean`, `CursorLoop.lean`,
 `ResolverProgram.lean`, `NestedLaunchAt.lean`, `LaunchRewrite.lean`, every cut module, and every
@@ -31,10 +33,17 @@ frozen definition completely untouched.
 **Weakening & Scope Notes (#2596):**
 - `T.fence_sys()` and `T.fence_gpu()` lower to `.fence .plain` (W6, no standalone `SyncEdge` on
   either side), which is strictly weaker than the pin's `acq_rel` system/device fence.
-- Unmerged cuts (`#3128` `MultimemCut`, `#3139` `Uint32StoreCut`, `#3143` `LocalNormalCopy`) are
-  intentionally NOT included in `landedScaleTable` and remain refused fail-closed by frozen
-  `Cursor.resolveCut` until they land on `main`; they will plug into `ScaleCutTable` cleanly
-  without duplicating the `Cursor` / `Nested` / `Unroll` execution stack. -/
+- Exact frozen agreement is proved in this PR for `Cursor` (`cursorProgramWithScale_eq_program`)
+  and `Nested` (`nestedProgramWithScale_eq_program`). Exact frozen agreement for `Unroll`
+  (`unrollProgramWithScale_eq_program`) is not proved in this PR; footprint soundness
+  (`unrollProgramWithScale_sound`) and frame/determinism (`Unroll.programWithTable_frame`) are
+  proved for `Unroll`.
+- `MultimemCut` (`T.multimem_st`, `T.multimem_ld_reduce`) is intentionally excluded in this PR
+  (added in a separate follow-up commit) and remains refused fail-closed by frozen
+  `Cursor.resolveCut`. Other cuts not yet composed into `landedScaleTable` (such as `#3139`
+  `Uint32StoreCut` and `#3143` `LocalNormalCopy`) are likewise excluded and remain refused
+  fail-closed by frozen `Cursor.resolveCut`; they plug into `ScaleCutTable` cleanly without
+  duplicating the `Cursor` / `Nested` / `Unroll` execution stack. -/
 
 namespace VeriTile.TileLang.Scale
 open Lean VeriTile.Dist VeriTile.TileLang VeriTile.TileLang.Exec
@@ -1974,8 +1983,10 @@ end UnifiedScaleLaunch
 namespace Cursor
 
 /-- Site classifier extending frozen `Cursor.site` with the landed cuts:
-`T.put_block`, `T.get_block`, `T.get_warp`, `T.fence_sys`, `T.fence_gpu`, and peer-keyword
-`T.copy` (`src_pe` / `dst_pe`). Non-peer local `T.copy` delegates unchanged to frozen `Cursor.site`. -/
+`T.put_block`, `T.get_block`, `T.get_warp`, `T.fence_sys`, `T.fence_gpu`, peer-keyword
+`T.copy` (`src_pe` / `dst_pe`), and assignment-form `T.atomic_add` (statement-form
+`.invoke `T.atomic_add _` is already claimed by frozen `Cursor.site`). Non-peer local `T.copy`
+delegates unchanged to frozen `Cursor.site`. -/
 def siteWithScale (signals : List Name) : Statement → Bool
   | .invoke `T.put_block _ => Bool.true
   | .invoke `T.get_block _ => Bool.true
@@ -1985,6 +1996,7 @@ def siteWithScale (signals : List Name) : Statement → Bool
   | .invoke `T.copy args =>
     if PeerCopyCut.isPeerCopyArgs args then Bool.true
     else Cursor.site signals (.invoke `T.copy args)
+  | .assign _ (.call `T.atomic_add _) => Bool.true
   | s => Cursor.site signals s
 
 theorem siteWithScale_putBlock (signals : List Name) (args : List Argument) :
@@ -2007,6 +2019,14 @@ theorem siteWithScale_peerCopy (signals : List Name) {args : List Argument}
     siteWithScale signals (.invoke `T.copy args) = Bool.true := by
   simp [siteWithScale, h]
 
+theorem siteWithScale_atomicAdd (signals : List Name) (args : List Argument) :
+    siteWithScale signals (.invoke `T.atomic_add args) = Bool.true := by
+  simp [siteWithScale, Cursor.site]
+
+theorem siteWithScale_atomicAdd_assign (signals : List Name) (lhs : Place)
+    (args : List Argument) :
+    siteWithScale signals (.assign lhs (.call `T.atomic_add args)) = Bool.true := rfl
+
 theorem siteWithScale_superset (signals : List Name) (s : Statement)
     (h : Cursor.site signals s = Bool.true) : siteWithScale signals s = Bool.true := by
   cases s with
@@ -2026,6 +2046,13 @@ theorem siteWithScale_superset (signals : List Name) (s : Statement)
                 by_cases hp : PeerCopyCut.isPeerCopyArgs args = Bool.true <;>
                   simp [siteWithScale, hp, h]
               · simpa [siteWithScale, h1, h2, h3, h4, h5, h6] using h
+  | assign lhs rhs =>
+    cases rhs with
+    | call fn args =>
+      by_cases h7 : fn = `T.atomic_add
+      · subst h7; rfl
+      · simpa [siteWithScale, h7] using h
+    | _ => exact h
   | _ => exact h
 
 theorem siteWithScale_loop_false (signals : List Name) (bs : List Name) (it : Name)
@@ -2034,7 +2061,8 @@ theorem siteWithScale_loop_false (signals : List Name) (bs : List Name) (it : Na
 
 /-- Strictly-disjoint unified cut resolver composing the 8 cuts landed on
 `fork/main`: `PutBlockCut`, `GetBlockCut`, `GetWarpCut`, `FenceSysCut`, `PeerCopyCut` (strictly
-peer-keyword `T.copy` with `src_pe`/`dst_pe`), and `Uint32GuardCut` -> frozen `Cursor.resolveCut`.
+peer-keyword `T.copy` with `src_pe`/`dst_pe`, plus named W6 unscoped refusal for `T.atomic_add`
+in both statement and assignment forms), and `Uint32GuardCut` -> frozen `Cursor.resolveCut`.
 Non-peer local `T.copy` delegates to frozen `Cursor.resolveCut` (refused fail-closed until `#3143`
 `LocalNormalCopy` lands). -/
 noncomputable def resolveCutWithScale (q : Cursor) (s : Statement) (a : Agent)
@@ -2049,6 +2077,7 @@ noncomputable def resolveCutWithScale (q : Cursor) (s : Statement) (a : Agent)
   | .invoke `T.copy args =>
     if PeerCopyCut.isPeerCopyArgs args then q.resolvePeerCopy s a args
     else q.resolveCutWithUint32Guard s a layout
+  | .invoke `T.atomic_add _ | .assign _ (.call `T.atomic_add _) => resolveAtomicAddRefusal
   | _ => q.resolveCutWithUint32Guard s a layout
 
 end Cursor
@@ -2158,6 +2187,20 @@ theorem resolveCutWithScale_peerCopy_error {q : Cursor} {args : List Argument} {
     q.resolveCutWithScale (.invoke `T.copy args) a layout = .error e := by
   rw [resolveCutWithScale_peerCopy q a layout h, herr]
 
+/-- Exact named W6 unscoped-atomic refusal for statement-form `T.atomic_add` in
+`resolveCutWithScale` (matching `#3131` `PeerCopyCut`, never falling back to frozen `Cursor`). -/
+theorem resolveCutWithScale_atomicAdd (q : Cursor) (args : List Argument) (a : Agent)
+    (layout : Addr → Option Frontend.SignalRegion.Reading) :
+    q.resolveCutWithScale (.invoke `T.atomic_add args) a layout =
+      .error PeerCopyCut.atomicAddRefusal := rfl
+
+/-- Exact named W6 unscoped-atomic refusal for assignment-form `old = T.atomic_add(...)` in
+`resolveCutWithScale` (matching `#3131` `PeerCopyCut`, never falling back to frozen `Cursor`). -/
+theorem resolveCutWithScale_atomicAdd_assign (q : Cursor) (lhs : Place) (args : List Argument)
+    (a : Agent) (layout : Addr → Option Frontend.SignalRegion.Reading) :
+    q.resolveCutWithScale (.assign lhs (.call `T.atomic_add args)) a layout =
+      .error PeerCopyCut.atomicAddRefusal := rfl
+
 /-- Non-peer local `T.copy` (no `src_pe`/`dst_pe`) is NOT intercepted by
 `PeerCopyCut` and delegates directly to frozen `Cursor.resolveCut`. -/
 theorem resolveCutWithScale_localCopy_fallback (q : Cursor) {args : List Argument} (a : Agent)
@@ -2167,9 +2210,10 @@ theorem resolveCutWithScale_localCopy_fallback (q : Cursor) {args : List Argumen
       q.resolveCut (.invoke `T.copy args) a layout := by
   simp [Cursor.resolveCutWithScale, Cursor.resolveCutWithUint32Guard, h]
 
-/-- Predicate identifying the 6 direct invoke cut heads handled explicitly in
+/-- Predicate identifying the landed direct cut heads handled explicitly in
 `resolveCutWithScale`: `T.put_block`, `T.get_block`, `T.get_warp`, `T.fence_sys`, `T.fence_gpu`,
-and peer-keyword `T.copy` (`src_pe` / `dst_pe`). -/
+peer-keyword `T.copy` (`src_pe` / `dst_pe`), and `T.atomic_add` (both statement and assignment
+forms). -/
 def isLandedInvokeCut : Statement → Bool
   | .invoke `T.put_block _ => Bool.true
   | .invoke `T.get_block _ => Bool.true
@@ -2177,10 +2221,13 @@ def isLandedInvokeCut : Statement → Bool
   | .invoke `T.fence_sys _ => Bool.true
   | .invoke `T.fence_gpu _ => Bool.true
   | .invoke `T.copy args => PeerCopyCut.isPeerCopyArgs args
+  | .invoke `T.atomic_add _ => Bool.true
+  | .assign _ (.call `T.atomic_add _) => Bool.true
   | _ => Bool.false
 
 /-- Exact fallback to `Cursor.resolveCutWithUint32Guard` on any statement whose
-head is none of `{T.put_block, T.get_block, T.get_warp, T.fence_sys, T.fence_gpu, peer T.copy}`. -/
+head is none of `{T.put_block, T.get_block, T.get_warp, T.fence_sys, T.fence_gpu, peer T.copy,
+T.atomic_add (statement or assignment)}`. -/
 theorem resolveCutWithScale_uint32Guard_fallback (q : Cursor) (s : Statement) (a : Agent)
     (layout : Addr → Option Frontend.SignalRegion.Reading)
     (h : isLandedInvokeCut s = Bool.false) :
@@ -2202,7 +2249,16 @@ theorem resolveCutWithScale_uint32Guard_fallback (q : Cursor) (s : Statement) (a
                 have hp : PeerCopyCut.isPeerCopyArgs args = Bool.false := by
                   simpa [isLandedInvokeCut] using h
                 simp [Cursor.resolveCutWithScale, hp]
-              · unfold Cursor.resolveCutWithScale; simp [h1, h2, h3, h4, h5, h6]
+              · by_cases h7 : fn = `T.atomic_add
+                · subst h7; simp [isLandedInvokeCut] at h
+                · unfold Cursor.resolveCutWithScale; simp [h1, h2, h3, h4, h5, h6, h7]
+  | assign lhs rhs =>
+    cases rhs with
+    | call fn args =>
+      by_cases h7 : fn = `T.atomic_add
+      · subst h7; simp [isLandedInvokeCut] at h
+      · unfold Cursor.resolveCutWithScale; simp [h7]
+    | _ => rfl
   | _ => rfl
 
 /-- Non-fallback exact refusal preservation for `Uint32GuardCut` branch guards. -/
@@ -2224,8 +2280,8 @@ theorem resolveCutWithScale_uint32Guard_while_error {q : Cursor} {c : Value}
   simp only [Cursor.resolveCutWithScale, Cursor.resolveCutWithUint32Guard, hg, herr]
 
 /-- Exact fallback to frozen `Cursor.resolveCut` on any statement that is neither
-one of the 5 landed invoke cuts nor an explicit `uint32 -> int32` cast guard (preserving exact
-frozen refusals, including all unmerged cuts). -/
+one of the landed direct cuts (`isLandedInvokeCut`) nor an explicit `uint32 -> int32` cast guard
+(preserving exact frozen refusals for excluded cuts). -/
 theorem resolveCutWithScale_frozen_fallback (q : Cursor) (s : Statement) (a : Agent)
     (layout : Addr → Option Frontend.SignalRegion.Reading)
     (hinv : isLandedInvokeCut s = Bool.false)
@@ -2234,9 +2290,9 @@ theorem resolveCutWithScale_frozen_fallback (q : Cursor) (s : Statement) (a : Ag
   rw [resolveCutWithScale_uint32Guard_fallback q s a layout hinv]
   exact q.resolveCutWithUint32Guard_of_not_hasUint32Guard s a layout hu32
 
-/-- Exact refusal preservation for frozen `Cursor.resolveCut` statements
-(including still-unmerged cuts such as `T.multimem_ld_reduce`, `T.multimem_st`, `T.atomic_add`,
-and non-peer local `T.copy`). -/
+/-- Exact refusal preservation for frozen `Cursor.resolveCut` statements (including
+cuts excluded in this PR, such as `T.multimem_ld_reduce` and `T.multimem_st` — added in a separate
+follow-up commit — and non-peer local `T.copy`). -/
 theorem resolveCutWithScale_frozen_error {q : Cursor} {s : Statement} {a : Agent}
     {layout : Addr → Option Frontend.SignalRegion.Reading} {e : String}
     (hinv : isLandedInvokeCut s = Bool.false)
@@ -2319,8 +2375,9 @@ theorem resolveCutWithScale_peerCopy_no_syncEdge {q : Cursor} {a a' : Agent}
   rw [resolveCutWithScale_peerCopy q a layout hp] at h
   exact Cursor.resolvePeerCopy_no_syncEdge h
 
-/-- Combined W1/W6 no-`SyncEdge` preservation across all 6 landed invoke cuts
-(`T.put_block`, `T.get_block`, `T.get_warp`, `T.fence_sys`, `T.fence_gpu`, and peer `T.copy`). -/
+/-- Combined W1/W6 no-`SyncEdge` preservation across all landed direct cuts
+(`T.put_block`, `T.get_block`, `T.get_warp`, `T.fence_sys`, `T.fence_gpu`, peer `T.copy`, and
+`T.atomic_add` statement/assignment forms, which always refuse fail-closed and emit no event). -/
 theorem resolveCutWithScale_landed_no_syncEdge {q : Cursor} {s : Statement} {a : Agent}
     {layout : Addr → Option Frontend.SignalRegion.Reading}
     {hd : Emission} {ms : List Emission}
@@ -2360,7 +2417,18 @@ theorem resolveCutWithScale_landed_no_syncEdge {q : Cursor} {s : Statement} {a :
                     simpa [isLandedInvokeCut] using hinv
                   obtain ⟨rfl, hcas, rfl, -, hns⟩ := resolveCutWithScale_peerCopy_no_syncEdge hp h
                   exact ⟨rfl, rfl, hcas, hns⟩
-                · simp [isLandedInvokeCut, h1, h2, h3, h4, h5, h6] at hinv
+                · by_cases h7 : fn = `T.atomic_add
+                  · subst h7
+                    simp [Cursor.resolveCutWithScale, Cursor.resolveAtomicAddRefusal] at h
+                  · simp [isLandedInvokeCut, h1, h2, h3, h4, h5, h6, h7] at hinv
+    | assign lhs rhs =>
+      cases rhs with
+      | call fn args =>
+        by_cases h7 : fn = `T.atomic_add
+        · subst h7
+          simp [Cursor.resolveCutWithScale, Cursor.resolveAtomicAddRefusal] at h
+        · simp [isLandedInvokeCut, h7] at hinv
+      | _ => simp [isLandedInvokeCut] at hinv
     | _ => simp [isLandedInvokeCut] at hinv
 
 private theorem resolveUint32GuardCut_scoped {q : Cursor} {s : Statement} {a : Agent}
@@ -2456,7 +2524,20 @@ theorem landedScaleTable_sound : landedScaleTable.Sound where
                     change q.resolveCutWithScale (.invoke `T.copy args) a layout = .ok n at hok
                     rw [resolveCutWithScale_peerCopy q a layout hp] at hok
                     exact Cursor.resolvePeerCopy_scoped hs hok
-                  · simp [isLandedInvokeCut, h1, h2, h3, h4, h5, h6] at hinv
+                  · by_cases h7 : fn = `T.atomic_add
+                    · subst h7
+                      change q.resolveCutWithScale (.invoke `T.atomic_add args) a layout = .ok n at hok
+                      simp [Cursor.resolveCutWithScale, Cursor.resolveAtomicAddRefusal] at hok
+                    · simp [isLandedInvokeCut, h1, h2, h3, h4, h5, h6, h7] at hinv
+      | assign lhs rhs =>
+        cases rhs with
+        | call fn args =>
+          by_cases h7 : fn = `T.atomic_add
+          · subst h7
+            change q.resolveCutWithScale (.assign lhs (.call `T.atomic_add args)) a layout = .ok n at hok
+            simp [Cursor.resolveCutWithScale, Cursor.resolveAtomicAddRefusal] at hok
+          · simp [isLandedInvokeCut, h7] at hinv
+        | _ => simp [isLandedInvokeCut] at hinv
       | _ => simp [isLandedInvokeCut] at hinv
     · have hinvF : isLandedInvokeCut s = Bool.false := by
         cases hc : isLandedInvokeCut s <;> simp_all
@@ -2486,13 +2567,13 @@ theorem landedScaleTable_sound : landedScaleTable.Sound where
 
 /-! ### Exact Frozen Agreement Predicate & Theorems for `landedScaleTable` -/
 
-/-- Statement contains none of the landed extension cuts or explicit
-`uint32 -> int32` cast guards. -/
+/-- Statement contains none of the landed extension cuts (including `T.atomic_add`
+statement and assignment forms) or explicit `uint32 -> int32` cast guards. -/
 def noScaleExtAtom (s : Statement) : Prop :=
   isLandedInvokeCut s = Bool.false ∧ Uint32GuardCut.hasUint32Guard s = Bool.false
 
-/-- Statement list contains none of the landed extension cuts or explicit
-`uint32 -> int32` cast guards at any AST depth. -/
+/-- Statement list contains none of the landed extension cuts (including `T.atomic_add`
+statement and assignment forms) or explicit `uint32 -> int32` cast guards at any AST depth. -/
 abbrev noScaleExtList (ss : List Statement) : Prop := allStmtsL noScaleExtAtom ss
 
 private theorem siteWithScale_eq_site_of_noScaleExt (signals : List Name) {s : Statement}
@@ -2516,6 +2597,13 @@ private theorem siteWithScale_eq_site_of_noScaleExt (signals : List Name) {s : S
                   simpa [isLandedInvokeCut] using hinv
                 simp [Cursor.siteWithScale, hp]
               · unfold Cursor.siteWithScale; simp [h1, h2, h3, h4, h5, h6]
+  | assign lhs rhs =>
+    cases rhs with
+    | call fn args =>
+      by_cases h7 : fn = `T.atomic_add
+      · subst h7; simp [isLandedInvokeCut] at hinv
+      · unfold Cursor.siteWithScale; simp [h7]
+    | _ => rfl
   | _ => rfl
 
 /-! ### Concrete `Scale` Instantiations (`*WithScale`) -/

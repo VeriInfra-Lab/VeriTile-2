@@ -3,7 +3,7 @@ import VeriTile.TileLang.Scale.UnifiedScaleLaunch
 import VeriTile.Dist.Meta.PrintTrustAssumptions
 
 /-! TileScale (#2596): Concrete mixed-cut positive witnesses, metatheorem instantiations,
-per-cut fail-closed non-fallback negative controls, unmerged-cut refusal checks, and axiom/trust
+per-cut fail-closed non-fallback negative controls, excluded-cut refusal checks, and axiom/trust
 audits for `VeriTile.TileLang.Scale.UnifiedScaleLaunch`:
 
 - **Mixed-cut positive witnesses (multiple cuts composed in one program/launch)**:
@@ -34,8 +34,13 @@ audits for `VeriTile.TileLang.Scale.UnifiedScaleLaunch`:
   6. Bad peer-keyword `T.copy` (`dst_pe=-1` / no remote PE -> `PeerCopyCut.noRemotePeRefusal`,
      CTA agent -> `"peer copy needs a thread agent"`, unaligned offset ->
      `"peer copy offset is not 16-byte aligned"`).
-  7. Still-unmerged cuts (`T.multimem_ld_reduce`, `T.multimem_st`, `T.atomic_add`, non-peer local
-     `T.copy`) -> refused fail-closed via frozen `Cursor.resolveCut`. -/
+  7. Landed `#3131` `PeerCopyCut` `T.atomic_add` refusal (statement `.invoke `T.atomic_add _` with
+     or without `dst_pe`, and assignment `.assign _ (.call `T.atomic_add _)`) -> exact
+     `PeerCopyCut.atomicAddRefusal` through both `Cursor.resolveCutWithScale` and
+     `UnifiedScaleLaunch.cutAfterWithScale`.
+  8. Excluded cuts (`T.multimem_ld_reduce` and `T.multimem_st` excluded in this PR and added in a
+     separate follow-up commit; non-peer local `T.copy`) -> refused fail-closed via frozen
+     `Cursor.resolveCut`. -/
 
 namespace VeriTile.Tests.TileScaleUnifiedScaleLaunch
 open Lean VeriTile.Dist VeriTile.TileLang VeriTile.TileLang.Exec VeriTile.TileLang.Scale
@@ -615,32 +620,66 @@ theorem neg_peerCopy_nonFallback :
       .error "peer copy offset is not 16-byte aligned" := by
   exact ⟨by rfl', by rfl', by rfl', by rfl'⟩
 
-/-- Neg 7 (Still-unmerged cuts intentionally excluded and refused fail-closed):
-`T.multimem_ld_reduce`, `T.multimem_st`, `T.atomic_add`, and non-peer local `T.copy` are NOT
-handled by `isLandedInvokeCut`, delegate directly to frozen `Cursor.resolveCut`, and are refused
-fail-closed. -/
-theorem neg_unmerged_cuts_refused :
+/-- Neg 7 (`PeerCopyCut`, `#3131`, W6 unscoped `T.atomic_add`): both statement form
+(`.invoke `T.atomic_add _`, with or without `dst_pe`) and assignment form
+(`.assign _ (.call `T.atomic_add _)`) are handled by `resolveCutWithScale` and `cutAfterWithScale`
+with the exact named refusal `PeerCopyCut.atomicAddRefusal` (never falling back to frozen
+`Cursor.resolveCut`). -/
+theorem neg_atomicAdd_nonFallback :
+    let sAtomicAdd : Statement :=
+      .invoke `T.atomic_add [.pos (.index `sig_u32 [.atIndex (.integer 0)]), .pos (.integer 1)]
+    let sAtomicAddDstPe : Statement :=
+      .invoke `T.atomic_add
+        [.pos (.index `sig_u32 [.atIndex (.integer 0)]), .pos (.integer 1),
+         .keyword `dst_pe (.ident `peer_rank)]
+    let sAtomicAddAssign : Statement :=
+      .assign (.variable `old)
+        (.call `T.atomic_add [.pos (.index `sig_u32 [.atIndex (.integer 0)]), .pos (.integer 1)])
+    let expected : String :=
+      "T.atomic_add is unscoped (W6, Rows.TileScale.atomic_add); use scoped T.atom_add"
+    PeerCopyCut.atomicAddRefusal = expected ∧
+    UnifiedScaleLaunch.isLandedInvokeCut sAtomicAdd = Bool.true ∧
+    UnifiedScaleLaunch.isLandedInvokeCut sAtomicAddAssign = Bool.true ∧
+    Cursor.siteWithScale [`signal_buf] sAtomicAdd = Bool.true ∧
+    Cursor.siteWithScale [`signal_buf] sAtomicAddAssign = Bool.true ∧
+    (emptyCursor 32).resolveCutWithScale sAtomicAdd (.thread cta1 0 0) int32Layout =
+      .error PeerCopyCut.atomicAddRefusal ∧
+    (emptyCursor 32).resolveCutWithScale sAtomicAddDstPe (.thread cta1 0 0) int32Layout =
+      .error PeerCopyCut.atomicAddRefusal ∧
+    (emptyCursor 32).resolveCutWithScale sAtomicAddAssign (.thread cta1 0 0) int32Layout =
+      .error PeerCopyCut.atomicAddRefusal ∧
+    UnifiedScaleLaunch.cutAfterWithScale (threadWorker 0)
+        (Cursor.start (baseFrame 32) [sAtomicAdd] [`signal_buf]) int32Layout (baseFrame 32) =
+      .error PeerCopyCut.atomicAddRefusal ∧
+    UnifiedScaleLaunch.cutAfterWithScale (threadWorker 0)
+        (Cursor.start (baseFrame 32) [sAtomicAddDstPe] [`signal_buf]) int32Layout (baseFrame 32) =
+      .error PeerCopyCut.atomicAddRefusal ∧
+    UnifiedScaleLaunch.cutAfterWithScale (threadWorker 0)
+        (Cursor.start (baseFrame 32) [sAtomicAddAssign] [`signal_buf]) int32Layout (baseFrame 32) =
+      .error PeerCopyCut.atomicAddRefusal := by
+  exact ⟨rfl, rfl, rfl, rfl, rfl, by rfl', by rfl', by rfl', by rfl', by rfl', by rfl'⟩
+
+/-- Neg 8 (Excluded cuts refused fail-closed via frozen `Cursor.resolveCut`):
+`T.multimem_ld_reduce` and `T.multimem_st` (excluded in this PR; added in a separate follow-up
+commit) and non-peer local `T.copy` are NOT handled by `isLandedInvokeCut`, delegate directly to
+frozen `Cursor.resolveCut`, and are refused fail-closed. -/
+theorem neg_excluded_cuts_refused :
     let sMultimemLd : Statement :=
       .invoke `T.multimem_ld_reduce [.pos (.ident `a), .pos (.ident `b)]
     let sMultimemSt : Statement :=
       .invoke `T.multimem_st [.pos (.ident `a), .pos (.ident `b)]
-    let sAtomicAdd : Statement :=
-      .invoke `T.atomic_add [.pos (.index `sig_u32 [.atIndex (.integer 0)]), .pos (.integer 1)]
     let sLocalCopy : Statement :=
       .invoke `T.copy [.pos (.ident `a), .pos (.ident `b)]
     UnifiedScaleLaunch.isLandedInvokeCut sMultimemLd = Bool.false ∧
     UnifiedScaleLaunch.isLandedInvokeCut sMultimemSt = Bool.false ∧
-    UnifiedScaleLaunch.isLandedInvokeCut sAtomicAdd = Bool.false ∧
     UnifiedScaleLaunch.isLandedInvokeCut sLocalCopy = Bool.false ∧
     Cursor.siteWithScale [`signal_buf] sMultimemLd = Bool.true ∧
     Cursor.siteWithScale [`signal_buf] sMultimemSt = Bool.true ∧
-    Cursor.siteWithScale [`signal_buf] sAtomicAdd = Bool.true ∧
     Cursor.siteWithScale [`signal_buf] sLocalCopy = Bool.false ∧
     ((emptyCursor 32).resolveCutWithScale sMultimemLd (.thread cta1 0 0) int32Layout).isOk = Bool.false ∧
     ((emptyCursor 32).resolveCutWithScale sMultimemSt (.thread cta1 0 0) int32Layout).isOk = Bool.false ∧
-    ((emptyCursor 32).resolveCutWithScale sAtomicAdd (.thread cta1 0 0) int32Layout).isOk = Bool.false ∧
     ((emptyCursor 32).resolveCutWithScale sLocalCopy (.thread cta1 0 0) int32Layout).isOk = Bool.false := by
-  exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, by rfl', by rfl', by rfl', by rfl'⟩
+  exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, by rfl', by rfl', by rfl'⟩
 
 /-! ## 8. Axiom & Trust-Assumption Audits -/
 
@@ -673,6 +712,8 @@ theorem neg_unmerged_cuts_refused :
 #axiomsClean VeriTile.TileLang.Scale.UnifiedScaleLaunch.resolveCutWithScale_peerCopy
 #axiomsClean VeriTile.TileLang.Scale.UnifiedScaleLaunch.resolveCutWithScale_peerCopy_error
 #axiomsClean VeriTile.TileLang.Scale.UnifiedScaleLaunch.resolveCutWithScale_peerCopy_no_syncEdge
+#axiomsClean VeriTile.TileLang.Scale.UnifiedScaleLaunch.resolveCutWithScale_atomicAdd
+#axiomsClean VeriTile.TileLang.Scale.UnifiedScaleLaunch.resolveCutWithScale_atomicAdd_assign
 #axiomsClean VeriTile.TileLang.Scale.UnifiedScaleLaunch.resolveCutWithScale_localCopy_fallback
 #axiomsClean VeriTile.TileLang.Scale.UnifiedScaleLaunch.resolveCutWithScale_uint32Guard_fallback
 #axiomsClean VeriTile.TileLang.Scale.UnifiedScaleLaunch.resolveCutWithScale_uint32Guard_branch_error
@@ -704,7 +745,8 @@ theorem neg_unmerged_cuts_refused :
 #axiomsClean VeriTile.Tests.TileScaleUnifiedScaleLaunch.neg_fenceSys_nonFallback
 #axiomsClean VeriTile.Tests.TileScaleUnifiedScaleLaunch.neg_uint32Guard_overflow_nonFallback
 #axiomsClean VeriTile.Tests.TileScaleUnifiedScaleLaunch.neg_peerCopy_nonFallback
-#axiomsClean VeriTile.Tests.TileScaleUnifiedScaleLaunch.neg_unmerged_cuts_refused
+#axiomsClean VeriTile.Tests.TileScaleUnifiedScaleLaunch.neg_atomicAdd_nonFallback
+#axiomsClean VeriTile.Tests.TileScaleUnifiedScaleLaunch.neg_excluded_cuts_refused
 
 /--
 info: Trust assumptions used by VeriTile.TileLang.Scale.UnifiedScaleLaunch.resolveCutWithScale_peerCopy_no_syncEdge:
@@ -761,9 +803,27 @@ info: Trust assumptions used by VeriTile.Tests.TileScaleUnifiedScaleLaunch.pos_r
 #guard_msgs in #print_trust_assumptions VeriTile.Tests.TileScaleUnifiedScaleLaunch.pos_rewrittenLaunch_cast_getBlock_fenceSys
 
 /--
-info: Trust assumptions used by VeriTile.Tests.TileScaleUnifiedScaleLaunch.neg_unmerged_cuts_refused:
+info: Trust assumptions used by VeriTile.TileLang.Scale.UnifiedScaleLaunch.resolveCutWithScale_atomicAdd:
   none
 -/
-#guard_msgs in #print_trust_assumptions VeriTile.Tests.TileScaleUnifiedScaleLaunch.neg_unmerged_cuts_refused
+#guard_msgs in #print_trust_assumptions VeriTile.TileLang.Scale.UnifiedScaleLaunch.resolveCutWithScale_atomicAdd
+
+/--
+info: Trust assumptions used by VeriTile.TileLang.Scale.UnifiedScaleLaunch.resolveCutWithScale_atomicAdd_assign:
+  none
+-/
+#guard_msgs in #print_trust_assumptions VeriTile.TileLang.Scale.UnifiedScaleLaunch.resolveCutWithScale_atomicAdd_assign
+
+/--
+info: Trust assumptions used by VeriTile.Tests.TileScaleUnifiedScaleLaunch.neg_atomicAdd_nonFallback:
+  none
+-/
+#guard_msgs in #print_trust_assumptions VeriTile.Tests.TileScaleUnifiedScaleLaunch.neg_atomicAdd_nonFallback
+
+/--
+info: Trust assumptions used by VeriTile.Tests.TileScaleUnifiedScaleLaunch.neg_excluded_cuts_refused:
+  none
+-/
+#guard_msgs in #print_trust_assumptions VeriTile.Tests.TileScaleUnifiedScaleLaunch.neg_excluded_cuts_refused
 
 end VeriTile.Tests.TileScaleUnifiedScaleLaunch
