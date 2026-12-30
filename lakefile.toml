@@ -1017,6 +1017,7 @@ globs = [
   "tests.lean.TileScaleCursorGetBlock",
   "tests.lean.TileScaleCursorGetWarp",
   "tests.lean.TileScaleThreadReturn",
+  "tests.lean.TileScaleThreadReturnLaunch",
   "tests.lean.TileScaleScalarRewrite",
   "tests.lean.TileScaleLoopControl",
   "tests.lean.TileScaleArgs",

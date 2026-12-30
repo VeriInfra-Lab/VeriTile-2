@@ -13,8 +13,11 @@ metatheorem instantiations, and negative controls for `GetBlockCut`, `GetBlockCu
   peer-rank pull (`src_pe=peer_rank`), local pull (`src_pe=-1` literal and omitted `src_pe`),
   self-rank pull, and arithmetic `getBlockSize` folding (`M_PER_RANK * K`, `EXPERTS_PER_RANK + 1`).
 - **Pinned `71e71457` call shapes**: `FixedAGPull` (keyword args, same buffer name across
-  distinct ranks), `D2Exchange` (4 positional args), and `D5Reduce` (remote global `src` to
-  local CTA shared `peer_stage` `dst`).
+  distinct ranks), `D2Exchange` (4 positional args with non-zero offsets), and `D5Reduce`
+  (4 positional args, remote global `src` to local CTA shared `peer_stage` `dst`; instantiated at
+  tile origin `[0, 0]` to check the shared-destination call shape, while non-zero aligned offsets
+  are exercised in `d2_exchange_shape`/`get_block_thread1` and proved symbolically in
+  `getBlock_pair_fp32_symbolic`).
 - **Program & launch layers**: `Cursor.programWithGetBlock`, `Nested.programWithGetBlock`,
   `Nested.threadLaunchWithGetBlock`, `Unroll.programWithGetBlock`,
   `Unroll.threadLaunchWithGetBlock`, and `resolveCutWithBlockTransfer`.
@@ -227,7 +230,12 @@ theorem d2_exchange_shape :
   rfl'
 
 /-- `D5Reduce` call shape: 4 positional arguments pulling `BLOCK_M * BLOCK_N = 2` elements from
-remote global `symm_reduce_buffer` on rank 2 into local CTA shared staging buffer `peer_stage`. -/
+remote global `symm_reduce_buffer` on rank 2 into local CTA shared staging buffer `peer_stage`.
+The reference `D5Reduce` source index `[m_tile * BLOCK_M, col_base + n_tile * BLOCK_N]` is
+instantiated at tile origin `[0, 0]` (`m_tile = 0, col_base = 0, n_tile = 0`) because this test
+targets the 4-argument shared-destination call shape and CTA-shared destination mapping; non-zero
+aligned source/destination offsets are checked in `d2_exchange_shape` and `get_block_thread1` and
+proved symbolically in `getBlock_pair` / `getBlock_pair_fp32_symbolic`. -/
 theorem d5_reduce_shared_dst_shape :
     let stmt : Statement := .invoke `T.get_block
       [.pos (addr2 `symm_reduce_buffer (.integer 0) (.integer 0)),
