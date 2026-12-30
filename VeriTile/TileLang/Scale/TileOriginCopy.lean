@@ -9,7 +9,8 @@ import VeriTile.Dist.Meta.PrintTrustAssumptions
 ## Pin grounding (`tile-ai/tilescale@71e7145` / TileLang `35850c06`)
 
 At `tilelang/language/copy_op.py:17-51` (`_normalize_copy_regions`) and
-`tilelang/utils/language.py:219-232` (`to_buffer_region`), a local `T.copy` where one side is a
+`tilelang/utils/language.py:220-233` at `tilescale@71e7145` (lines 219-232 at TileLang `35850c06`,
+`to_buffer_region`), a local `T.copy` where one side is a
 point-indexed buffer expression `buf[i_0, ..., i_{d-1}]` (all point subscripts, no slices) and the
 other side is a whole buffer identifier `tile` derives the missing extents from `tile.shape` and
 selects the half-open slice `[i_0 : i_0 + tile.shape[0], ..., i_{d-1} : i_{d-1} + tile.shape[d-1]]`

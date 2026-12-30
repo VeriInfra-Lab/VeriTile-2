@@ -15,7 +15,7 @@ This module is independent of `swizzle_2d` (`[8]`). The frames and launch argume
 the following explicit hand-written parts:
 - **Factory bindings (`k19Bindings`, `k19SmallBindings`):** hand-supplied concrete factory
   arguments (`M = 512, N = 256, K = 128, num_local_rank = 2, block_M = 128, block_N = 128,
-  block_K = 32, threads = 128` for full-scale K19; `M = 4, N = 4, K = 8, num_local_rank = 2,
+  block_K = 32, threads = 128` for K19 test shapes; `M = 4, N = 4, K = 8, num_local_rank = 2,
   block_M = 2, block_N = 2, block_K = 2, threads = 128` for the concrete zero-binder witness),
   both preserving default `persistent = False`, `dtype = T.float16`, `accum_dtype = T.float32`.
 - **Hand-supplied tile coordinates (`pid_m`, `pid_n`):** passed directly into the CTA and
@@ -24,6 +24,10 @@ the following explicit hand-written parts:
   (`.fp16`), CTA-shared `A_shared`, `B_shared`, `C_shared` (`.fp16`), CTA fragment `C_local`
   (`.fp32`), and `.nat` (`T.uint32`) `counter_signal_buf`, `scatter_signal_buf` (plus thread-local
   `val` in the per-thread and seam frames).
+- **Thread fill plan (`k19Plan := fun _ => (0, 128, 1)`):** hand-supplied fill plan for per-thread
+  refusal checks (`Ops.threadLibraryAt`, `LocalNormalCopy.threadLibraryWithLocalNormalCopy`). It
+  does not affect the result, because the `.fragment` fill (`T.clear(C_local)`) is refused by
+  buffer scope (`Ops.fillPartitionFragmentRefusal`) without consulting `k19Plan`.
 
 ## Scope, exact first blockers, and additive coverage on contiguous `[12..15]`
 
@@ -59,7 +63,7 @@ the following explicit hand-written parts:
      `T.copy(A[pid_m * block_M, k * block_K], A_shared)`** with
      `.error "tile contract precondition failed"`, because existing `Ops.copySide .tileScale`
      does not expand point-origin tile copies (only `mode == .tileLang` does).
-4. **Additive CTA `TileOriginCopy.ctaLibraryWithTileOriginCopy` — parametric & full-scale
+4. **Additive CTA `TileOriginCopy.ctaLibraryWithTileOriginCopy` — parametric & test-shapes
    contiguous execution of `[12..15]` (`k19_cta_gemm_compute_symbolic`,
    `k19_full_scale_cta_gemm_compute`):**
    - Proves symbolically for arbitrary tile dimensions `(M, N, K, numLocalRank, blockM, blockN,
@@ -70,7 +74,7 @@ the following explicit hand-written parts:
      outside `{A_shared, B_shared, C_local, C_shared}` and the target `C` tile (including all
      other `C` tiles, `A`, `B`, `counter_signal_buf`, and `scatter_signal_buf`), and satisfies
      `Segment.FootprintSound` with zero open `Expr.Scoped` premises.
-   - Instantiates directly to full-scale verbatim K19 `k19GemmCompute` (`512 x 256 x 128`,
+   - Instantiates directly to test-shapes verbatim K19 `k19GemmCompute` (`512 x 256 x 128`,
      `block_M = 128, block_N = 128, block_K = 32`, `kTiles = 2`) extracted from
      `References.program.bind k19Bindings`.
 5. **Concrete zero-binder witness & exact CTA-to-sync-tail seam blocker
@@ -93,7 +97,7 @@ open VeriTile.Triton (MemCell TileDType FloatDType RoundingModel BlockState)
 
 /-! ## Section 1: Exact Verbatim AST Extraction of `[12..15]` from `References.program` -/
 
-/-- Full-scale K19 factory bindings (`M = 512, N = 256, K = 128, num_local_rank = 2,
+/-- Test-shapes K19 factory bindings (`M = 512, N = 256, K = 128, num_local_rank = 2,
 block_M = 128, block_N = 128, block_K = 32, threads = 128`), retaining default
 `persistent = False`, `dtype = T.float16`, and `accum_dtype = T.float32`. -/
 def k19Bindings : Bindings :=
@@ -119,7 +123,7 @@ def k19SmallBindings : Bindings :=
    (`block_K, .integer 2),
    (`threads, .integer 128)]
 
-/-- Bound full-scale K19 `Program`. -/
+/-- Bound test-shapes K19 `Program`. -/
 def k19BoundProg : Program :=
   match program.bind k19Bindings with
   | .ok p => p
@@ -168,7 +172,7 @@ def k19GemmComputeShape (K numLocalRank blockM blockN blockK : Nat) : List State
       .pos (.index `C [.atIndex (.binary .mul (.ident `pid_m) (.integer blockM)),
                        .atIndex (.binary .mul (.ident `pid_n) (.integer blockN))])]]
 
-/-- Exact verbatim AST extraction theorem: both full-scale `k19GemmCompute` and small-tile
+/-- Exact verbatim AST extraction theorem: both test-shapes `k19GemmCompute` and small-tile
 `k19SmallGemmCompute` match `k19GemmComputeShape` by `rfl` and contain zero communication sites. -/
 theorem k19_gemm_compute_extracted :
     program.bind k19Bindings = .ok k19BoundProg ∧
@@ -654,7 +658,7 @@ theorem k19_cta_existing_library_first_blocker
   simp only [k19GemmComputeShape, stmtsFx, Fx.seq, h12, bind, Except.bind]
   rw [show stmtFx w _ origLib = stmtFx w pipeStmt origLib from rfl, h13fail]
 
-/-! ## Section 4: Parametric & Full-Scale Contiguous CTA Execution of Verbatim `[12..15]` -/
+/-! ## Section 4: Parametric & Test-Shapes Contiguous CTA Execution of Verbatim `[12..15]` -/
 
 /-- Exact rounded `.fp16` value loaded from global `A[row, col]` into `A_shared` under `R`. -/
 noncomputable def k19LoadA (R : RoundingModel) (σ : DistState) (r : Rank) (kLocal row col : Nat) : ℝ :=
@@ -1592,7 +1596,7 @@ theorem k19_cta_gemm_compute_symbolic
     cases hp
     exact k19GemmNames_scoped_cta r ctaIdx M N kLocal numLocalRank blockM blockN blockK pidM pidN
 
-/-- Direct instantiation to full-scale verbatim K19 `k19GemmCompute` (`512 x 256 x 128`,
+/-- Direct instantiation to test-shapes verbatim K19 `k19GemmCompute` (`512 x 256 x 128`,
 `num_local_rank = 2`, `block_M = 128`, `block_N = 128`, `block_K = 32`, `kTiles = 2`), extracted
 directly from `References.program.bind k19Bindings`, for arbitrary rank `r`, CTA `ctaIdx`,
 `pidM < 4`, `pidN < 2`, rounding `R`, and initial state `σ`. -/

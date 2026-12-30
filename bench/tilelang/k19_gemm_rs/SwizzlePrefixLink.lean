@@ -38,10 +38,11 @@ hand-supplied `pid_m_`.
     (`Ops.fillPartitionFragmentRefusal`), advancing past `[8]`.
   - Name-based `swizzle_2d` interpretation: `Swizzle2dCut` interprets any `swizzle_2d` call by its
     built-in formula by callee name alone, whatever macro the program defines. For K19,
-    `k19_swizzle_macro_body_eq` (tying `k19MacroBodies` from `References.program.bind k19Bindings`
-    to `swizzle2dMacroStmts 8`) plus `Swizzle2dCut.evalSwizzle2d_eq_macro_steps` connects the two,
-    and the remaining two macro statements (`coords = (pid_m, pid_n); return coords`) are matched
-    by the 2-tuple unpack; macro agreement holds for K19 through those theorems, not in general.
+    `k19_swizzle_macro_body_eq` (tying all 8 statements of `k19MacroBodies` from
+    `References.program.bind k19Bindings` to `swizzle2dMacroStmts 8` followed by
+    `coords = (pid_m, pid_n); return coords`) plus `Swizzle2dCut.evalSwizzle2d_eq_macro_steps`
+    connects the two, with the final two statements matched by the 2-tuple unpack; macro agreement
+    holds for K19 through those theorems, not in general.
 
 ## Summary of proved results
 1. **Verbatim extraction (`k19_bound_body_shape`)**: `k19BoundBody` has 20 statements, `[8]` is
@@ -107,12 +108,15 @@ def k19MacroBodies : List (Lean.Name × List Statement) := match k19BoundProg wi
     | _ => []
   | .error _ => []
 
-/-- Ties K19's pinned `swizzle_2d` macro body (first 6 statements) directly to
-`Swizzle2dCut.swizzle2dMacroStmts 8`; the remaining two statements
-(`coords = (pid_m, pid_n); return coords`) are matched by the 2-tuple unpack. -/
+/-- Ties all 8 statements of K19's pinned `swizzle_2d` macro body directly to
+`Swizzle2dCut.swizzle2dMacroStmts 8` followed by `coords = (pid_m, pid_n); return coords`
+(which are matched by the 2-tuple unpack), pinning prefix, tail, and length (`8`). -/
 theorem k19_swizzle_macro_body_eq :
-    k19MacroBodies.map (fun x => (x.1, x.2.take 6)) =
-      [(`swizzle_2d, Swizzle2dCut.swizzle2dMacroStmts 8)] := by
+    k19MacroBodies =
+      [(`swizzle_2d,
+        Swizzle2dCut.swizzle2dMacroStmts 8 ++
+          [.assign (.variable `coords) (.tuple [.ident `pid_m, .ident `pid_n]),
+           .ret (.ident `coords)])] := by
   rfl'
 
 #axiomsClean k19_swizzle_macro_body_eq
