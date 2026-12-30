@@ -1,3 +1,4 @@
+import VeriTile.TileLang.DSL.ArmBindings
 import VeriTile.TileLang.Exec.Stmt
 
 /-! Execution of a specialized launch in a fixed CTA order (#2594).
@@ -62,6 +63,7 @@ def prepare (p : Program) (rank : Rank) (storage : Name → String := fun n => n
     throw "expected positive specialized thread extents"
   let tensors ← tensorsAt storage rank params pre
   unless (tensors.map Prod.fst ++ ctx.binders).Nodup do throw "duplicate tensor or grid binder"
+  Scale.checkArmBindings (tensors.map Prod.fst ++ ctx.binders) body
   return ⟨grid, ctx.binders, tensors, ← p.allocations, body⟩
 
 private noncomputable def runCta (mode : Mode) (R : RoundingModel) (support : Ops.GemmSupport)

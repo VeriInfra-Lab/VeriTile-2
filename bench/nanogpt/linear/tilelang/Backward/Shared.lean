@@ -145,12 +145,15 @@ private theorem db_launch (R : RoundingModel) (m gn bm bn : Nat) (d : LinearDTyp
   have hp := Nat.zero_lt_of_lt bx.isLt
   unfold Program.execCta Exec.prepare
   rw [dbKernel_accepted, ctx, dbKernel_allocations]
+  have hcb : ∀ (d' : LinearDType) (outer : List Name),
+      Scale.checkArmBindings outer (dbBody m bm bn d' false) = .ok () := by
+    intro d' outer; cases d' <;> exact Scale.checkArmBindings_of_noBranchPlainBinds outer rfl
   cases d <;> (
     simp only [tiles, dbKernel, dbTemplate, Params.preludeOf, Params.readPrelude, tensorsAt, runCta,
       List.all, List.filterMap, List.drop, List.length, List.mapM, List.mapM.loop,
       List.reverse, List.reverseAux, List.zip, List.nil_append,
       grid, beq_self_eq_true, Bool.and_true,
-      ↓reduceIte, bind, Except.bind, pure, Except.pure]
+      ↓reduceIte, hcb, bind, Except.bind, pure, Except.pure]
     simp [hr, hp, hg, List.mapM.loop, List.reverse, List.reverseAux, Exec.region,
       LinearDType.toValue, bind, Except.bind, pure, Except.pure]
     rfl)
@@ -279,11 +282,14 @@ theorem dx_execCta (R : RoundingModel) (gm gn gk bm bn bk stages : Nat) (d : Lin
            (dxLoopBody bm bn bk),
          .invoke `T.copy [.pos (.ident `C_local),.pos (tileSlice2D `dX `by bm `bx bk)]]
       pure after.memory) = Except.ok actual by
+    have hcb : ∀ (d' : LinearDType) (outer : List Name),
+        Scale.checkArmBindings outer (dxBody (gn*bn) bm bn bk stages d' false) = .ok () := by
+      intro d' outer; cases d' <;> exact Scale.checkArmBindings_of_noBranchPlainBinds outer rfl
     cases d <;> (
       simp only [tiles, dxKernel, dxTemplate, Params.preludeOf, Params.readPrelude, tensorsAt, runCta,
         List.all, List.filterMap, List.drop, List.length, List.mapM, List.mapM.loop,
         List.reverse, List.reverseAux, List.zip, List.nil_append, gx, gy, beq_self_eq_true,
-        Bool.and_true, ↓reduceIte, bind, Except.bind, pure, Except.pure]
+        Bool.and_true, ↓reduceIte, hcb, bind, Except.bind, pure, Except.pure]
       simp [hr, xlo, xhi, ylo, yhi, show (`W == `dY) = false from rfl, List.lookup,
         List.mapM.loop, List.reverse, List.reverseAux,
         Exec.region, LinearDType.toValue, bind, Except.bind, pure, Except.pure]
@@ -353,11 +359,14 @@ theorem dw_execCta (R : RoundingModel) (gm gn gk bm bn bk stages : Nat) (d : Lin
            (dwLoopBody bm bn bk),
          .invoke `T.copy [.pos (.ident `C_local),.pos (tileSlice2D `dW `by bn `bx bk)]]
       pure after.memory) = Except.ok actual by
+    have hcb : ∀ (d' : LinearDType) (outer : List Name),
+        Scale.checkArmBindings outer (dwBody (gm*bm) bm bn bk stages d' true) = .ok () := by
+      intro d' outer; cases d' <;> exact Scale.checkArmBindings_of_noBranchPlainBinds outer rfl
     cases d <;> (
       simp only [tiles, dwKernel, dwTemplate, Params.preludeOf, Params.readPrelude, tensorsAt, runCta,
         List.all, List.filterMap, List.drop, List.length, List.mapM, List.mapM.loop,
         List.reverse, List.reverseAux, List.zip, List.nil_append, gx, gy, beq_self_eq_true,
-        Bool.and_true, ↓reduceIte, bind, Except.bind, pure, Except.pure]
+        Bool.and_true, ↓reduceIte, hcb, bind, Except.bind, pure, Except.pure]
       simp [hr, xlo, xhi, ylo, yhi, show (`X == `dY) = false from rfl, List.lookup,
         List.mapM.loop, List.reverse, List.reverseAux,
         Exec.region, LinearDType.toValue, bind, Except.bind, pure, Except.pure]

@@ -546,6 +546,9 @@ private theorem execForward_unfold (R : RoundingModel) (m n : Nat) (hasBias : Bo
   have h1 : decide (0 < s.numRanks) = true := decide_eq_true hr
   have hp : decide (0 < m) = true := decide_eq_true (Nat.zero_lt_of_lt row.isLt)
   have h3 : decide (m ≤ 2 ^ 31) = true := decide_eq_true hm
+  have hcb : ∀ (b : Bool) (outer : List Name),
+      Scale.checkArmBindings outer (forwardBody n b) = .ok () := by
+    intro b outer; cases b <;> exact Scale.checkArmBindings_of_noBranchPlainBinds outer rfl
   cases hasBias <;> (
     simp only [forwardKernel, forwardBiasTemplate, forwardNoBiasTemplate,
       forwardInitNames, forwardInitFixed, reg1, reg2, addr, Exec.region,
@@ -554,7 +557,7 @@ private theorem execForward_unfold (R : RoundingModel) (m n : Nat) (hasBias : Bo
       beq_self_eq_true, Bool.and_true, ↓reduceIte,
       Bool.false_eq_true, List.nil_append, List.cons_append, List.drop,
       List.length, List.mapM, List.mapM.loop, List.reverse, List.reverseAux, List.lookup,
-      List.zip, bind, pure, Except.bind, Except.pure]
+      List.zip, hcb, bind, pure, Except.bind, Except.pure]
     simp [name_str_beq, Expr.denseAxes, List.mapM.loop, List.reverse,
       List.reverseAux, bind, pure, Except.bind, Except.pure])
 

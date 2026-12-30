@@ -154,8 +154,10 @@ theorem scalar_prepare (opt : Bool) (M : Nat) (hM : 0 < M ∧ M ≤ 2^31) :
   have n8 : (`Consts == `Branch) = Bool.false := rfl
   have n9 : (`Consts == `Post) = Bool.false := rfl
   have n10 : (`Consts == `Tau) = Bool.false := rfl
+  have hcb : ∀ b : Bool, Scale.checkArmBindings [`Res, `Branch, `Post, `Tau, `Consts, `Out, `b] (scalarCode b) = .ok () := by
+    intro b; cases b <;> exact Scale.checkArmBindings_of_noBranchPlainBinds _ rfl
   cases opt <;> simp (config := {decide := Bool.true}) [boundScalar, h1, h2, h3, tensorsAt,
-    n1, n2, n3, n4, n5, n6, n7, n8, n9, n10, Exec.region,
+    n1, n2, n3, n4, n5, n6, n7, n8, n9, n10, Exec.region, hcb,
     Expr.denseAxes, Params.preludeOf, Params.readPrelude, scalarTensors, addr, List.lookup,
     List.mapM, List.mapM.loop, bind, pure, Except.bind, Except.pure]
 
@@ -428,10 +430,13 @@ theorem matrix_prepare (opt : Bool) (M S N D iters : Nat) (hM : 0 < M ∧ M ≤ 
   have n8 : (`Consts == `Branch) = Bool.false := rfl
   have n9 : (`Consts == `Post) = Bool.false := rfl
   have n10 : (`Consts == `Tau) = Bool.false := rfl
+  have hcb : ∀ (b : Bool) (outer : List Lean.Name),
+      Scale.checkArmBindings outer (matrixCode b N S D iters) = .ok () := by
+    intro b outer; cases b <;> exact Scale.checkArmBindings_of_noBranchPlainBinds outer rfl
   cases opt <;> simp (config := {decide := Bool.true}) [boundMatrix, h3, tensorsAt,
     n1, n2, n3, n4, n5, n6, n7, n8, n9, n10, Exec.region,
     Expr.denseAxes, Params.preludeOf, Params.readPrelude, matrixTensors, addr, List.lookup,
-    List.mapM, List.mapM.loop, bind, pure, Except.bind, Except.pure]
+    List.mapM, List.mapM.loop, hcb, bind, pure, Except.bind, Except.pure]
 
 section MoreSteps
 open private lookupView read assign binary floatBinary unary negate floats from VeriTile.TileLang.DSL.Expr

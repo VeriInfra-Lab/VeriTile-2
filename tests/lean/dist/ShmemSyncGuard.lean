@@ -98,6 +98,7 @@ import VeriTile.TileLang.Scale.BuilderHome
 import VeriTile.TileLang.Scale.WriteFootprint
 import VeriTile.TileLang.Scale.StepScoped
 import VeriTile.TileLang.Scale.WalkFootprintExtra
+import VeriTile.TileLang.DSL.ArmBindings
 import VeriTile.TileLang.Scale.WarpSyncCut
 import VeriTile.TileLang.Scale.LoopBarrier
 import VeriTile.TileLang.Scale.PutBlockCut

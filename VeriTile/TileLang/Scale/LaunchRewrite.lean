@@ -329,7 +329,9 @@ def launchBody (outer : List Name) (body : List Statement) :
   if (Params.statementsNames body0).contains `T.alloc_var then
     let b ← scopedBody .tileScale outer body0
     return (some b.allocs, hoists b.code)
-  else return (none, hoists body0)
+  else
+    checkArmBindings outer body0
+    return (none, hoists body0)
 
 /-- Each thread runs with the allocations of the Scoped rewrite, if it gave any, with non-`int32`
 uninitialized `T.alloc_var` records normalized to 1-element thread-local allocations
@@ -386,7 +388,8 @@ no `T.alloc_var`. -/
 def preserved (body : List Statement) : Bool :=
   !(Params.statementsNames body).contains `T.alloc_var && Arm.deepL MemCut.storeLexical body &&
     Arm.deepL WaitCut.thresholdLexical body && PutVec.cellFreeL body &&
-    noPowStmts body && !VectorizedDesugar.hasVectorized body
+    noPowStmts body && !VectorizedDesugar.hasVectorized body &&
+    noBranchPlainBindsL body
 
 /-- **Preservation.** Each rewrite is the identity on a body that passes `preserved`, and the
 launch is then `Nested.threadLaunchAt` on the body itself: every start, segment and next event is
@@ -398,10 +401,11 @@ theorem rewrittenLaunchAt_of_preserved {plan : Ops.FillPlan} {env : Dist.Launch 
     rewrittenLaunchAt plan env σ threads outer body signals floats =
       threadLaunchAt plan env σ threads body signals floats := by
   simp only [preserved, Bool.and_eq_true, Bool.not_eq_true'] at h
-  obtain ⟨⟨⟨⟨⟨hv, hs⟩, hw⟩, hc⟩, hp⟩, hvec⟩ := h
+  obtain ⟨⟨⟨⟨⟨⟨hv, hs⟩, hw⟩, hc⟩, hp⟩, hvec⟩, harm⟩ := h
   have hb : launchBody outer body = .ok (none, body) := by
     simp only [launchBody, hp, hvec, Bool.not_false, Bool.and_self, ↓reduceIte, bind, Except.bind,
-      hv, Bool.false_eq_true, if_false, hoists_id hs hw hc]; rfl
+      hv, Bool.false_eq_true, checkArmBindings_of_noBranchPlainBinds outer harm,
+      hoists_id hs hw hc]; rfl
   simp only [rewrittenLaunchAt, hb, withAllocs]
 
 /-! ### Where the rewrites fire -/
