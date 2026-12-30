@@ -3,6 +3,7 @@ import VeriTile.TileLang.Scale.Scoped
 import VeriTile.TileLang.DSL.Syntax
 import VeriTile.TileLang.Ops.GemmSupportConservative
 import VeriTile.Meta.StatementAudit
+import VeriTile.Dist.Meta.PrintTrustAssumptions
 import bench.tilelang.deepep_v1.TokenLoopBarrierExec
 
 /-! # Tests & `≥ 1`-round witnesses for `#3031` F1 (`Scale.LoopBarrier` & `TokenLoopBarrierExec`)
@@ -1508,6 +1509,128 @@ theorem nestedKernelResponsibleRank_no_reading_run (ctx : Exec.Context) (K : Lis
   divergent_body_no_sync_run ctx k25SenderConfig (extractedThreadBody nestedKernelResponsibleRankProgram) K
     nestedKernelInCheckedBodyRefusal (by decide +kernel) s s' _ ex
 
+/-! ## 3c. `T.thread_return()` divergence refusal & uniform positive control (#2596)
+
+`T.thread_return()` under thread-dependent control before or around a barrier causes surviving
+threads to reach the barrier without the returned threads, so `checkLoopBarriers` / `checkL`
+must refuse it with `divergentBarrierRefusal` (and `execBarrierReading` must admit no sync run).
+Under a uniform condition (`if bx == 0: T.thread_return()`), all threads return together or all
+proceed together, so a following CTA barrier stays admitted as the positive control. -/
+
+private def txThreadReturnStmt : Statement :=
+  .branch (.binary .eq (.ident `tx) (.integer 0)) [.invoke `T.thread_return []] []
+
+-- Negative test 1 (core candidate): divergent `T.thread_return()` before CTA `T.sync_threads()`.
+private def divThreadReturnBeforeSyncBody : List Statement :=
+  [.assign (.variable `tx) (.call `T.get_thread_binding []),
+   txThreadReturnStmt,
+   .invoke `T.sync_threads []]
+
+-- Negative test 2 (R1b): divergent `T.thread_return()` nested under a uniform `if True:` branch.
+private def divNestedThreadReturnBeforeSyncBody : List Statement :=
+  [.assign (.variable `tx) (.call `T.get_thread_binding []),
+   .branch (.boolean Bool.true) [txThreadReturnStmt] [],
+   .invoke `T.sync_threads []]
+
+-- Negative test 3 (R1a): divergent `T.thread_return()` inside a loop after a barrier,
+-- plus inside an inner `for` loop before an outer CTA barrier.
+private def divWhileSyncThenThreadReturnBody : List Statement :=
+  [.whileLoop (.boolean Bool.true) [.invoke `T.sync_threads [], txThreadReturnStmt]]
+
+private def divForThreadReturnBeforeSyncBody : List Statement :=
+  [.loop [`i] `T.serial [.pos (.integer 0), .pos (.integer 4)] [txThreadReturnStmt],
+   .invoke `T.sync_threads []]
+
+-- Negative test 4 (R1e): `T.thread_return()` inside a `.role` block before a barrier
+-- (and inside a loop after a barrier).
+private def roleThreadReturnStmt : Statement :=
+  .role (.integer 1) [.invoke `T.thread_return []]
+
+private def divRoleThreadReturnBeforeSyncBody : List Statement :=
+  [roleThreadReturnStmt, .invoke `T.sync_threads []]
+
+private def divWhileSyncThenRoleThreadReturnBody : List Statement :=
+  [.whileLoop (.boolean Bool.true) [.invoke `T.sync_threads [], roleThreadReturnStmt]]
+
+-- Positive control: uniform `if bx == 0: T.thread_return()` before CTA `T.sync_threads()`.
+private def uniBxConfig : BarrierGroupConfig :=
+  { uniformScalars := [`bx] }
+
+private def uniThreadReturnBeforeSyncBody : List Statement :=
+  [.assign (.variable `tx) (.call `T.get_thread_binding []),
+   .branch (.binary .eq (.ident `bx) (.integer 0)) [.invoke `T.thread_return []] [],
+   .invoke `T.sync_threads []]
+
+theorem divThreadReturnBeforeSync_checkLoopBarriers_refused :
+    checkLoopBarriers defaultGroupConfig divThreadReturnBeforeSyncBody =
+      .error divergentBarrierRefusal := by decide +kernel
+
+theorem divThreadReturnBeforeSync_checkL_refused :
+    checkL defaultGroupConfig [] Bool.true divThreadReturnBeforeSyncBody =
+      .error divergentBarrierRefusal := by decide +kernel
+
+theorem divThreadReturnBeforeSync_no_reading_run (ctx : Exec.Context) (K : List Name)
+    (s s' : BarrierState) (ex : Exit) :
+    ¬ Run (execBarrierReading ctx defaultGroupConfig divThreadReturnBeforeSyncBody K).toReading
+      s [.invoke `T.sync_threads []] s' ex :=
+  divergent_body_no_sync_run ctx defaultGroupConfig divThreadReturnBeforeSyncBody K
+    divergentBarrierRefusal divThreadReturnBeforeSync_checkLoopBarriers_refused s s' [] ex
+
+theorem divNestedThreadReturnBeforeSync_refused :
+    checkLoopBarriers defaultGroupConfig divNestedThreadReturnBeforeSyncBody =
+      .error divergentBarrierRefusal := by decide +kernel
+
+theorem divNestedThreadReturnBeforeSync_no_reading_run (ctx : Exec.Context) (K : List Name)
+    (s s' : BarrierState) (ex : Exit) :
+    ¬ Run (execBarrierReading ctx defaultGroupConfig divNestedThreadReturnBeforeSyncBody K).toReading
+      s [.invoke `T.sync_threads []] s' ex :=
+  divergent_body_no_sync_run ctx defaultGroupConfig divNestedThreadReturnBeforeSyncBody K
+    divergentBarrierRefusal divNestedThreadReturnBeforeSync_refused s s' [] ex
+
+theorem divWhileSyncThenThreadReturn_refused :
+    checkLoopBarriers defaultGroupConfig divWhileSyncThenThreadReturnBody =
+      .error divergentBarrierRefusal := by decide +kernel
+
+theorem divWhileSyncThenThreadReturn_no_reading_run (ctx : Exec.Context) (K : List Name)
+    (s s' : BarrierState) (ex : Exit) :
+    ¬ Run (execBarrierReading ctx defaultGroupConfig divWhileSyncThenThreadReturnBody K).toReading
+      s [.invoke `T.sync_threads []] s' ex :=
+  divergent_body_no_sync_run ctx defaultGroupConfig divWhileSyncThenThreadReturnBody K
+    divergentBarrierRefusal divWhileSyncThenThreadReturn_refused s s' [] ex
+
+theorem divForThreadReturnBeforeSync_refused :
+    checkLoopBarriers defaultGroupConfig divForThreadReturnBeforeSyncBody =
+      .error divergentBarrierRefusal := by decide +kernel
+
+theorem divForThreadReturnBeforeSync_no_reading_run (ctx : Exec.Context) (K : List Name)
+    (s s' : BarrierState) (ex : Exit) :
+    ¬ Run (execBarrierReading ctx defaultGroupConfig divForThreadReturnBeforeSyncBody K).toReading
+      s [.invoke `T.sync_threads []] s' ex :=
+  divergent_body_no_sync_run ctx defaultGroupConfig divForThreadReturnBeforeSyncBody K
+    divergentBarrierRefusal divForThreadReturnBeforeSync_refused s s' [] ex
+
+theorem divRoleThreadReturnBeforeSync_refused :
+    checkLoopBarriers defaultGroupConfig divRoleThreadReturnBeforeSyncBody =
+      .error divergentBarrierRefusal := by decide +kernel
+
+theorem divRoleThreadReturnBeforeSync_no_reading_run (ctx : Exec.Context) (K : List Name)
+    (s s' : BarrierState) (ex : Exit) :
+    ¬ Run (execBarrierReading ctx defaultGroupConfig divRoleThreadReturnBeforeSyncBody K).toReading
+      s [.invoke `T.sync_threads []] s' ex :=
+  divergent_body_no_sync_run ctx defaultGroupConfig divRoleThreadReturnBeforeSyncBody K
+    divergentBarrierRefusal divRoleThreadReturnBeforeSync_refused s s' [] ex
+
+theorem divWhileSyncThenRoleThreadReturn_refused :
+    checkLoopBarriers defaultGroupConfig divWhileSyncThenRoleThreadReturnBody =
+      .error divergentBarrierRefusal := by decide +kernel
+
+theorem uniThreadReturnBeforeSync_checkLoopBarriers_ok :
+    checkLoopBarriers uniBxConfig uniThreadReturnBeforeSyncBody = .ok () := by decide +kernel
+
+theorem uniThreadReturnBeforeSync_checkL_ok :
+    checkL uniBxConfig [`bx] Bool.true uniThreadReturnBeforeSyncBody =
+      .ok ([`bx], Bool.true, Bool.true) := by decide +kernel
+
 /-! ## 4. Axiom audit -/
 
 #axiomsClean VeriTile.TileLang.Scale.LoopBarrier.barrierExecStep_of_execStmt
@@ -1522,6 +1645,8 @@ theorem nestedKernelResponsibleRank_no_reading_run (ctx : Exec.Context) (K : Lis
 #axiomsClean VeriTile.TileLang.Scale.LoopBarrier.checkLoopBarriers_const_id_in_group_spec_refused
 #axiomsClean VeriTile.TileLang.Scale.LoopBarrier.checkLoopBarriers_branch_return_refused
 #axiomsClean VeriTile.TileLang.Scale.LoopBarrier.checkLoopBarriers_nested_kernel_refused
+#axiomsClean VeriTile.TileLang.Scale.LoopBarrier.checkLoopBarriers_thread_return_before_sync_refused
+#axiomsClean VeriTile.TileLang.Scale.LoopBarrier.checkLoopBarriers_uniform_thread_return_before_cta_sync_ok
 #axiomsClean VeriTile.Tests.TileScaleLoopBarrier.k25Outer_ge_one_round
 #axiomsClean VeriTile.Tests.TileScaleLoopBarrier.k26Outer_ge_one_round
 #axiomsClean VeriTile.Tests.TileScaleLoopBarrier.k26_uniform_rounds_ge_one_witness
@@ -1554,5 +1679,100 @@ theorem nestedKernelResponsibleRank_no_reading_run (ctx : Exec.Context) (K : Lis
 #axiomsClean VeriTile.Tests.TileScaleLoopBarrier.reassignedGidLoopBinder_no_reading_run
 #axiomsClean VeriTile.Tests.TileScaleLoopBarrier.divWhileRoleContinueSync_no_reading_run
 #axiomsClean VeriTile.Tests.TileScaleLoopBarrier.nestedKernelResponsibleRank_no_reading_run
+#axiomsClean VeriTile.Tests.TileScaleLoopBarrier.divThreadReturnBeforeSync_checkLoopBarriers_refused
+#axiomsClean VeriTile.Tests.TileScaleLoopBarrier.divThreadReturnBeforeSync_checkL_refused
+#axiomsClean VeriTile.Tests.TileScaleLoopBarrier.divThreadReturnBeforeSync_no_reading_run
+#axiomsClean VeriTile.Tests.TileScaleLoopBarrier.divNestedThreadReturnBeforeSync_refused
+#axiomsClean VeriTile.Tests.TileScaleLoopBarrier.divNestedThreadReturnBeforeSync_no_reading_run
+#axiomsClean VeriTile.Tests.TileScaleLoopBarrier.divWhileSyncThenThreadReturn_refused
+#axiomsClean VeriTile.Tests.TileScaleLoopBarrier.divWhileSyncThenThreadReturn_no_reading_run
+#axiomsClean VeriTile.Tests.TileScaleLoopBarrier.divForThreadReturnBeforeSync_refused
+#axiomsClean VeriTile.Tests.TileScaleLoopBarrier.divForThreadReturnBeforeSync_no_reading_run
+#axiomsClean VeriTile.Tests.TileScaleLoopBarrier.divRoleThreadReturnBeforeSync_refused
+#axiomsClean VeriTile.Tests.TileScaleLoopBarrier.divRoleThreadReturnBeforeSync_no_reading_run
+#axiomsClean VeriTile.Tests.TileScaleLoopBarrier.divWhileSyncThenRoleThreadReturn_refused
+#axiomsClean VeriTile.Tests.TileScaleLoopBarrier.uniThreadReturnBeforeSync_checkLoopBarriers_ok
+#axiomsClean VeriTile.Tests.TileScaleLoopBarrier.uniThreadReturnBeforeSync_checkL_ok
+
+/--
+info: Trust assumptions used by checkLoopBarriers_thread_return_before_sync_refused:
+  none
+-/
+#guard_msgs in #print_trust_assumptions checkLoopBarriers_thread_return_before_sync_refused
+/--
+info: Trust assumptions used by checkLoopBarriers_uniform_thread_return_before_cta_sync_ok:
+  none
+-/
+#guard_msgs in #print_trust_assumptions checkLoopBarriers_uniform_thread_return_before_cta_sync_ok
+/--
+info: Trust assumptions used by divThreadReturnBeforeSync_checkLoopBarriers_refused:
+  none
+-/
+#guard_msgs in #print_trust_assumptions divThreadReturnBeforeSync_checkLoopBarriers_refused
+/--
+info: Trust assumptions used by divThreadReturnBeforeSync_checkL_refused:
+  none
+-/
+#guard_msgs in #print_trust_assumptions divThreadReturnBeforeSync_checkL_refused
+/--
+info: Trust assumptions used by divThreadReturnBeforeSync_no_reading_run:
+  none
+-/
+#guard_msgs in #print_trust_assumptions divThreadReturnBeforeSync_no_reading_run
+/--
+info: Trust assumptions used by divNestedThreadReturnBeforeSync_refused:
+  none
+-/
+#guard_msgs in #print_trust_assumptions divNestedThreadReturnBeforeSync_refused
+/--
+info: Trust assumptions used by divNestedThreadReturnBeforeSync_no_reading_run:
+  none
+-/
+#guard_msgs in #print_trust_assumptions divNestedThreadReturnBeforeSync_no_reading_run
+/--
+info: Trust assumptions used by divWhileSyncThenThreadReturn_refused:
+  none
+-/
+#guard_msgs in #print_trust_assumptions divWhileSyncThenThreadReturn_refused
+/--
+info: Trust assumptions used by divWhileSyncThenThreadReturn_no_reading_run:
+  none
+-/
+#guard_msgs in #print_trust_assumptions divWhileSyncThenThreadReturn_no_reading_run
+/--
+info: Trust assumptions used by divForThreadReturnBeforeSync_refused:
+  none
+-/
+#guard_msgs in #print_trust_assumptions divForThreadReturnBeforeSync_refused
+/--
+info: Trust assumptions used by divForThreadReturnBeforeSync_no_reading_run:
+  none
+-/
+#guard_msgs in #print_trust_assumptions divForThreadReturnBeforeSync_no_reading_run
+/--
+info: Trust assumptions used by divRoleThreadReturnBeforeSync_refused:
+  none
+-/
+#guard_msgs in #print_trust_assumptions divRoleThreadReturnBeforeSync_refused
+/--
+info: Trust assumptions used by divRoleThreadReturnBeforeSync_no_reading_run:
+  none
+-/
+#guard_msgs in #print_trust_assumptions divRoleThreadReturnBeforeSync_no_reading_run
+/--
+info: Trust assumptions used by divWhileSyncThenRoleThreadReturn_refused:
+  none
+-/
+#guard_msgs in #print_trust_assumptions divWhileSyncThenRoleThreadReturn_refused
+/--
+info: Trust assumptions used by uniThreadReturnBeforeSync_checkLoopBarriers_ok:
+  none
+-/
+#guard_msgs in #print_trust_assumptions uniThreadReturnBeforeSync_checkLoopBarriers_ok
+/--
+info: Trust assumptions used by uniThreadReturnBeforeSync_checkL_ok:
+  none
+-/
+#guard_msgs in #print_trust_assumptions uniThreadReturnBeforeSync_checkL_ok
 
 end VeriTile.Tests.TileScaleLoopBarrier
