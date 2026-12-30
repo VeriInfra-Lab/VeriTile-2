@@ -686,145 +686,32 @@ private theorem fullGatherArgs_toExecFrame_err (r pid : Fin 2) (tx : Fin 128) {�
 private def loweredFullBody (code : List Statement) (tx : Nat) : List Statement :=
   code.take 17 ++ [.assign (.variable `tx) (.integer tx)] ++ code.drop 18
 
-open private checkedNat from VeriTile.TileLang.Scale.Args in
-private theorem evalQueryNat_getThreadBinding0 (r pid : Fin 2) (tx : Fin 128) :
-    evalQueryNat (fullGatherArgs r.val pid.val tx.val) `T.get_thread_binding (some 0) =
-      .ok tx.val := by
-  have ht : tx.val < 128 := tx.isLt
-  have hlim : tx.val < int32Limit := by unfold int32Limit; omega
-  simp [evalQueryNat, fullGatherArgs, checkedNat, ht, hlim]
-
-open private lowerBody lowerStmt lowerPlace queryFrame from VeriTile.TileLang.Scale.ThreadLaunch in
-private theorem lowerBody_append (a : ScaleArgs) (xs ys : List Statement) :
-    lowerBody a (xs ++ ys) = (do return (← lowerBody a xs) ++ (← lowerBody a ys)) := by
-  induction xs with
-  | nil =>
-    change lowerBody a ys = (do let r ← lowerBody a ys; pure r)
-    cases lowerBody a ys <;> rfl
-  | cons s ss ih =>
-    simp only [List.cons_append, lowerBody, ih, bind, Except.bind, pure, Except.pure]
-    cases lowerStmt a s with
-    | error e => rfl
-    | ok s' =>
-      cases lowerBody a ss with
-      | error e => rfl
-      | ok ss' =>
-        cases lowerBody a ys with
-        | error e => rfl
-        | ok ys' => rfl
-
-open private lowerBody lowerStmt lowerPlace queryFrame from VeriTile.TileLang.Scale.ThreadLaunch in
-private theorem lowerBody_full_eq (r pid : Fin 2) (tx : Fin 128) (code : List Statement)
-    (h17 : lowerBody (fullGatherArgs r.val pid.val tx.val) (code.take 17) = .ok (code.take 17))
-    (hs17 : code[17]? = some (.assign (.variable `tx) (.call `T.get_thread_binding [.pos (.integer 0)])))
-    (h18 : lowerBody (fullGatherArgs r.val pid.val tx.val) (code.drop 18) = .ok (code.drop 18)) :
-    lowerBody (fullGatherArgs r.val pid.val tx.val) code = .ok (loweredFullBody code tx.val) := by
-  have hsplit : code = code.take 17 ++
-      [.assign (.variable `tx) (.call `T.get_thread_binding [.pos (.integer 0)])] ++
-      code.drop 18 := by
-    have hlt : 17 < code.length := by
-      cases hget : code[17]? with
-      | none => rw [hget] at hs17; cases hs17
-      | some _ =>
-        by_contra hge
-        have hnone : code[17]? = none := List.getElem?_eq_none (by omega)
-        rw [hnone] at hget; cases hget
-    have heq : code[17] = .assign (.variable `tx) (.call `T.get_thread_binding [.pos (.integer 0)]) := by
-      rw [List.getElem?_eq_getElem hlt] at hs17
-      exact Option.some.inj hs17
-    calc
-      code = code.take 17 ++ code.drop 17 := (List.take_append_drop 17 code).symm
-      _ = code.take 17 ++ (code[17] :: code.drop 18) := by
-            rw [List.drop_eq_getElem_cons hlt]
-      _ = code.take 17 ++ [code[17]] ++ code.drop 18 := by simp
-      _ = _ := by rw [heq]
-  have hmid : lowerStmt (fullGatherArgs r.val pid.val tx.val)
-      (.assign (.variable `tx) (.call `T.get_thread_binding [.pos (.integer 0)])) =
-      .ok (.assign (.variable `tx) (.integer tx.val)) := by
-    have hq : lowerScaleQueries (fullGatherArgs r.val pid.val tx.val) queryFrame
-        (.call `T.get_thread_binding [.pos (.integer 0)]) = .ok (.integer tx.val) := by
-      have his : isScaleScalarQuery `T.get_thread_binding = Bool.true := by decide
-      have h0 : lowerScaleQueries (fullGatherArgs r.val pid.val tx.val) queryFrame (.integer 0) =
-          .ok (.integer 0) := by
-        rw [lowerScaleQueries]
-        all_goals intros; contradiction
-      have hev : VeriTile.TileLang.Expr.eval queryFrame (.integer 0) = .ok (.integer 0) := by
-        rw [VeriTile.TileLang.Expr.eval]
-        rfl'
-      rw [lowerScaleQueries]
-      · simp only [his, ↓reduceIte, h0, hev, bind, Except.bind]
-        change Except.bind
-            (evalQueryNat (fullGatherArgs r.val pid.val tx.val) `T.get_thread_binding (some 0))
-            (fun n => .ok (Value.integer n)) = .ok (Value.integer tx.val)
-        rw [evalQueryNat_getThreadBinding0 r pid tx]
-        rfl
-      all_goals decide
-    simp only [lowerStmt, lowerPlace, hq, bind, Except.bind, pure, Except.pure]
-  conv_lhs => rw [hsplit]
-  rw [lowerBody_append, lowerBody_append, h17, h18]
-  simp only [lowerBody, hmid, bind, Except.bind, pure, Except.pure, loweredFullBody]
-
-open private lowerBody lowerStmt lowerPlace queryFrame from VeriTile.TileLang.Scale.ThreadLaunch in
-private theorem lowerBody_d4Cast (r pid : Fin 2) (tx : Fin 128) :
-    lowerBody (fullGatherArgs r.val pid.val tx.val) (CastRewrite.rewriteCastL d4FullCode) =
-      .ok (loweredFullBody (CastRewrite.rewriteCastL d4FullCode) tx.val) :=
-  lowerBody_full_eq r pid tx (CastRewrite.rewriteCastL d4FullCode)
-    (by rfl') (by rfl') (by rfl')
-
-open private lowerBody lowerStmt lowerPlace queryFrame from VeriTile.TileLang.Scale.ThreadLaunch in
-private theorem lowerBody_d5Cast (r pid : Fin 2) (tx : Fin 128) :
-    lowerBody (fullGatherArgs r.val pid.val tx.val) (CastRewrite.rewriteCastL d5FullCode) =
-      .ok (loweredFullBody (CastRewrite.rewriteCastL d5FullCode) tx.val) :=
-  lowerBody_full_eq r pid tx (CastRewrite.rewriteCastL d5FullCode)
-    (by rfl') (by rfl') (by rfl')
-
-open private lowerBody lowerStmt lowerPlace queryFrame from VeriTile.TileLang.Scale.ThreadLaunch in
-private theorem lowerBody_d4Raw (r pid : Fin 2) (tx : Fin 128) :
-    lowerBody (fullGatherArgs r.val pid.val tx.val) d4FullCode =
-      .ok (loweredFullBody d4FullCode tx.val) :=
-  lowerBody_full_eq r pid tx d4FullCode (by rfl') (by rfl') (by rfl')
-
-open private lowerBody lowerStmt lowerPlace queryFrame from VeriTile.TileLang.Scale.ThreadLaunch in
-private theorem lowerBody_d5Raw (r pid : Fin 2) (tx : Fin 128) :
-    lowerBody (fullGatherArgs r.val pid.val tx.val) d5FullCode =
-      .ok (loweredFullBody d5FullCode tx.val) :=
-  lowerBody_full_eq r pid tx d5FullCode (by rfl') (by rfl') (by rfl')
-
 private def fullStartCursor (code : List Statement) (r pid tx : Nat) : Cursor :=
   Cursor.start (fullGatherInitFrame r pid (.single default)) (loweredFullBody code tx) gatherSignals
-
-open private lowerBody from VeriTile.TileLang.Scale.ThreadLaunch in
-private theorem lowerBody_d4Prefix12 (r pid : Fin 2) (tx : Fin 128) :
-    lowerBody (fullGatherArgs r.val pid.val tx.val) (d4FullCode.take 12) =
-      .ok (d4FullCode.take 12) := by
-  rfl'
-
-open private lowerBody from VeriTile.TileLang.Scale.ThreadLaunch in
-private theorem lowerBody_d4CopyB (r pid : Fin 2) (tx : Fin 128) :
-    lowerBody (fullGatherArgs r.val pid.val tx.val)
-      (d4FullCode.take 12 ++
-        [Statement.assign (.variable `ko) (.integer 0),
-         (pipelinedCopyBStmt d4FullCode).getD .breakLoop]) =
-      .ok (d4FullCode.take 12 ++
-        [Statement.assign (.variable `ko) (.integer 0),
-         (pipelinedCopyBStmt d4FullCode).getD .breakLoop]) := by
-  rfl'
-
-open private lowerBody from VeriTile.TileLang.Scale.ThreadLaunch in
-private theorem lowerBody_d4CopyC (r pid : Fin 2) (tx : Fin 128) :
-    lowerBody (fullGatherArgs r.val pid.val tx.val)
-      (d4FullCode.take 12 ++ [.invoke `T.copy [.pos (.ident `C_local), .pos (.ident `C_shared)]]) =
-      .ok (d4FullCode.take 12 ++
-        [.invoke `T.copy [.pos (.ident `C_local), .pos (.ident `C_shared)]]) := by
-  rfl'
 
 private theorem d4Prefix12_initialCursor_ok (r pid : Fin 2) (tx : Fin 128) {σ : DistState}
     (hσ : σ.numRanks = 2) :
     (fullGatherArgs r.val pid.val tx.val).initialCursor σ (d4FullCode.take 12) gatherSignals =
       .ok (Cursor.start (fullGatherInitFrame r.val pid.val σ) (d4FullCode.take 12) gatherSignals) := by
-  simp only [ScaleArgs.initialCursor, fullGatherArgs_toExecFrame_ok r pid tx hσ,
-    bind, Except.bind, pure, Except.pure]
-  rw [lowerBody_d4Prefix12 r pid tx]
+  unfold ScaleArgs.initialCursor
+  rw [fullGatherArgs_toExecFrame_ok r pid tx hσ]
+  rfl'
+
+private theorem d4CopyB_initialCursor_ok (r pid : Fin 2) (tx : Fin 128) {σ : DistState}
+    (hσ : σ.numRanks = 2) :
+    (fullGatherArgs r.val pid.val tx.val).initialCursor σ
+      (d4FullCode.take 12 ++
+        [Statement.assign (.variable `ko) (.integer 0),
+         (pipelinedCopyBStmt d4FullCode).getD .breakLoop])
+      gatherSignals =
+      .ok (Cursor.start (fullGatherInitFrame r.val pid.val σ)
+        (d4FullCode.take 12 ++
+          [Statement.assign (.variable `ko) (.integer 0),
+           (pipelinedCopyBStmt d4FullCode).getD .breakLoop])
+        gatherSignals) := by
+  unfold ScaleArgs.initialCursor
+  rw [fullGatherArgs_toExecFrame_ok r pid tx hσ]
+  rfl'
 
 private theorem d4CopyC_initialCursor_ok (r pid : Fin 2) (tx : Fin 128) {σ : DistState}
     (hσ : σ.numRanks = 2) :
@@ -834,43 +721,43 @@ private theorem d4CopyC_initialCursor_ok (r pid : Fin 2) (tx : Fin 128) {σ : Di
       .ok (Cursor.start (fullGatherInitFrame r.val pid.val σ)
         (d4FullCode.take 12 ++ [.invoke `T.copy [.pos (.ident `C_local), .pos (.ident `C_shared)]])
         gatherSignals) := by
-  simp only [ScaleArgs.initialCursor, fullGatherArgs_toExecFrame_ok r pid tx hσ,
-    bind, Except.bind, pure, Except.pure]
-  rw [lowerBody_d4CopyC r pid tx]
+  unfold ScaleArgs.initialCursor
+  rw [fullGatherArgs_toExecFrame_ok r pid tx hσ]
+  rfl'
 
 private theorem d4Cast_initialCursor_ok (r pid : Fin 2) (tx : Fin 128) {σ : DistState}
     (hσ : σ.numRanks = 2) :
     (fullGatherArgs r.val pid.val tx.val).initialCursor σ
       (CastRewrite.rewriteCastL d4FullCode) gatherSignals =
     .ok (fullStartCursor (CastRewrite.rewriteCastL d4FullCode) r.val pid.val tx.val) := by
-  simp only [ScaleArgs.initialCursor, fullGatherArgs_toExecFrame_ok r pid tx hσ,
-    lowerBody_d4Cast r pid tx, bind, Except.bind, pure, Except.pure]
-  rfl
+  unfold ScaleArgs.initialCursor
+  rw [fullGatherArgs_toExecFrame_ok r pid tx hσ]
+  fin_cases tx <;> rfl'
 
 private theorem d5Cast_initialCursor_ok (r pid : Fin 2) (tx : Fin 128) {σ : DistState}
     (hσ : σ.numRanks = 2) :
     (fullGatherArgs r.val pid.val tx.val).initialCursor σ
       (CastRewrite.rewriteCastL d5FullCode) gatherSignals =
     .ok (fullStartCursor (CastRewrite.rewriteCastL d5FullCode) r.val pid.val tx.val) := by
-  simp only [ScaleArgs.initialCursor, fullGatherArgs_toExecFrame_ok r pid tx hσ,
-    lowerBody_d5Cast r pid tx, bind, Except.bind, pure, Except.pure]
-  rfl
+  unfold ScaleArgs.initialCursor
+  rw [fullGatherArgs_toExecFrame_ok r pid tx hσ]
+  fin_cases tx <;> rfl'
 
 private theorem d4Raw_initialCursor_ok (r pid : Fin 2) (tx : Fin 128) {σ : DistState}
     (hσ : σ.numRanks = 2) :
     (fullGatherArgs r.val pid.val tx.val).initialCursor σ d4FullCode gatherSignals =
     .ok (fullStartCursor d4FullCode r.val pid.val tx.val) := by
-  simp only [ScaleArgs.initialCursor, fullGatherArgs_toExecFrame_ok r pid tx hσ,
-    lowerBody_d4Raw r pid tx, bind, Except.bind, pure, Except.pure]
-  rfl
+  unfold ScaleArgs.initialCursor
+  rw [fullGatherArgs_toExecFrame_ok r pid tx hσ]
+  fin_cases tx <;> rfl'
 
 private theorem d5Raw_initialCursor_ok (r pid : Fin 2) (tx : Fin 128) {σ : DistState}
     (hσ : σ.numRanks = 2) :
     (fullGatherArgs r.val pid.val tx.val).initialCursor σ d5FullCode gatherSignals =
     .ok (fullStartCursor d5FullCode r.val pid.val tx.val) := by
-  simp only [ScaleArgs.initialCursor, fullGatherArgs_toExecFrame_ok r pid tx hσ,
-    lowerBody_d5Raw r pid tx, bind, Except.bind, pure, Except.pure]
-  rfl
+  unfold ScaleArgs.initialCursor
+  rw [fullGatherArgs_toExecFrame_ok r pid tx hσ]
+  fin_cases tx <;> rfl'
 
 private theorem initialCursor_full_err (r pid : Fin 2) (tx : Fin 128) {σ : DistState}
     (hσ : σ.numRanks ≠ 2) (code : List Statement) :
@@ -1979,9 +1866,8 @@ theorem d4_d5_pipelined_copyB_refusal_all_grid (plan : Ops.FillPlan)
         .ok (Cursor.start (fullGatherInitFrame r.val pid.val σ)
           (d4FullCode.take 12 ++ [Statement.assign (.variable `ko) (.integer 0), sCopy])
           gatherSignals) := by
-      simp only [ScaleArgs.initialCursor, fullGatherArgs_toExecFrame_ok r pid tx hσ,
-        bind, Except.bind, pure, Except.pure]
-      rw [hsCopyVal, lowerBody_d4CopyB r pid tx]
+      rw [hsCopyVal]
+      exact d4CopyB_initialCursor_ok r pid tx hσ
     have hlp : (Cursor.start (fullGatherInitFrame r.val pid.val σ)
         (d4FullCode.take 12 ++ [Statement.assign (.variable `ko) (.integer 0), sCopy])
         gatherSignals).localPrefix =
