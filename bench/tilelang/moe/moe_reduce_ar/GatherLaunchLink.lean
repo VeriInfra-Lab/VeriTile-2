@@ -10,90 +10,123 @@ import bench.tilelang.moe.moe_reduce_ar.QuotationLink
 import bench.tilelang.moe.moe_reduce_rs_proof.QuotationLink
 import bench.tilelang.moe.moe_reduce_rs.Contract
 
-/-! UNSIGNED (#2596). D4 (`moe_reduce_rs`) / D5 (`moe_reduce_ar`) launch-constructor link and
-exact verbatim full-program refusal analysis (follow-up to `#3138` `GeneratedGatherCast.lean`).
+/-! D4 (`moe_reduce_rs`) / D5 (`moe_reduce_ar`) verbatim full-program refusal analysis and
+per-event agreement with the D4/D5 S4 producer emits (follow-up to `#3138`
+`GeneratedGatherCast.lean`, `#2596`).
 
-This module connects the verbatim `#2582` `D4Gather.program` and `D5Gather.program` quotations and
-their `if tx == 0:` synchronization tails to both:
-- the TileScale generated launch constructor `CastRewrite.rewrittenLaunchAtWithCast` (and
-  `Nested.rewrittenLaunchAt`), and
-- the existing D4 and D5 S4 launch constructors (`MoeReduceAR.Proof.QuotationLink.quotedLaunch?` /
-  `tsLaunch`, `MoeReduceRS.Proof.QuotationLink.quotedLaunch?` / `tsLaunch`, and
-  `MoeReduceRS.Contract.twoProdLaunch`).
+This module studies the verbatim `#2582` `D4Gather.program` and `D5Gather.program` quotations and
+their `if tx == 0:` synchronization tails under `CastRewrite.rewrittenLaunchAtWithCast` (and
+`Nested.rewrittenLaunchAt`), and proves per-event and payload agreement between one thread's three
+emitted producer events (plus the `QuotationLink.lowerBlockBarrierCall` barrier lowering) and the
+corresponding emits in `MoeReduceAR.Proof.tsLaunch`, `MoeReduceRS.Proof.tsLaunch`, and
+`MoeReduceRS.Contract.twoProdLaunch`. No simulation or refinement between the generated launch and
+`tsLaunch` / `twoProdLaunch` is proved.
 
-## Summary of proved results (100% honest scope)
+### Explicit inventory of hand-written parts and scope limits
+
+The positive traces and per-event agreement theorems run on a reassembled body (`d4IndexAndSyncTail`
+/ `d5IndexAndSyncTail`, verbatim statements `0..6` and `16..18`) with the following hand-written
+parts:
+- the `SyncCut.declareThreads 128` launch-fact prelude (a harness requirement of `SyncCut`, not a
+  launch boundary);
+- `qualifyAtomAddDeepL`, qualifying projected `atom_add` as `T.atom_add`;
+- `syncTailArgs ... true`, the `int32` counting-view retype of `gemm_counter` (verbatim `"uint32"`
+  retyped to `.int` and added to `signalRegion`), on which `d4d5_syncTail_tx0_last_arriver_trace`
+  and all three Section 4 per-event agreement theorems depend (every one of them fails on verbatim
+  `"uint32"`);
+- hand-supplied atomic return values via `stepCont [some old]` (not from an interleaved multi-actor
+  run);
+- full-program statement-12 refusals proved only for the single actor `(0, 0, 0)` (rank 0, CTA
+  `pid = 0`, `tx = 0`, single-thread map) in state `σ2WithExpertIdx`.
+
+`SyncCut` notes that kernel memory-order theorems built on it must declare A5 (a); A5 (a) is not
+needed here because these theorems state only the emitted events and make no memory-order claim
+(all `#print_trust_assumptions` print `none`).
+
+## Summary of proved results
 
 1. **Exact diagnosis & fail-closed refusals on full verbatim `D4Gather.program` and
    `D5Gather.program` (`M = 128, N = 64, K = 32, E = 2, N_CHUNKS = 1`, yielding
    `num_block_m = 2, num_block_n = 1, group_size_n = 1, total_blocks = 2, tiles_per_group = 2`):**
-   - `Program.bind concreteBindings >>= Program.threadBody` succeeds on BOTH `D4Gather.program` and
+   - `Program.bind concreteBindings >>= Program.threadBody` succeeds on both `D4Gather.program` and
      `D5Gather.program`, producing all 4 allocations (`A_shared`, `B_shared`, `C_local`, `C_shared`)
      and all 19 specialized kernel statements (`d4_d5_bind_threadBody_ok`).
    - `Nested.launchBody []`, `ThreadReturn.uniformCheck`, and `CastRewrite.rewrittenLaunchAtWithCast`
-     start (`L.start`) all succeed on the full 19-statement `CastRewrite.rewriteCastL` bodies
-     (`d4_d5_full_launch_start_ok`).
+     start (`L.start`) succeed on the full 19-statement `CastRewrite.rewriteCastL` bodies for actor
+     `(0, 0, 0)` (`d4_d5_full_launch_start_ok`).
    - Statements `0..11` (all 7 verbatim group/tile index-arithmetic statements including
      `T.ceildiv` and `T.min`, all 4 buffer allocations, and `expert_id = expert_index[pid_m]`)
      execute cleanly under `Ops.threadLibraryAt` (`d4_d5_full_prefix12_executes`).
    - **Exact first refusal of full verbatim `D4Gather.program` and `D5Gather.program` under
-     `CastRewrite.rewrittenLaunchAtWithCast` (and `Nested.rewrittenLaunchAt`):** statement 12
-     (`T.clear(C_local)`) fails closed on the first segment (`run σ = none`) with exact error
-     `Ops.fillPartitionFragmentRefusal` (`d4_full_rewrittenLaunchAtWithCast_refusal`,
-     `d5_full_rewrittenLaunchAtWithCast_refusal`).
-   - **Subsequent compute-pipeline refusals:** inside statement 13 (`for ko in T.Pipelined(...)`),
-     global-to-shared `T.copy(B[...], B_shared)` fails closed with `Ops.threadCopyRefusal`
-     (`d4_d5_pipelined_copyB_refusal`); statement 14 fragment-to-shared `T.copy(C_local, C_shared)`
-     likewise fails closed with `Ops.threadCopyRefusal` (`d4_d5_epilogue_copyC_refusal`).
-   - **Sync-tail verbatim refusal without launch-fact prelude:** statement 16 (`T.sync_threads()`)
-     fails closed in `Cursor.resolveCut` with `"sync_threads needs the block thread count"` unless
-     `SyncCut.declareThreads 128` is prepended (`d4_d5_sync_threads_needs_declareThreads`).
-     Unqualified `atom_add` and `.nat` (`"uint32"`) counter-reset `T.st` refusals remain proved in
+     `CastRewrite.rewrittenLaunchAtWithCast` (and `Nested.rewrittenLaunchAt`):** for actor `(0, 0, 0)`
+     (rank 0, CTA 0, `tx = 0`, single-thread map) in state `σ2WithExpertIdx`, statement 12
+     (`T.clear(C_local)`) fails closed on the first segment (`run σ2WithExpertIdx = none`) with
+     exact error `Ops.fillPartitionFragmentRefusal` (`d4_full_rewrittenLaunchAtWithCast_refusal`,
+     `d5_full_rewrittenLaunchAtWithCast_refusal`, `d4_d5_full_raw_rewrittenLaunchAt_refusal`).
+   - **Subsequent compute-pipeline refusals (on reassembled prefixes):** inside statement 13
+     (`for ko in T.Pipelined(...)`), global-to-shared `T.copy(B[...], B_shared)` fails closed with
+     `Ops.threadCopyRefusal` (`d4_d5_pipelined_copyB_refusal`); statement 14 fragment-to-shared
+     `T.copy(C_local, C_shared)` likewise fails closed with `Ops.threadCopyRefusal`
+     (`d4_d5_epilogue_copyC_refusal`).
+   - **`SyncCut` launch-fact prelude requirement:** statement 16 (`T.sync_threads()`) requires the
+     block thread count prelude `SyncCut.declareThreads 128` that every launch in this model
+     prepends (`d4_d5_sync_threads_needs_declareThreads`); this is a `SyncCut` harness prelude, not
+     a point where the launch cannot run. Unqualified `atom_add` and `.nat` (`"uint32"`)
+     counter-reset `T.st` refusals remain proved in
      `GeneratedGatherCast.neg_raw_unqualified_atom_add_boundary` and
      `GeneratedGatherCast.d4_counter_reset_nat_boundary`.
 
-2. **Closing `#3138`'s D4 launch-constructor symmetry gap:**
-   - Runs `GeneratedGatherCast.d4LaunchBody` directly through `CastRewrite.rewrittenLaunchAtWithCast`
-     (last arriver, non-last arriver, full 3-step `int32`-counter completion, `FootprintSound`, and
-     `program_frame` witnesses: `d4_last_arriver_rewrittenLaunchAtWithCast`,
-     `d4_non_last_arriver_rewrittenLaunchAtWithCast`, `d4_full_three_step_int32_counter_launch`,
-     `d4_rewrittenLaunchAtWithCast_footprintSound`, `d4_rewrittenLaunchAtWithCast_frame`).
+2. **Section 2 restatement of `#3138`'s D5 launch theorems for `d4LaunchBody` via
+   `d4LaunchBody = d5LaunchBody` (`rfl`):**
+   - Restates `#3138`'s D5 `CastRewrite.rewrittenLaunchAtWithCast` theorems for
+     `GeneratedGatherCast.d4LaunchBody` (`d4_d5_launchBody_eq`,
+     `d4_last_arriver_rewrittenLaunchAtWithCast`, `d4_non_last_arriver_rewrittenLaunchAtWithCast`,
+     `d4_full_three_step_int32_counter_launch`, `d4_rewrittenLaunchAtWithCast_footprintSound`,
+     `d4_rewrittenLaunchAtWithCast_frame`).
 
-3. **Verbatim index-math + `T.sync_threads()` + `tx = T.get_thread_binding(0)` + `if tx == 0:`
-   launch on `CastRewrite.rewrittenLaunchAtWithCast` (zero hand-written `gatherPrefix`):**
+3. **Per-actor traces from `σ2` on the reassembled verbatim index-math (`0..6`) + sync tail
+   (`16..18`) under `CastRewrite.rewrittenLaunchAtWithCast`:**
    - Extracts statements `0..6` (verbatim group/tile index math deriving `group_id = 0` and
      `tiles_per_group = 2` directly from `D4Gather.program.bind` / `D5Gather.program.bind`) and
      statements `16..18` (`T.sync_threads()`, `tx = T.get_thread_binding(0)`, `if tx == 0: ...`),
-     omitting only compute-pipeline statements `7..15` proved refused above and applying only
-     `SyncCut.declareThreads 128` + `qualifyAtomAddDeepS` (`atom_add` → `T.atom_add`).
-   - Executes on `CastRewrite.rewrittenLaunchAtWithCast` for **both ranks `r : Fin 2`**, **both
-     producer CTAs `s : Fin 2` (`grid = [2]`)**, and **both leader `tx = 0` and non-leader `tx = 1`
-     threads (`threads = [128, 1, 1]`)**:
-     - `tx = 0`, last arriver (`old = 1 = tiles_per_group - 1`, counting-view `int32` counter):
-       full 6-step trace (`T.sync_threads` arrive, `T.sync_threads` return, `T.atom_add`,
+     omitting compute-pipeline statements `7..15` proved refused above and applying the hand-written
+     parts listed above (`SyncCut.declareThreads 128`, `qualifyAtomAddDeepL`, and for the
+     last-arriver trace `syncTailArgs ... true` with hand-supplied `stepCont [some old]`).
+   - Traces individual actors from `σ2` across `r : Fin 2`, `s : Fin 2` (`grid = [2]`), and only
+     `tx ∈ {0, 1}` (even though `gatherThreads` maps all 128 threads):
+     - `tx = 0`, last arriver (`old = 1 = tiles_per_group - 1`, hand-supplied `stepCont [some 1]`,
+       counting-view `int32` counter via `syncTailArgs ... true` — fails on verbatim `"uint32"`):
+       6-step per-actor trace (`T.sync_threads` arrive, `T.sync_threads` return, `T.atom_add`,
        `T.st(gemm_done_flag, 1)`, `T.st(gemm_counter, 0)`, `.finish`).
-     - `tx = 0`, first arriver (`old = 0`, verbatim `"uint32"` counter): 4-step trace ending at
-       `.finish` with no flag/reset store emitted.
-     - `tx = 1`, non-leader thread (verbatim `"uint32"` counter): 3-step trace (`T.sync_threads`
-       arrive, `T.sync_threads` return, `.finish`) skipping the entire `if tx == 0:` block.
+     - `tx = 0`, first arriver (`old = 0`, hand-supplied `stepCont [some 0]`, verbatim `"uint32"`
+       counter): 4-step per-actor trace ending at `.finish` with no flag/reset store emitted.
+     - `tx = 1`, non-leader thread (verbatim `"uint32"` counter): 3-step per-actor trace
+       (`T.sync_threads` arrive, `T.sync_threads` return, `.finish`) skipping `if tx == 0:`.
      - Concrete `FootprintSound` across all actors (`d4d5_syncTail_footprintSound`).
 
-4. **Direct event, payload, threshold, and barrier link to the existing D4 and D5 S4 launch
-   constructors:**
-   - `d5_castLaunch_matches_tsLaunch_and_quotedLaunch`: for every `r s : Fin 2`, exact match
-     between the `CastRewrite.rewrittenLaunchAtWithCast` emitted events, stored cells, counter
-     increment on `{0, 1}`, last-arriver threshold (`old = 1`), and `T.sync_threads()` barrier
-     halves and `MoeReduceAR.Proof.tsLaunch` / `QuotationLink.quotedLaunch?`.
-   - `d4_castLaunch_matches_tsLaunch_and_quotedLaunch`: exact parallel match to
-     `MoeReduceRS.Proof.tsLaunch` / `QuotationLink.quotedLaunch?`.
-   - `d4_castLaunch_matches_twoProdLaunch`: exact match on rank 0 to
-     `MoeReduceRS.Contract.twoProdLaunch`.
-   - Honest granularity disclosure: `CastRewrite.rewrittenLaunchAtWithCast` executes per-thread
-     agents `.thread ⟨r.val, [s.val]⟩ 0 tx`, whereas D4/D5 `tsLaunch` and `twoProdLaunch` model
+4. **Per-event and payload agreement of one thread's three producer events, plus barrier-lowering
+   agreement, with `tsLaunch` / `twoProdLaunch` (no simulation or refinement proved):**
+   - All three theorems run the generated launch on `syncTailArgs ... true` (the `int32`
+     counting-view retype of `gemm_counter`, failing on verbatim `"uint32"`) at hand-supplied
+     `old = 1`, and restate the landed `quotedLaunch?_eq_tsLaunch` in conjunct 1:
+     - `d5_castLaunch_matches_tsLaunch_and_quotedLaunch`: for every `r s : Fin 2`, per-event and
+       payload agreement of one thread's three producer events (`T.atom_add`, flag store, reset
+       store) at `old = 1` with `D5.tsLaunch`'s `prodRmwEmit` / `prodFlagEmit` / `prodResetEmit`,
+       plus agreement of `D5.QuotationLink.lowerBlockBarrierCall` with the two `SyncCut.half`
+       events (conjunct 1 restates landed `quotedLaunch?_eq_tsLaunch`; the `old = 0` conjunct is a
+       fact about `D5.prodAfterRmw` alone, while the generated `old = 0` trace lives separately in
+       `d4d5_syncTail_tx0_first_arriver_trace`).
+     - `d4_castLaunch_matches_tsLaunch_and_quotedLaunch`: parallel per-event, payload, and barrier
+       lowering agreement with `D4.tsLaunch` / `D4.QuotationLink` (same `syncTailArgs ... true`,
+       `old = 1`, and `quotedLaunch?_eq_tsLaunch` scope).
+     - `d4_castLaunch_matches_twoProdLaunch`: rank-0 per-event and payload agreement at `old = 1`
+       with `MoeReduceRS.Contract.twoProdLaunch`'s `.pStore` and `.pLastPublish` emits.
+   - Granularity disclosure: `CastRewrite.rewrittenLaunchAtWithCast` executes per-thread agents
+     `.thread ⟨r.val, [s.val]⟩ 0 tx`, whereas D4/D5 `tsLaunch` and `twoProdLaunch` model
      CTA-collapsed actors `.cta ⟨r.val, [0, s.val]⟩` (and `.cta ⟨0, [10 + s.val]⟩`), abstracting
      intra-CTA `T.sync_threads()` and compute-pipeline segments `7..15` (A14 / DL-31).
 
-Status: UNSIGNED (#2596). Complete proofs audited with `#axiomsClean` and
-`#print_trust_assumptions` = `none`. -/
+Complete proofs audited with `#axiomsClean` and `#print_trust_assumptions` = `none`. -/
 
 namespace VeriTile.Bench.TileScale.MoeReduceAR.GatherLaunchLink
 
@@ -104,7 +137,7 @@ open VeriTile.Bench.TileScale.MoeReduceAR.GeneratedGatherCast
 
 /-! ## 1. Verbatim Full-Program Specialization, Pipeline Diagnosis, and Exact Refusals -/
 
-/-- UNSIGNED (#2596). Concrete geometry specialization for `D4Gather.program` and `D5Gather.program`
+/-- Concrete geometry specialization for `D4Gather.program` and `D5Gather.program`
 matching the 2-producer-CTA-per-rank (`tiles_per_group = 2`) D4/D5 S4 proofs
 (`M = 128, N = 64, K = 32, E = 2, N_CHUNKS = 1`, with default `BLOCK_M = 64, BLOCK_N = 64,
 BLOCK_K = 32, dtype = "bfloat16", accum_dtype = "float32", threads = 128`). -/
@@ -112,39 +145,39 @@ def concreteBindings : Bindings :=
   [(`M, .integer 128), (`N, .integer 64), (`K, .integer 32), (`E, .integer 2),
    (`N_CHUNKS, .integer 1)]
 
-/-- UNSIGNED (#2596). Specialized `ThreadBody` of verbatim `D4Gather.program` at `concreteBindings`. -/
+/-- Specialized `ThreadBody` of verbatim `D4Gather.program` at `concreteBindings`. -/
 def d4BoundThreadBody : Except String Scale.ThreadBody :=
   D4Gather.program.bind concreteBindings >>= Program.threadBody
 
-/-- UNSIGNED (#2596). Specialized `ThreadBody` of verbatim `D5Gather.program` at `concreteBindings`. -/
+/-- Specialized `ThreadBody` of verbatim `D5Gather.program` at `concreteBindings`. -/
 def d5BoundThreadBody : Except String Scale.ThreadBody :=
   D5Gather.program.bind concreteBindings >>= Program.threadBody
 
-/-- UNSIGNED (#2596). Full 19-statement kernel body of bound `D4Gather.program`. -/
+/-- Full 19-statement kernel body of bound `D4Gather.program`. -/
 def d4FullCode : List Statement :=
   match d4BoundThreadBody with
   | .ok b => b.code
   | .error _ => []
 
-/-- UNSIGNED (#2596). Full 19-statement kernel body of bound `D5Gather.program`. -/
+/-- Full 19-statement kernel body of bound `D5Gather.program`. -/
 def d5FullCode : List Statement :=
   match d5BoundThreadBody with
   | .ok b => b.code
   | .error _ => []
 
-/-- UNSIGNED (#2596). Allocations extracted by `Program.threadBody` from bound `D4Gather.program`. -/
+/-- Allocations extracted by `Program.threadBody` from bound `D4Gather.program`. -/
 def d4FullAllocs : List Allocation :=
   match d4BoundThreadBody with
   | .ok b => b.allocs
   | .error _ => []
 
-/-- UNSIGNED (#2596). Allocations extracted by `Program.threadBody` from bound `D5Gather.program`. -/
+/-- Allocations extracted by `Program.threadBody` from bound `D5Gather.program`. -/
 def d5FullAllocs : List Allocation :=
   match d5BoundThreadBody with
   | .ok b => b.allocs
   | .error _ => []
 
-/-- UNSIGNED (#2596). Expected 4 concrete allocations of bound `D4Gather.program` / `D5Gather.program`. -/
+/-- Expected 4 concrete allocations of bound `D4Gather.program` / `D5Gather.program`. -/
 def expectedGatherAllocs : List Allocation :=
   [{ name := `A_shared,
      form := .shared (.tuple [.integer 64, .integer 32]) (.string "bfloat16") },
@@ -155,7 +188,7 @@ def expectedGatherAllocs : List Allocation :=
    { name := `C_shared,
      form := .shared (.tuple [.integer 64, .integer 64]) (.string "bfloat16") }]
 
-/-- UNSIGNED (#2596). Both verbatim `D4Gather.program` and `D5Gather.program` specialize cleanly
+/-- Both verbatim `D4Gather.program` and `D5Gather.program` specialize cleanly
 through `Program.bind concreteBindings >>= Program.threadBody`, yielding the exact 4 allocations
 and 19 kernel statements, with statement 12 = `T.clear(C_local)` and statement 14 =
 `T.copy(C_local, C_shared)`. -/
@@ -235,7 +268,7 @@ private theorem d5Full_uniform :
     ThreadReturn.uniformCheck (CastRewrite.rewriteCastL d5FullCode) = .ok () := by
   decide +kernel
 
-/-- UNSIGNED (#2596). Both full 19-statement `CastRewrite`-rewritten bodies of `D4Gather.program`
+/-- Both full 19-statement `CastRewrite`-rewritten bodies of `D4Gather.program`
 and `D5Gather.program` pass `Nested.launchBody []` and `ThreadReturn.uniformCheck`, and start
 cleanly (`L.start = some (.ok p0)`) under `CastRewrite.rewrittenLaunchAtWithCast` with 19
 remaining statements and a 16-statement local prefix before `T.sync_threads()`. -/
@@ -265,7 +298,7 @@ theorem d4_d5_full_launch_start_ok (plan : Ops.FillPlan) (env : Launch Unit) :
   · dsimp only; rw [hs4]; dsimp only [Nested.entry]; rfl'
   · dsimp only; rw [hs5]; dsimp only [Nested.entry]; rfl'
 
-/-- UNSIGNED (#2596). Statements `0..11` of full verbatim bound `D4Gather.program` and
+/-- Statements `0..11` of full verbatim bound `D4Gather.program` and
 `D5Gather.program` — all 7 group/tile index-arithmetic statements (`T.ceildiv`, `T.min`), all 4
 buffer allocations (`A_shared`, `B_shared`, `C_local`, `C_shared`), and `expert_id =
 expert_index[pid_m]` — execute cleanly under `Ops.threadLibraryAt`, producing `group_id = 0`,
@@ -290,10 +323,11 @@ theorem d4_d5_full_prefix12_executes (plan : Ops.FillPlan) :
         some (.integer 0), some (.integer 0)) := by
   refine ⟨by rfl', by rfl'⟩
 
-/-- UNSIGNED (#2596). **Exact refusal #1 on full verbatim `D4Gather.program` through
-`CastRewrite.rewrittenLaunchAtWithCast`:** after statements `0..11` succeed, statement 12
-(`T.clear(C_local)`) hits `Ops.fillPartitionFragmentRefusal` in `Ops.threadLibraryAt`, so the
-launch's first segment fails closed (`run σ2WithExpertIdx = none`). -/
+/-- **Exact refusal #1 on full verbatim `D4Gather.program` through
+`CastRewrite.rewrittenLaunchAtWithCast`** (proved for actor `(0, 0, 0)`: rank 0, CTA `pid = 0`,
+`tx = 0`, single-thread map, in state `σ2WithExpertIdx`): after statements `0..11` succeed,
+statement 12 (`T.clear(C_local)`) hits `Ops.fillPartitionFragmentRefusal` in `Ops.threadLibraryAt`,
+so the launch's first segment fails closed (`run σ2WithExpertIdx = none`). -/
 theorem d4_full_rewrittenLaunchAtWithCast_refusal (plan : Ops.FillPlan) (env : Launch Unit) :
     let a := fullGatherArgs 0 0 0
     let L := CastRewrite.rewrittenLaunchAtWithCast plan env σ2WithExpertIdx
@@ -322,10 +356,11 @@ theorem d4_full_rewrittenLaunchAtWithCast_refusal (plan : Ops.FillPlan) (env : L
   dsimp only [Nested.entry]
   rfl'
 
-/-- UNSIGNED (#2596). **Exact refusal #1 on full verbatim `D5Gather.program` through
-`CastRewrite.rewrittenLaunchAtWithCast`:** after statements `0..11` succeed, statement 12
-(`T.clear(C_local)`) hits `Ops.fillPartitionFragmentRefusal` in `Ops.threadLibraryAt`, so the
-launch's first segment fails closed (`run σ2WithExpertIdx = none`). -/
+/-- **Exact refusal #1 on full verbatim `D5Gather.program` through
+`CastRewrite.rewrittenLaunchAtWithCast`** (proved for actor `(0, 0, 0)`: rank 0, CTA `pid = 0`,
+`tx = 0`, single-thread map, in state `σ2WithExpertIdx`): after statements `0..11` succeed,
+statement 12 (`T.clear(C_local)`) hits `Ops.fillPartitionFragmentRefusal` in `Ops.threadLibraryAt`,
+so the launch's first segment fails closed (`run σ2WithExpertIdx = none`). -/
 theorem d5_full_rewrittenLaunchAtWithCast_refusal (plan : Ops.FillPlan) (env : Launch Unit) :
     let a := fullGatherArgs 0 0 0
     let L := CastRewrite.rewrittenLaunchAtWithCast plan env σ2WithExpertIdx
@@ -354,9 +389,9 @@ theorem d5_full_rewrittenLaunchAtWithCast_refusal (plan : Ops.FillPlan) (env : L
   dsimp only [Nested.entry]
   rfl'
 
-/-- UNSIGNED (#2596). Same first refusal (`Ops.fillPartitionFragmentRefusal` at statement 12
-`T.clear(C_local)`) under raw `Nested.rewrittenLaunchAt` (even before reaching the statement-18
-`T.cast` guard). -/
+/-- Same first refusal (`Ops.fillPartitionFragmentRefusal` at statement 12 `T.clear(C_local)`) under
+raw `Nested.rewrittenLaunchAt` for actor `(0, 0, 0)` (rank 0, CTA `pid = 0`, `tx = 0`, single-thread
+map, in state `σ2WithExpertIdx`), before reaching the statement-18 `T.cast` guard. -/
 theorem d4_d5_full_raw_rewrittenLaunchAt_refusal (plan : Ops.FillPlan) (env : Launch Unit) :
     let a := fullGatherArgs 0 0 0
     let L4 := Nested.rewrittenLaunchAt plan env σ2WithExpertIdx
@@ -386,7 +421,7 @@ private def pipelinedCopyBStmt (code : List Statement) : Option Statement :=
   | some (Statement.loop _ _ _ body) => body[1]?
   | _ => none
 
-/-- UNSIGNED (#2596). **Exact refusal #2 (statement 13 `T.Pipelined` global-to-shared `T.copy`):**
+/-- **Exact refusal #2 (statement 13 `T.Pipelined` global-to-shared `T.copy`):**
 even after statements `0..11` succeed and `ko = 0`, the verbatim `T.copy(B[expert_id, ...],
 B_shared)` inside `D4Gather.program` and `D5Gather.program`'s `T.Pipelined` loop fails closed in
 `Ops.threadLibraryAt` with `Ops.threadCopyRefusal`. -/
@@ -407,7 +442,7 @@ theorem d4_d5_pipelined_copyB_refusal (plan : Ops.FillPlan) :
       some Ops.threadCopyRefusal := by
   refine ⟨by rfl', by rfl'⟩
 
-/-- UNSIGNED (#2596). **Exact refusal #3 (statement 14 fragment-to-shared `T.copy(C_local,
+/-- **Exact refusal #3 (statement 14 fragment-to-shared `T.copy(C_local,
 C_shared)`):** even if statements `12..13` were skipped, verbatim statement 14 of `D4Gather.program`
 and `D5Gather.program` fails closed in `Ops.threadLibraryAt` with `Ops.threadCopyRefusal`. -/
 theorem d4_d5_epilogue_copyC_refusal (plan : Ops.FillPlan) :
@@ -426,10 +461,12 @@ theorem d4_d5_epilogue_copyC_refusal (plan : Ops.FillPlan) :
       some Ops.threadCopyRefusal := by
   refine ⟨by rfl', by rfl'⟩
 
-/-- UNSIGNED (#2596). **Exact refusal #4 (statement 16 `T.sync_threads()` without
-`SyncCut.declareThreads`):** running the verbatim index-math prefix (`0..6`) followed directly by
-verbatim `T.sync_threads()` (`16..18`) without prepending `SyncCut.declareThreads` fails closed in
-frozen `Cursor.cutAfter` with `"sync_threads needs the block thread count"`. -/
+/-- **`SyncCut` launch-fact prelude requirement (statement 16 `T.sync_threads()` without
+`SyncCut.declareThreads`):** running the reassembled verbatim index-math prefix (`0..6`) followed
+directly by verbatim `T.sync_threads()` (`16..18`) without prepending `SyncCut.declareThreads`
+returns `"sync_threads needs the block thread count"` in frozen `Cursor.cutAfter`. This records the
+`SyncCut` launch-fact prelude that every launch in this model prepends, not a point where the launch
+cannot run. -/
 theorem d4_d5_sync_threads_needs_declareThreads :
     let a := fullGatherArgs 0 0 0
     let check (code : List Statement) :=
@@ -446,11 +483,11 @@ theorem d4_d5_sync_threads_needs_declareThreads :
     check d5FullCode = some "sync_threads needs the block thread count" := by
   refine ⟨by rfl', by rfl'⟩
 
-/-! ## 2. D4 Extracted `if tx == 0:` Sub-Body Through `CastRewrite.rewrittenLaunchAtWithCast` -/
+/-! ## 2. Restatement of `#3138`'s D5 Launch Theorems for `d4LaunchBody` (`d4LaunchBody = d5LaunchBody`) -/
 
-/-- UNSIGNED (#2596). `GeneratedGatherCast.d4LaunchBody` and `GeneratedGatherCast.d5LaunchBody`
-are syntactically identical (`rfl`), closing the `#3138` symmetry gap where D4 ran only through
-`Nested.program` from `initialCursor`. -/
+/-- `GeneratedGatherCast.d4LaunchBody` and `GeneratedGatherCast.d5LaunchBody` are syntactically
+identical (`rfl`). Section 2 restates `#3138`'s D5 `CastRewrite.rewrittenLaunchAtWithCast` theorems
+for `d4LaunchBody` using this equality. -/
 theorem d4_d5_launchBody_eq : d4LaunchBody = d5LaunchBody :=
   rfl
 
@@ -582,7 +619,7 @@ private def cursorLookup (n : Name) : Except String Cursor → Option Expr.Scala
   | .ok c => c.names.lookup n
   | .error _ => none
 
-/-- UNSIGNED (#2596). Extracted `D4Gather` sync sub-body (`d4LaunchBody`), last-arriver arm
+/-- Extracted `D4Gather` sync sub-body (`d4LaunchBody`), last-arriver arm
 (`old = 3`), driven directly through `CastRewrite.rewrittenLaunchAtWithCast` (closing `#3138`'s D4
 launch-constructor gap). -/
 theorem d4_last_arriver_rewrittenLaunchAtWithCast (plan : Ops.FillPlan) (env : Launch Unit) :
@@ -609,7 +646,7 @@ theorem d4_last_arriver_rewrittenLaunchAtWithCast (plan : Ops.FillPlan) (env : L
   refine ⟨d4FragLaunch_start plan env, ?_, ?_, ?_, ?_, ?_⟩
   all_goals (dsimp only; rw [hprog]; dsimp only [Nested.entry]; rfl')
 
-/-- UNSIGNED (#2596). Extracted `D4Gather` sync sub-body (`d4LaunchBody`), non-last-arriver arm
+/-- Extracted `D4Gather` sync sub-body (`d4LaunchBody`), non-last-arriver arm
 (`old = 2`), driven directly through `CastRewrite.rewrittenLaunchAtWithCast`. -/
 theorem d4_non_last_arriver_rewrittenLaunchAtWithCast (plan : Ops.FillPlan) (env : Launch Unit) :
     let L := CastRewrite.rewrittenLaunchAtWithCast plan env σ1
@@ -630,7 +667,7 @@ theorem d4_non_last_arriver_rewrittenLaunchAtWithCast (plan : Ops.FillPlan) (env
   refine ⟨d4FragLaunch_start plan env, ?_, ?_, ?_, ?_⟩
   all_goals (dsimp only; rw [hprog]; dsimp only [Nested.entry]; rfl')
 
-/-- UNSIGNED (#2596). Full 3-step `int32`-counter trace to `.finish` of extracted `D4Gather` sync
+/-- Full 3-step `int32`-counter trace to `.finish` of extracted `D4Gather` sync
 sub-body (`d4LaunchBody`) through `CastRewrite.rewrittenLaunchAtWithCast`. -/
 theorem d4_full_three_step_int32_counter_launch (plan : Ops.FillPlan) (env : Launch Unit) :
     let L := CastRewrite.rewrittenLaunchAtWithCast plan env σ1
@@ -659,7 +696,7 @@ theorem d4_full_three_step_int32_counter_launch (plan : Ops.FillPlan) (env : Lau
   refine ⟨d4FragLaunchInt_start plan env, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   all_goals (dsimp only; rw [hprog]; dsimp only [Nested.entry]; rfl')
 
-/-- UNSIGNED (#2596). Concrete `FootprintSound` witness for `D4Gather` sync sub-body on
+/-- Concrete `FootprintSound` witness for `D4Gather` sync sub-body on
 `CastRewrite.rewrittenLaunchAtWithCast`. -/
 theorem d4_rewrittenLaunchAtWithCast_footprintSound (plan : Ops.FillPlan) (env : Launch Unit)
     (actor : Agent) (pc : Except String Cursor)
@@ -670,7 +707,7 @@ theorem d4_rewrittenLaunchAtWithCast_footprintSound (plan : Ops.FillPlan) (env :
       pc).FootprintSound :=
   d5_rewrittenLaunchAtWithCast_footprintSound plan env actor pc hs
 
-/-- UNSIGNED (#2596). Concrete `program_frame` witness for `D4Gather` sync sub-body on
+/-- Concrete `program_frame` witness for `D4Gather` sync sub-body on
 `CastRewrite.rewrittenLaunchAtWithCast`. -/
 theorem d4_rewrittenLaunchAtWithCast_frame (plan : Ops.FillPlan) (env : Launch Unit)
     {p : Cursor} (hs : Expr.Scoped d4FragArgs.threadAgent p.names) {σ₁ τ σ' : DistState}
@@ -693,11 +730,11 @@ theorem d4_rewrittenLaunchAtWithCast_frame (plan : Ops.FillPlan) (env : Launch U
           d4FragArgs.threadAgent).next (.ok p) σ₁ :=
   d5_rewrittenLaunchAtWithCast_frame plan env hs hrun hag hl
 
-/-! ## 3. Verbatim Index-Math + `T.sync_threads()` + `tx = T.get_thread_binding(0)` + `if tx == 0:`
-Launch Through `CastRewrite.rewrittenLaunchAtWithCast` (Multi-Rank, Multi-CTA, Multi-Thread) -/
+/-! ## 3. Per-Actor Traces from `σ2` on Reassembled Verbatim Index-Math + Sync Tail Through
+`CastRewrite.rewrittenLaunchAtWithCast` (`r, s : Fin 2`, `tx ∈ {0, 1}` only, hand-supplied `stepCont [some old]`) -/
 
 mutual
-/-- UNSIGNED (#2596). Qualify only the `#2582` projected `atom_add` alias to `T.atom_add` inside
+/-- Qualify only the `#2582` projected `atom_add` alias to `T.atom_add` inside
 branches (leaving `T.sync_threads`, `T.get_thread_binding`, `if tx == 0:`, `T.cast`, and both
 `T.st` stores syntactically untouched). Structural recursion so kernel reduction closes by `rfl'`. -/
 def qualifyAtomAddDeepS : Statement → Statement
@@ -705,13 +742,13 @@ def qualifyAtomAddDeepS : Statement → Statement
   | .branch c y n => .branch c (qualifyAtomAddDeepL y) (qualifyAtomAddDeepL n)
   | s => s
 
-/-- UNSIGNED (#2596). Statement-list lifting of `qualifyAtomAddDeepS`. -/
+/-- Statement-list lifting of `qualifyAtomAddDeepS`. -/
 def qualifyAtomAddDeepL : List Statement → List Statement
   | [] => []
   | s :: ss => qualifyAtomAddDeepS s :: qualifyAtomAddDeepL ss
 end
 
-/-- UNSIGNED (#2596). Verbatim `D4Gather` index-arithmetic prefix (`0..6`) + synchronization tail
+/-- Verbatim `D4Gather` index-arithmetic prefix (`0..6`) + synchronization tail
 (`16..18`, i.e., `T.sync_threads()`, `tx = T.get_thread_binding(0)`, and `if tx == 0: ...`),
 extracted directly from `D4Gather.program.bind concreteBindings` with `SyncCut.declareThreads 128`
 and `qualifyAtomAddDeepL` only (omitting only compute-pipeline statements `7..15` whose exact
@@ -719,7 +756,7 @@ per-thread refusals are proved in Section 1). -/
 def d4IndexAndSyncTail : List Statement :=
   SyncCut.declareThreads 128 :: qualifyAtomAddDeepL (d4FullCode.take 7 ++ d4FullCode.drop 16)
 
-/-- UNSIGNED (#2596). Verbatim `D5Gather` index-arithmetic prefix (`0..6`) + synchronization tail
+/-- Verbatim `D5Gather` index-arithmetic prefix (`0..6`) + synchronization tail
 (`16..18`), extracted directly from `D5Gather.program.bind concreteBindings`. -/
 def d5IndexAndSyncTail : List Statement :=
   SyncCut.declareThreads 128 :: qualifyAtomAddDeepL (d5FullCode.take 7 ++ d5FullCode.drop 16)
@@ -762,7 +799,7 @@ private def literalSyncTailRewritten : List Statement :=
                   (.binary .sub (.ident `tiles_per_group) (.integer 1)))
           [verbatimDoneFlagSt, verbatimCounterResetSt] []] []])
 
-/-- UNSIGNED (#2596). Exact syntactic equality between `d4IndexAndSyncTail`, `d5IndexAndSyncTail`,
+/-- Exact syntactic equality between `d4IndexAndSyncTail`, `d5IndexAndSyncTail`,
 and their normalized form `literalIndexAndSyncTail` (zero hand-copied prefix arithmetic). -/
 theorem d4_d5_indexAndSyncTail_eq :
     d4IndexAndSyncTail = literalIndexAndSyncTail ∧
@@ -805,7 +842,7 @@ private theorem literalSyncTailRewritten_preLower_id (a : ScaleArgs) :
     rfl
   · decide +kernel
 
-/-- UNSIGNED (#2596). Multi-rank (`r : Fin 2`), multi-CTA (`s : Fin 2`, `grid = [2]`), multi-thread
+/-- Multi-rank (`r : Fin 2`), multi-CTA (`s : Fin 2`, `grid = [2]`), multi-thread
 (`tx < 128`, `threads = [128, 1, 1]`) `ScaleArgs` for the D4/D5 verbatim index-math + sync-tail
 launch. `intCounter = false` uses verbatim `"uint32"` (`.nat`) `gemm_counter`; `intCounter = true`
 uses the counting-view `int32` representation allowing step 5 counter reset. -/
@@ -1078,16 +1115,20 @@ private theorem d4d5_syncTail_tx0_last_arriver_11 (plan : Ops.FillPlan) (env : L
     ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   all_goals (dsimp only; rw [hprog]; dsimp only [Nested.entry]; rfl')
 
-/-- UNSIGNED (#2596). **Full 6-step last-arriver trace (`tx = 0`, `old = 1 = tiles_per_group - 1`)**
-for **every rank `r : Fin 2` and every producer CTA `s : Fin 2`** on the multi-rank, multi-CTA,
-multi-thread `CastRewrite.rewrittenLaunchAtWithCast` running verbatim `d4IndexAndSyncTail`
-(`= d5IndexAndSyncTail`):
+/-- **Per-actor 6-step last-arriver trace from `σ2` (`tx = 0`, hand-supplied `stepCont [some 1]`,
+`int32` counting-view counter via `syncTailArgs ... true`)** for every rank `r : Fin 2` and
+producer CTA `s : Fin 2` on `CastRewrite.rewrittenLaunchAtWithCast` running the reassembled body
+`d4IndexAndSyncTail` (`= d5IndexAndSyncTail`, with `SyncCut.declareThreads 128` and
+`qualifyAtomAddDeepL`). This trace runs on `syncTailArgs ... true` (retyping verbatim `"uint32"`
+`gemm_counter` to `.int` in `signalRegion`), not on verbatim `"uint32"` (on which step 5 fails);
+only `tx ∈ {0, 1}` is traced even though `gatherThreads` maps 128 threads, and A5 (a) is not needed
+because only the emitted events are stated (no memory-order claim):
 1. Runs all 7 verbatim index-math statements (deriving `group_id = 0` and `tiles_per_group = 2`)
    and emits `T.sync_threads()` arrival (`SyncCut.half a.cta 128 0`).
 2. Emits `T.sync_threads()` return (`SyncCut.half a.cta 128 1`).
 3. Runs `tx = T.get_thread_binding(0)` (`= 0`), enters `if tx == 0:`, emits `T.atom_add`
    (`.atomic .gpu .acqRel`, `addWord 1`: `1 → 2`) on `gemm_counter[0]` of rank `r`, and binds
-   `old_cnt := .integer 1`.
+   `old_cnt := .integer 1` from hand-supplied `stepCont [some 1]`.
 4. Evaluates `CastRewrite`-lowered `T.cast(old_cnt, "int32") == tiles_per_group - 1` (`1 == 1`)
    to `true` and emits `.atomic .gpu .release` `T.st` storing `MemCell.of .nat 1` to
    `gemm_done_flag[0]` of rank `r`.
@@ -1285,11 +1326,12 @@ private theorem d4d5_syncTail_tx0_first_arriver_11 (plan : Ops.FillPlan) (env : 
     ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   all_goals (dsimp only; rw [hprog]; dsimp only [Nested.entry]; rfl')
 
-/-- UNSIGNED (#2596). **First-arriver trace (`tx = 0`, `old = 0 < tiles_per_group - 1`, verbatim
-`"uint32"`/`.nat` `gemm_counter`)** for **every rank `r : Fin 2` and every producer CTA `s : Fin 2`**
-on `CastRewrite.rewrittenLaunchAtWithCast`: after `T.sync_threads()` (2 halves) and `T.atom_add`
-(`0 → 1`), the `CastRewrite`-lowered guard evaluates `0 == 1` to `false` and reaches `.finish` with
-no flag/reset store emitted. -/
+/-- **Per-actor first-arriver trace from `σ2` (`tx = 0`, hand-supplied `stepCont [some 0]`, verbatim
+`"uint32"`/`.nat` `gemm_counter`)** for every rank `r : Fin 2` and producer CTA `s : Fin 2` on
+`CastRewrite.rewrittenLaunchAtWithCast` (only `tx ∈ {0, 1}` is traced even though `gatherThreads`
+maps 128 threads): after `T.sync_threads()` (2 halves) and `T.atom_add` (`0 → 1`), the
+`CastRewrite`-lowered guard evaluates `0 == 1` to `false` and reaches `.finish` with no flag/reset
+store emitted. -/
 theorem d4d5_syncTail_tx0_first_arriver_trace (plan : Ops.FillPlan) (env : Launch Unit)
     (r s : Fin 2) :
     let a := syncTailArgs r s 0 Bool.false
@@ -1321,11 +1363,12 @@ theorem d4d5_syncTail_tx0_first_arriver_trace (plan : Ops.FillPlan) (env : Launc
   · exact d4d5_syncTail_tx0_first_arriver_10 plan env
   · exact d4d5_syncTail_tx0_first_arriver_11 plan env
 
-/-- UNSIGNED (#2596). **Non-leader thread trace (`tx = 1`, verbatim `"uint32"`/`.nat` counter)** for
-**every rank `r : Fin 2` and every producer CTA `s : Fin 2`** on
-`CastRewrite.rewrittenLaunchAtWithCast`: runs verbatim index arithmetic and both `T.sync_threads()`
-halves, evaluates `tx = T.get_thread_binding(0)` to `1`, takes the false arm of `if tx == 0:`, and
-reaches `.finish` with zero `T.atom_add` or `T.st` emissions. -/
+/-- **Per-actor non-leader thread trace from `σ2` (`tx = 1`, verbatim `"uint32"`/`.nat` counter)** for
+every rank `r : Fin 2` and producer CTA `s : Fin 2` on `CastRewrite.rewrittenLaunchAtWithCast`
+(only `tx ∈ {0, 1}` is traced even though `gatherThreads` maps 128 threads): runs verbatim index
+arithmetic and both `T.sync_threads()` halves, evaluates `tx = T.get_thread_binding(0)` to `1`,
+takes the false arm of `if tx == 0:`, and reaches `.finish` with zero `T.atom_add` or `T.st`
+emissions. -/
 theorem d4d5_syncTail_tx1_nonleader_trace (plan : Ops.FillPlan) (env : Launch Unit)
     (r s : Fin 2) :
     let a := syncTailArgs r s 1 Bool.false
@@ -1357,7 +1400,7 @@ theorem d4d5_syncTail_tx1_nonleader_trace (plan : Ops.FillPlan) (env : Launch Un
     ?_, ?_, ?_, ?_, ?_, ?_⟩
   all_goals (dsimp only; rw [hprog]; dsimp only [Nested.entry]; fin_cases r <;> fin_cases s <;> rfl')
 
-/-- UNSIGNED (#2596). Concrete `FootprintSound` witness across all actors of the multi-rank,
+/-- Concrete `FootprintSound` witness across all actors of the multi-rank,
 multi-CTA, multi-thread `CastRewrite.rewrittenLaunchAtWithCast` on `d4IndexAndSyncTail`
 (`= d5IndexAndSyncTail`). -/
 theorem d4d5_syncTail_footprintSound (plan : Ops.FillPlan) (env : Launch Unit)
@@ -1373,20 +1416,25 @@ theorem d4d5_syncTail_footprintSound (plan : Ops.FillPlan) (env : Launch Unit)
     exact literalSyncTailRewritten_launchBody
   exact CastRewrite.rewrittenLaunchAtWithCast_footprints hlb actor pc hs
 
-/-! ## 4. Direct Link to the Existing D4 and D5 S4 Launch Constructors -/
+/-! ## 4. Per-Event, Payload, and Barrier-Lowering Agreement with D4/D5 `tsLaunch` / `twoProdLaunch` -/
 
-/-- UNSIGNED (#2596). **Direct link to D5's verified 6-actor S4 launch constructor**
-(`MoeReduceAR.Proof.QuotationLink.quotedLaunch?` / `MoeReduceAR.Proof.tsLaunch`):
-for every rank `r : Fin 2` and producer slot `s : Fin 2`:
-1. `D5.QuotationLink.quotedLaunch? D5Gather.program D5Reduce.program w vals = some (D5.tsLaunch ...)`.
-2. The 3 sync events (`T.atom_add`, `T.st(gemm_done_flag, 1)`, `T.st(gemm_counter, 0)`) and stored
-   cells emitted by `CastRewrite.rewrittenLaunchAtWithCast` on `d5IndexAndSyncTail` (`tx = 0`)
-   equal **exact equality** the 3 producer events `(prodRmwEmit Bool.true r s).event`,
-   `(prodFlagEmit r s).event`, and `(prodResetEmit r s).event` of `D5.tsLaunch` (with `addOne`
-   agreeing with `addWord 1` on `old ∈ {0, 1}`, and the `CastRewrite` guard's `old = 0` vs
-   `old = 1` branch decision matching `D5.prodAfterRmw`).
+/-- **Per-event and payload agreement of one thread's three producer events, plus barrier-lowering
+agreement, with `D5.tsLaunch` (`MoeReduceAR.Proof.tsLaunch`)** for every rank `r : Fin 2` and
+producer slot `s : Fin 2`. No simulation or refinement between `CastRewrite.rewrittenLaunchAtWithCast`
+and `D5.tsLaunch` is proved; A5 (a) is not needed because only the emitted events are stated:
+1. Restates the landed `D5.QuotationLink.quotedLaunch?_eq_tsLaunch`:
+   `D5.QuotationLink.quotedLaunch? D5Gather.program D5Reduce.program w vals = some (D5.tsLaunch ...)`.
+2. Running the reassembled `d5IndexAndSyncTail` (`tx = 0`, from `σ2`, hand-supplied
+   `stepCont [some 1]`, on `syncTailArgs ... true` — the `int32` counting-view retype of
+   `gemm_counter`, not verbatim `"uint32"`, on which this theorem fails), the 3 emitted producer
+   events (`T.atom_add`, `T.st(gemm_done_flag, 1)`, `T.st(gemm_counter, 0)`) and their payloads
+   equal `(prodRmwEmit Bool.true r s).event`, `(prodFlagEmit r s).event`, and `(prodResetEmit r s).event`
+   of `D5.tsLaunch`, and `addOne` agrees with `addWord 1` on `old ∈ {0, 1}`. The generated launch is
+   evaluated here only at `old = 1`; the `old = 0` conjunct is a fact about `D5.prodAfterRmw` alone
+   (the generated `old = 0` first-arriver trace lives separately in
+   `d4d5_syncTail_tx0_first_arriver_trace` under `intCounter = false`).
 3. The 2 `T.sync_threads()` barrier halves (`SyncCut.half a.cta 128 0` and `SyncCut.half a.cta 128 1`)
-   are the exact `bump` and `wait` events of `D5.QuotationLink.lowerBlockBarrierCall` on
+   equal the `bump` and `wait` events of `D5.QuotationLink.lowerBlockBarrierCall` on
    `D5Gather.program` at `epoch = 1, threads = 128, warps = 4`.
 
 Granularity boundary (explicitly preserved): `CastRewrite.rewrittenLaunchAtWithCast` emits on
@@ -1453,11 +1501,16 @@ theorem d5_castLaunch_matches_tsLaunch_and_quotedLaunch
   · exact hT.2.2.2.2.2.2.2.2.2.1
   · exact hT.2.2.2.2.2.2.2.2.2.2.2.1
 
-/-- UNSIGNED (#2596). **Direct link to D4's verified 6-actor S4 launch constructor**
-(`MoeReduceRS.Proof.QuotationLink.quotedLaunch?` / `MoeReduceRS.Proof.tsLaunch`):
-for every rank `r : Fin 2` and producer slot `s : Fin 2`, exact agreement on `quotedLaunch?`,
-`T.sync_threads()` barrier halves, `prodRmwEmit` + `addOne` + `prodAfterRmw`, `prodFlagEmit`, and
-`prodResetEmit` (on verbatim `d4IndexAndSyncTail`). -/
+/-- **Per-event and payload agreement of one thread's three producer events, plus barrier-lowering
+agreement, with `D4.tsLaunch` (`MoeReduceRS.Proof.tsLaunch`)** for every rank `r : Fin 2` and
+producer slot `s : Fin 2`. No simulation or refinement between `CastRewrite.rewrittenLaunchAtWithCast`
+and `D4.tsLaunch` is proved; A5 (a) is not needed because only the emitted events are stated.
+Conjunct 1 restates the landed `D4.QuotationLink.quotedLaunch?_eq_tsLaunch`. The generated launch
+runs the reassembled `d4IndexAndSyncTail` (`tx = 0`, from `σ2`, hand-supplied `stepCont [some 1]`,
+on `syncTailArgs ... true` — the `int32` counting-view retype of `gemm_counter`, not verbatim
+`"uint32"`, on which this theorem fails) at `old = 1` only; the `old = 0` conjunct is a fact about
+`D4.prodAfterRmw` alone (the generated `old = 0` trace lives separately in
+`d4d5_syncTail_tx0_first_arriver_trace` under `intCounter = false`). -/
 theorem d4_castLaunch_matches_tsLaunch_and_quotedLaunch
     (plan : Ops.FillPlan) (env : Launch Unit) (w : CellWrites)
     (vals : Fin 2 → Fin 2 → Fin 2 → Fin 2 → ℝ) (r s : Fin 2) :
@@ -1516,11 +1569,15 @@ theorem d4_castLaunch_matches_tsLaunch_and_quotedLaunch
   · exact hT.2.2.2.2.2.2.2.2.2.1
   · exact hT.2.2.2.2.2.2.2.2.2.2.2.1
 
-/-- UNSIGNED (#2596). **Direct link to D4's 2-CTA producer counter-handoff S4 launch**
-(`MoeReduceRS.Contract.twoProdLaunch`, rank 0, producer slots `s : Fin 2`): exact match between
-the `CastRewrite.rewrittenLaunchAtWithCast` emissions on `d4IndexAndSyncTail` (`r = 0`, `tx = 0`)
-and `twoProdLaunch`'s `.pStore s` (`T.atom_add` + `incCounter` + `old == 1` threshold) and
-`.pLastPublish s` (`T.st(flagAddr 0, 1)` + `T.st(cntAddr 0, 0)`). -/
+/-- **Per-event and payload agreement of one thread's three producer events with
+`MoeReduceRS.Contract.twoProdLaunch`** (rank 0, producer slots `s : Fin 2`). No simulation or
+refinement between `CastRewrite.rewrittenLaunchAtWithCast` and `twoProdLaunch` is proved; A5 (a) is
+not needed because only the emitted events are stated. Runs the reassembled `d4IndexAndSyncTail`
+(`r = 0`, `tx = 0`, from `σ2`, hand-supplied `stepCont [some 1]`, on `syncTailArgs ... true` — the
+`int32` counting-view retype of `gemm_counter`, not verbatim `"uint32"`, on which this theorem
+fails) and proves equality of its 3 producer events and payloads with `twoProdLaunch`'s `.pStore s`
+(`T.atom_add` + `incCounter` + `old == 1` threshold) and `.pLastPublish s` (`T.st(flagAddr 0, 1)` +
+`T.st(cntAddr 0, 0)`). -/
 theorem d4_castLaunch_matches_twoProdLaunch
     (plan : Ops.FillPlan) (env : Launch Unit) (s : Fin 2) :
     let a := syncTailArgs 0 s 0 Bool.true
