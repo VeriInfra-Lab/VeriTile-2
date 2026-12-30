@@ -990,6 +990,7 @@ globs = [
   "tests.lean.TileScaleCursorGetWarp",
   "tests.lean.TileScaleCursorPeerCopy",
   "tests.lean.TileScaleGetBlockRaceAndLoop",
+  "tests.lean.TileScaleCursorMultimem",
   "tests.lean.TileScaleUnifiedScaleLaunch",
   "tests.lean.TileScaleThreadReturn",
   "tests.lean.TileScaleThreadReturnLaunch",
