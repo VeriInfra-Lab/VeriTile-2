@@ -185,6 +185,7 @@ theorem existing_libraryAt_tileScale_point_origin_fails :
       have hdst : call.operand? `dst = some (.ident `A_shared) := rfl
       simp only [hpe1, hpe2, hsrc, hdst, Option.isSome_none, Bool.or_self, Bool.false_eq_true,
         ↓reduceIte, h1, h2, bind, Except.bind, pure, Except.pure]
+      rfl
     simp only [contractFor, testWorker, htop, origLib, Ops.libraryAt, Worker.agent, initFrame,
       bind, Except.bind]
     exact hcb
@@ -194,6 +195,7 @@ theorem existing_libraryAt_tileScale_point_origin_fails :
   dsimp only [invokeFx]
   rw [hcf]
   simp only [applyContract, initFrame, hnone, bind, Except.bind]
+  rfl
 
 /-- CTA `.tileScale` point-origin `shared -> global` (`A_shared -> C[2, 2]`) builds the exact
 2x2 slice `C[2:4, 2:4]` contract. -/

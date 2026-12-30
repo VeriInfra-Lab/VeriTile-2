@@ -275,7 +275,7 @@ def k19Plan : Ops.FillPlan := fun _ => (0, 128, 1)
 private theorem evalIndexInt_mul_const {names : List (Name × Expr.Scalar)} {v : Name} {val c : Nat}
     (hv : names.lookup v = some (.integer val)) :
     Ops.evalIndexInt names (.binary .mul (.ident v) (.integer c)) = .ok ((val : Int) * (c : Int)) := by
-  simp [Ops.evalIndexInt, hv, bind, Except.bind, pure, Except.pure]
+  simp [Ops.evalIndexInt, hv, bind, Except.bind]
 
 /-- Contiguous per-thread refusal theorem on verbatim `k19GemmCompute` (for arbitrary rank `r`,
 CTA `ctaIdx`, warp `g`, thread `t`, `pidM < 4`, `pidN < 2`, rounding `R`, and state `σ`):
@@ -336,7 +336,7 @@ theorem k19_thread_contiguous_first_blocker_and_refusals
   have h12t : (stmtFx w (.invoke `T.clear [.pos (.ident `C_local)]) tLib).run f =
       .error Ops.fillPartitionFragmentRefusal := by
     simp only [stmtFx, invokeFx, contractFor, w, k19ThreadWorker, k19CtaWorker, htopClr, tLib,
-      Ops.threadLibraryAt, Ops.threadClearBuilder, Worker.agent, f, k19GemmFrame, k19GemmNames,
+      Ops.threadLibraryAt, Worker.agent, f, k19GemmFrame, k19GemmNames,
       bind, Except.bind]
     rfl
   have h12ln : (stmtFx w (.invoke `T.clear [.pos (.ident `C_local)]) lnLib).run f =
@@ -429,7 +429,7 @@ theorem k19_thread_contiguous_first_blocker_and_refusals
          .integer 1⟩], pipeLoopBody⟩ := rfl
     have hcA : copyACall.contract = `T.copy := rfl
     simp only [stmtFx, pipeStmt, hlf, Fx.cond, hlp, bind, Except.bind, Fx.iter, Fx.seq, Fx.scope,
-      Exec.iteration, List.singleton_append, pipeLoopBody, stmtsFx, invokeFx, contractFor, w,
+      Exec.iteration, pipeLoopBody, stmtsFx, invokeFx, contractFor, w,
       k19ThreadWorker, k19CtaWorker, htopA, cLib, ctaLibraryWithTileOriginCopy,
       ctaTileOriginCopyBuilder, Worker.agent, hcA]
   have h14t : (stmtFx w (.invoke `T.copy [.pos (.ident `C_local), .pos (.ident `C_shared)]) tLib).run f =
@@ -829,7 +829,6 @@ private theorem k19_cta_loop_step
     (R : RoundingModel) (r : Rank) (ctaIdx M N kLocal numLocalRank blockM blockN blockK pidM pidN k : Nat)
     (hpm : (pidM + 1) * blockM ≤ M) (hpn : (pidN + 1) * blockN ≤ N)
     (hk : (k + 1) * blockK ≤ kLocal)
-    (hbm : 0 < blockM) (hbn : 0 < blockN) (hbk : 0 < blockK)
     (σ0 σ : DistState)
     (hAeq : ∀ p ∈ (regA r M kLocal).cells, σ.cell p = σ0.cell p)
     (hBeq : ∀ p ∈ (regB r kLocal N).cells, σ.cell p = σ0.cell p)
@@ -1065,20 +1064,47 @@ private theorem k19_cta_loop_step
       _ _ _ _ _ _ _ _ _).frame hRunG
       (fun hw => hp (Ops.gemmContract_writes_subset Ops.supportConservative (.cta (prodCta r ctaIdx))
         _ _ _ _ _ _ _ _ _ σ2 hw))
-  refine ⟨σ3, ?_, ?_, ?_⟩
-  · simp only [Fx.scope, Exec.iteration, List.singleton_append, loopBody, stmtsFx, Fx.seq,
-      stmtFx, invokeFx, Fx.ok, bind, Except.bind]
-    change (match contractFor w.toContext fi _ w.agent cLib with | .error e => .error e | .ok k => _) = _
+  have hStA : (stmtFx w (.invoke `T.copy
+      [.pos (.index `A [.atIndex (.binary .mul (.ident `pid_m) (.integer blockM)),
+                        .atIndex (.binary .mul (.ident `k) (.integer blockK))]),
+       .pos (.ident `A_shared)]) cLib).run fi = .ok { fi with memory := σ1 } := by
+    change (invokeFx w _ cLib).run fi = _
+    dsimp only [invokeFx]
     rw [hBuildA]
-    simp only [applyContract, fi, f, k19GemmFrame, hRunA, bind, Except.bind, pure, Except.pure]
-    change (match contractFor w.toContext { fi with memory := σ1 } _ w.agent cLib with
-      | .error e => .error e | .ok k => _) = _
+    have hRunA' : (Ops.copyContract R (.cta (prodCta r ctaIdx))
+        (k19SliceA r kLocal blockM blockK pidM k)
+        (regAShared r ctaIdx blockM blockK)).run fi.memory = some σ1 := hRunA
+    simp only [applyContract, hRunA', bind, Except.bind, pure, Except.pure]
+  have hStB : (stmtFx w (.invoke `T.copy
+      [.pos (.index `B [.atIndex (.binary .mul (.ident `k) (.integer blockK)),
+                        .atIndex (.binary .mul (.ident `pid_n) (.integer blockN))]),
+       .pos (.ident `B_shared)]) cLib).run { fi with memory := σ1 } =
+      .ok { fi with memory := σ2 } := by
+    change (invokeFx w _ cLib).run { fi with memory := σ1 } = _
+    dsimp only [invokeFx]
     rw [hBuildB]
-    simp only [applyContract, hRunB, bind, Except.bind, pure, Except.pure]
-    change (match contractFor w.toContext { fi with memory := σ2 } _ w.agent cLib with
-      | .error e => .error e | .ok k => _) = _
+    have hRunB' : (Ops.copyContract R (.cta (prodCta r ctaIdx))
+        (k19SliceB r N blockK blockN k pidN)
+        (regBShared r ctaIdx blockK blockN)).run σ1 = some σ2 := hRunB
+    simp only [applyContract, hRunB', bind, Except.bind, pure, Except.pure]
+  have hStG : (stmtFx w (.invoke `T.gemm
+      [.pos (.ident `A_shared), .pos (.ident `B_shared), .pos (.ident `C_local)]) cLib).run
+      { fi with memory := σ2 } = .ok { fi with memory := σ3 } := by
+    change (invokeFx w _ cLib).run { fi with memory := σ2 } = _
+    dsimp only [invokeFx]
     rw [hBuildG]
-    simp only [applyContract, hRunG, bind, Except.bind, pure, Except.pure, σ1, σ2, σ3]
+    simp only [applyContract, hRunG, σ3, bind, Except.bind, pure, Except.pure]
+  refine ⟨σ3, ?_, ?_, ?_⟩
+  · have hfi : Expr.Frame.mk f.memory ((`k, Expr.Scalar.integer (k : Int)) :: f.names)
+        (`k :: f.fixed) f.floats = fi := rfl
+    simp only [Fx.scope, Exec.iteration, List.map_cons, List.map_nil, List.singleton_append,
+      loopBody, stmtsFx, Fx.seq, Fx.ok, bind, Except.bind, hfi]
+    rw [hStA]
+    dsimp only
+    rw [hStB]
+    dsimp only
+    rw [hStG]
+    rfl
   · intro p hpA hpB hpC
     rw [hFrameG p hpC, hFrameB p hpB, hFrameA p hpA]
   · intro m hm n hn
@@ -1217,7 +1243,7 @@ exact frame preservation outside `k19GemmFootprint`, and `Segment.FootprintSound
 theorem k19_cta_gemm_compute_symbolic
     (R : RoundingModel) (r : Rank) (ctaIdx M N K numLocalRank blockM blockN blockK kTiles pidM pidN : Nat)
     (hK : K < 2^31) (hR0 : 0 < numLocalRank) (hR : numLocalRank < 2^31)
-    (hbm : 0 < blockM) (hbn : 0 < blockN) (hbk : 0 < blockK) (hbk31 : blockK < 2^31)
+    (hbk : 0 < blockK) (hbk31 : blockK < 2^31)
     (hDiv : K / numLocalRank = kTiles * blockK)
     (hSum : K / numLocalRank + blockK - 1 < 2^31)
     (hpm : (pidM + 1) * blockM ≤ M) (hpn : (pidN + 1) * blockN ≤ N)
@@ -1348,15 +1374,17 @@ theorem k19_cta_gemm_compute_symbolic
         exact Nat.mul_le_mul_right blockK ht
       obtain ⟨σnext, hstep, hframeStep, haccNext⟩ :=
         k19_cta_loop_step R r ctaIdx M N kLocal numLocalRank blockM blockN blockK pidM pidN t
-          hpm hpn htk hbm hbn hbk σ σt hAeq hBeq haccT
+          hpm hpn htk σ σt hAeq hBeq haccT
       refine ⟨σnext, ?_, ?_, haccNext⟩
       · rw [Fx.iter_run, List.range_succ, List.map_append, List.foldlM_append, ← Fx.iter_run, hrunT]
-        simp only [List.foldlM_cons, List.foldlM_nil, bind, Except.bind]
-        change (match (Fx.scope [(`k, Expr.Scalar.integer (Int.ofNat t))]
+        simp only [List.map_cons, List.map_nil, bind, Except.bind, List.foldlM_cons, List.foldlM_nil]
+        have hstep' : (Fx.scope [(`k, Expr.Scalar.integer (Int.ofNat t))]
             (stmtsFx w loopBody cLib)).run
-            (k19GemmFrame R σt r ctaIdx M N kLocal numLocalRank blockM blockN blockK pidM pidN) with
-          | .error e => .error e | .ok v => pure v) = _
-        rw [hstep]
+            (k19GemmFrame R σt r ctaIdx M N kLocal numLocalRank blockM blockN blockK pidM pidN) =
+            .ok { f with memory := σnext } := hstep
+        rw [show { f with memory := σt } =
+            k19GemmFrame R σt r ctaIdx M N kLocal numLocalRank blockM blockN blockK pidM pidN from rfl,
+          hstep']
         rfl
       · intro p hpA hpB hpC
         rw [hframeStep p hpA hpB hpC, hframeT p hpA hpB hpC]
@@ -1378,14 +1406,17 @@ theorem k19_cta_gemm_compute_symbolic
                             .pos (.integer blockK)],
           .integer 1⟩], loopBody⟩ := rfl
     simp only [stmtFx, hlf, Fx.cond, hlp, bind, Except.bind]
-    have hmapEq : (List.map (fun (k : Int) => [(`k, Expr.Scalar.integer k)])
-        (List.flatMap (fun a => pure (a : Int)) (List.range kTiles))) =
-        ((List.range kTiles).map fun (k : Nat) => [(`k, Expr.Scalar.integer (Int.ofNat k))]) := by
-      clear hlp hloopIter hFrameLoop hAccFinal hLoopInd
-      induction (List.range kTiles) with
+    have hmapEq : ∀ xs : List Nat,
+        List.map (fun (k : Int) => [(`k, Expr.Scalar.integer k)])
+          (List.flatMap (fun (a : Nat) => (pure (a : Int) : List Int)) xs) =
+        List.map (fun (k : Nat) => [(`k, Expr.Scalar.integer (Int.ofNat k))]) xs := by
+      intro xs
+      induction xs with
       | nil => rfl
-      | cons a xs ih => simp [List.flatMap_cons, pure, ih]
-    rw [hmapEq]
+      | cons a xs ih =>
+        simp only [List.flatMap_cons, List.map_append, ih]
+        rfl
+    rw [hmapEq (List.range kTiles)]
     exact hloopIter
   -- [14] T.copy(C_local, C_shared)
   have hSrc14 : Ops.copySide .tileLang f.names (some (.ident `C_local)) (some (.ident `C_shared)) =
@@ -1510,11 +1541,11 @@ theorem k19_cta_gemm_compute_symbolic
   have hStmts : (stmtsFx w stmts cLib).run f = .ok { f with memory := σ4 } := by
     simp only [stmts, k19GemmComputeShape, stmtsFx, Fx.seq, Fx.ok, bind, Except.bind]
     rw [h12]
-    simp only [bind, Except.bind]
+    dsimp only
     rw [h13]
-    simp only [bind, Except.bind]
+    dsimp only
     rw [h14]
-    simp only [bind, Except.bind]
+    dsimp only
     rw [h15]
   have hPrefix : cur.localPrefix = .ok stmts := by
     have hno : Macro.anyNestedList (Cursor.site cur.signals) stmts = Bool.false := rfl
@@ -1582,7 +1613,7 @@ theorem k19_full_scale_cta_gemm_compute
         σ'.cell p = σ.cell p) ∧
       ((Cursor.program w k19Layout cLib).segment (.ok cur)).FootprintSound := by
   have h := k19_cta_gemm_compute_symbolic R r ctaIdx 512 256 128 2 128 128 32 2 pidM pidN
-    (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
+    (by decide) (by decide) (by decide) (by decide) (by decide)
     (by decide) (by decide) (by omega) (by omega) σ
   simpa [k19_gemm_compute_extracted.2.2.1] using h
 
@@ -1635,7 +1666,7 @@ theorem k19_small_concrete_gemm_witness :
       σ'.cell (counterAddr 0 0) = .of .nat 7 := by
   intro w cLib f
   have h := k19_cta_gemm_compute_symbolic .triv 0 0 4 4 8 2 2 2 2 2 0 0
-    (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
+    (by decide) (by decide) (by decide) (by decide) (by decide)
     (by decide) (by decide) (by decide) (by decide) k19SmallInitMem
   rw [← k19_gemm_compute_extracted.2.2.2.1] at h
   obtain ⟨σ', hrun, -, hcells, hframe, -⟩ := h
@@ -1668,26 +1699,46 @@ theorem k19_small_concrete_gemm_witness :
       rw [Expr.mem_cells] at hm
       revert hm; decide
   refine ⟨σ', hrun, ?_, ?_, ?_, ?_, ?_, ?_⟩
-  · rw [hc00]; simp [k19FinalCell, k19AccumReal, k19LoadA, k19LoadB, k19SmallInitMem,
-      counterAddr, cell_putCell_ite, Ops.readFloat, Ops.floatCell, RoundingModel.triv,
-      List.range_succ, VeriTile.Triton.MemCell.readAs, VeriTile.Triton.MemCell.of,
+  · rw [hc00]
+    simp only [k19FinalCell, k19AccumReal, k19LoadA, k19LoadB,
+      List.range_succ, List.range_zero, List.map_append, List.map_cons, List.map_nil,
+      List.sum_append, List.sum_cons, List.sum_nil]
+    simp only [k19SmallInitMem, counterAddr, cell_putCell_ite]
+    simp [Ops.readFloat, Ops.floatCell, RoundingModel.triv,
+      VeriTile.Triton.MemCell.readAs, VeriTile.Triton.MemCell.of,
       VeriTile.Triton.FloatDType.toTileDType, VeriTile.Triton.FloatDType.toWithBot,
-      VeriTile.Triton.FloatDType.ofWithBot]; norm_num
-  · rw [hc01]; simp [k19FinalCell, k19AccumReal, k19LoadA, k19LoadB, k19SmallInitMem,
-      counterAddr, cell_putCell_ite, Ops.readFloat, Ops.floatCell, RoundingModel.triv,
-      List.range_succ, VeriTile.Triton.MemCell.readAs, VeriTile.Triton.MemCell.of,
+      VeriTile.Triton.FloatDType.ofWithBot]
+    norm_num
+  · rw [hc01]
+    simp only [k19FinalCell, k19AccumReal, k19LoadA, k19LoadB,
+      List.range_succ, List.range_zero, List.map_append, List.map_cons, List.map_nil,
+      List.sum_append, List.sum_cons, List.sum_nil]
+    simp only [k19SmallInitMem, counterAddr, cell_putCell_ite]
+    simp [Ops.readFloat, Ops.floatCell, RoundingModel.triv,
+      VeriTile.Triton.MemCell.readAs, VeriTile.Triton.MemCell.of,
       VeriTile.Triton.FloatDType.toTileDType, VeriTile.Triton.FloatDType.toWithBot,
-      VeriTile.Triton.FloatDType.ofWithBot]; norm_num
-  · rw [hc10]; simp [k19FinalCell, k19AccumReal, k19LoadA, k19LoadB, k19SmallInitMem,
-      counterAddr, cell_putCell_ite, Ops.readFloat, Ops.floatCell, RoundingModel.triv,
-      List.range_succ, VeriTile.Triton.MemCell.readAs, VeriTile.Triton.MemCell.of,
+      VeriTile.Triton.FloatDType.ofWithBot]
+    norm_num
+  · rw [hc10]
+    simp only [k19FinalCell, k19AccumReal, k19LoadA, k19LoadB,
+      List.range_succ, List.range_zero, List.map_append, List.map_cons, List.map_nil,
+      List.sum_append, List.sum_cons, List.sum_nil]
+    simp only [k19SmallInitMem, counterAddr, cell_putCell_ite]
+    simp [Ops.readFloat, Ops.floatCell, RoundingModel.triv,
+      VeriTile.Triton.MemCell.readAs, VeriTile.Triton.MemCell.of,
       VeriTile.Triton.FloatDType.toTileDType, VeriTile.Triton.FloatDType.toWithBot,
-      VeriTile.Triton.FloatDType.ofWithBot]; norm_num
-  · rw [hc11]; simp [k19FinalCell, k19AccumReal, k19LoadA, k19LoadB, k19SmallInitMem,
-      counterAddr, cell_putCell_ite, Ops.readFloat, Ops.floatCell, RoundingModel.triv,
-      List.range_succ, VeriTile.Triton.MemCell.readAs, VeriTile.Triton.MemCell.of,
+      VeriTile.Triton.FloatDType.ofWithBot]
+    norm_num
+  · rw [hc11]
+    simp only [k19FinalCell, k19AccumReal, k19LoadA, k19LoadB,
+      List.range_succ, List.range_zero, List.map_append, List.map_cons, List.map_nil,
+      List.sum_append, List.sum_cons, List.sum_nil]
+    simp only [k19SmallInitMem, counterAddr, cell_putCell_ite]
+    simp [Ops.readFloat, Ops.floatCell, RoundingModel.triv,
+      VeriTile.Triton.MemCell.readAs, VeriTile.Triton.MemCell.of,
       VeriTile.Triton.FloatDType.toTileDType, VeriTile.Triton.FloatDType.toWithBot,
-      VeriTile.Triton.FloatDType.ofWithBot]; norm_num
+      VeriTile.Triton.FloatDType.ofWithBot]
+    norm_num
   · rw [hframe _ hnotC10]
     simp [k19SmallInitMem, counterAddr, cell_putCell_ite]
   · rw [hframe _ hnotSig]
