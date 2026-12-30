@@ -36,6 +36,12 @@ hand-supplied `pid_m_`.
     `[0..11] ++ [16..19]` sync slice; Section 3 proves that on the full 20-statement verbatim
     `k19BoundBody`, `[12]` `T.clear(C_local)` is now the exact first blocker
     (`Ops.fillPartitionFragmentRefusal`), advancing past `[8]`.
+  - Name-based `swizzle_2d` interpretation: `Swizzle2dCut` interprets any `swizzle_2d` call by its
+    built-in formula by callee name alone, whatever macro the program defines. For K19,
+    `k19_swizzle_macro_body_eq` (tying `k19MacroBodies` from `References.program.bind k19Bindings`
+    to `swizzle2dMacroStmts 8`) plus `Swizzle2dCut.evalSwizzle2d_eq_macro_steps` connects the two,
+    and the remaining two macro statements (`coords = (pid_m, pid_n); return coords`) are matched
+    by the 2-tuple unpack; macro agreement holds for K19 through those theorems, not in general.
 
 ## Summary of proved results
 1. **Verbatim extraction (`k19_bound_body_shape`)**: `k19BoundBody` has 20 statements, `[8]` is
@@ -93,6 +99,23 @@ def k19InitState : DistState :=
 /-- Bound `References.program` under `k19Bindings`. -/
 def k19BoundProg : Except String Program :=
   program.bind k19Bindings
+
+/-- Macro `(name, body)` pairs extracted from `References.program.bind k19Bindings`. -/
+def k19MacroBodies : List (Lean.Name × List Statement) := match k19BoundProg with
+  | .ok p => match p.definition with
+    | .factory _ ms _ _ => ms.map (fun (m : Procedure) => (m.name, m.body))
+    | _ => []
+  | .error _ => []
+
+/-- Ties K19's pinned `swizzle_2d` macro body (first 6 statements) directly to
+`Swizzle2dCut.swizzle2dMacroStmts 8`; the remaining two statements
+(`coords = (pid_m, pid_n); return coords`) are matched by the 2-tuple unpack. -/
+theorem k19_swizzle_macro_body_eq :
+    k19MacroBodies.map (fun x => (x.1, x.2.take 6)) =
+      [(`swizzle_2d, Swizzle2dCut.swizzle2dMacroStmts 8)] := by
+  rfl'
+
+#axiomsClean k19_swizzle_macro_body_eq
 
 /-- Verbatim 20-statement kernel body extracted from `References.program.bind k19Bindings`. -/
 def k19BoundBody : List Statement :=
