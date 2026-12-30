@@ -463,71 +463,6 @@ theorem p2pNonDivLaunch_start_prefix (M block_M threads : Nat) (pe : Fin 2)
 
 /-! ## 3. Exact symbolic refusal at the tail CTA for non-divisible `M` -/
 
-private theorem eval_ident_ok' (f : TileLang.Expr.Frame) (n : Name) (v : TileLang.Expr.Scalar)
-    (h : f.names.lookup n = some v) :
-    TileLang.Expr.eval f (.ident n) = .ok v := by
-  rw [TileLang.Expr.eval]
-  simp [h]; rfl
-
-private theorem eval_nat_lit_ok' (f : TileLang.Expr.Frame) (n : Nat) (h : n < 2 ^ 31) :
-    TileLang.Expr.eval f (.integer n) = .ok (.integer n) := by
-  rw [TileLang.Expr.eval]
-  simp only [h, ↓reduceIte]
-  rfl
-
-private theorem eval_mul_int_ok' (f : TileLang.Expr.Frame) (e1 e2 : Value) (i j : Int)
-    (h1 : TileLang.Expr.eval f e1 = .ok (.integer i))
-    (h2 : TileLang.Expr.eval f e2 = .ok (.integer j))
-    (hlo : -(2 ^ 31 : Int) ≤ i * j) (hhi : i * j < 2 ^ 31) :
-    TileLang.Expr.eval f (.binary .mul e1 e2) = .ok (.integer (i * j)) := by
-  have hcond : (decide (-(2 ^ 31 : Int) ≤ i * j) && decide (i * j < 2 ^ 31)) = Bool.true := by
-    simp only [hlo, hhi, decide_true, Bool.and_self]
-  rw [TileLang.Expr.eval]
-  · rw [h1, h2]
-    have hstep : ∀ err : String,
-        (if (decide (-(2 ^ 31 : Int) ≤ i * j) && decide (i * j < 2 ^ 31)) = Bool.true
-          then (Except.ok (TileLang.Expr.Scalar.integer (i * j)) : Except String TileLang.Expr.Scalar)
-          else Except.error err) = Except.ok (TileLang.Expr.Scalar.integer (i * j)) := by
-      intro err; rw [hcond]; rfl
-    exact hstep _
-  all_goals intro h; cases h
-
-private theorem eval_mul_nat_ok' (f : TileLang.Expr.Frame) (e1 e2 : Value) (a b : Nat)
-    (h1 : TileLang.Expr.eval f e1 = .ok (.integer (Int.ofNat a)))
-    (h2 : TileLang.Expr.eval f e2 = .ok (.integer (Int.ofNat b)))
-    (hab : a * b < 2^31) :
-    TileLang.Expr.eval f (.binary .mul e1 e2) = .ok (.integer (Int.ofNat (a * b))) := by
-  have hnat : Int.ofNat (a * b) = Int.ofNat a * Int.ofNat b := by
-    simp only [Int.ofNat_eq_natCast, Int.natCast_mul]
-  rw [hnat]
-  apply eval_mul_int_ok' f e1 e2 (Int.ofNat a) (Int.ofNat b) h1 h2
-  · rw [← hnat]; simp only [Int.ofNat_eq_natCast]; omega
-  · rw [← hnat]; simp only [Int.ofNat_eq_natCast]; omega
-
-private theorem eval_xor_int_ok' (f : TileLang.Expr.Frame) (e1 e2 : Value) (i j : Int)
-    (h1 : TileLang.Expr.eval f e1 = .ok (.integer i))
-    (h2 : TileLang.Expr.eval f e2 = .ok (.integer j)) :
-    TileLang.Expr.eval f (.binary .xor e1 e2) =
-      .ok (.integer ((Int32.ofInt i ^^^ Int32.ofInt j).toInt)) := by
-  rw [TileLang.Expr.eval]
-  · rw [h1, h2]
-    with_unfolding_all rfl
-  all_goals intro h; cases h
-
-private theorem subscripts_singleton_ok' (f : TileLang.Expr.Frame) (e : Value) (i : Int)
-    (h : TileLang.Expr.eval f e = .ok (.integer i)) :
-    TileLang.Expr.subscripts f [.atIndex e] = .ok [.point i] := by
-  have hnil : TileLang.Expr.subscripts f [] = .ok [] := by
-    rw [TileLang.Expr.subscripts]; rfl
-  rw [TileLang.Expr.subscripts]
-  simp only [h, hnil, bind, Except.bind, pure, Except.pure]
-  rfl
-
-private theorem indicesNames_bx_mul_blockM' :
-    (Params.indicesNames [.atIndex (.binary .mul (.ident `bx) (.ident `block_M))]).isEmpty = Bool.true := by
-  rw [Params.indicesNames, Params.indicesNames, Params.valueNames, Params.valueNames, Params.valueNames]
-  rfl
-
 private theorem region_select_1d_oob (sp : Space) (reg : VeriTile.Triton.RegionName)
     (M idx len : Nat) (hoob : M < idx + len) :
     (⟨⟨sp, reg, 0⟩, TileLang.Expr.denseAxes [M], .fp32, Bool.false⟩ : TileLang.Expr.Region).select
@@ -553,129 +488,14 @@ private theorem range_addrOf_1d_oob (f : TileLang.Expr.Frame) (buf : Name) (idxE
     List.getLast?, List.getLast_singleton, List.dropLast, List.nil_append]
   rw [region_select_1d_oob sp reg M idx len hoob]
 
-private theorem range_addrOf_1d_ok' (f : TileLang.Expr.Frame) (buf : Name) (idxExpr : Value)
-    (sp : Space) (reg : VeriTile.Triton.RegionName) (M idx len : Nat)
-    (hnames : (Params.indicesNames [.atIndex idxExpr]).isEmpty = Bool.true)
-    (hlk : f.names.lookup buf =
-      some (.region ⟨⟨sp, reg, 0⟩, TileLang.Expr.denseAxes [M], .fp32, Bool.false⟩))
-    (hsub : TileLang.Expr.subscripts f [.atIndex idxExpr] = .ok [.point (Int.ofNat idx)])
-    (hle : idx + len ≤ M) :
-    PutCut.range f (.call `T.address_of [.pos (.index buf [.atIndex idxExpr])]) len =
-      .ok ⟨⟨sp, reg, idx⟩, [{ extent := len, stride := 1 }], .fp32, Bool.false⟩ := by
-  unfold PutCut.range
-  simp only [hnames, bind, Except.bind, hlk]
-  rw [hsub]
-  simp only [List.isEmpty, Bool.not_false, Bool.and_true, ↓reduceIte, pure, Except.pure,
-    List.getLast?, List.getLast_singleton, List.dropLast, List.nil_append]
-  have hsel : (⟨⟨sp, reg, 0⟩, TileLang.Expr.denseAxes [M], .fp32, Bool.false⟩ : TileLang.Expr.Region).select
-      [.range (some (Int.ofNat idx)) (some (Int.ofNat idx + ↑len))] =
-      .ok ⟨⟨sp, reg, idx⟩, [{ extent := len, stride := 1 }], .fp32, Bool.false⟩ := by
-    have hle' : (idx : Int) + (len : Int) ≤ (M : Int) := by omega
-    unfold TileLang.Expr.Region.select
-    simp [TileLang.Expr.denseAxes, hle']; rfl
-  rw [hsel]
-  simp
-
-private theorem getBlockPlan_promoted_eq' (q : Cursor) (a : Agent) :
-    q.getBlockPlan a promotedGetBlockArgs =
-      (do
-        let n ← q.getBlockSize (some (.ident `block_M))
-        unless 0 < n do throw "get_block size must be positive"
-        let s ← PutCut.range (q.frame (.single default))
-          (.call `T.address_of [.pos (.index `src [.atIndex (.binary .mul (.ident `bx) (.ident `block_M))])]) n
-        let d ← PutCut.range (q.frame (.single default))
-          (.call `T.address_of [.pos (.index `dst [.atIndex (.binary .mul (.ident `bx) (.ident `block_M))])]) n
-        unless decide (s.dtype = d.dtype) && s.int64 == d.int64 do
-          throw "get_block source and destination dtypes differ"
-        let some c := PutVec.chunk s.dtype s.int64 | throw "unsupported get_block dtype"
-        let pe' ← q.peArg (some (.binary .xor (.ident `rank) (.integer 1)))
-        if pe' == some (-1) && !Bool.false then throw "non-literal peer -1"
-        let s0 ← MemCut.peer a q.names s.base pe'
-        let d0 ← MemCut.peer a q.names d.base none
-        unless s0.offset % c = 0 && d0.offset % c = 0 do throw "get_block range is not 16-byte aligned"
-        unless PutCut.disjoint s0 d0 n do throw "get_block ranges are not disjoint"
-        return (({ src := s0, dst := d0, size := n } : PutCut.Plan), c)) := by
-  unfold Cursor.getBlockPlan
-  with_unfolding_all rfl
-
-private theorem getBlockPlan_promoted_of' (q : Cursor) (a : Agent)
-    (n : Nat) (s d : TileLang.Expr.Region) (pe' : Option Int) (s0 d0 : Addr)
-    (hsz : q.getBlockSize (some (.ident `block_M)) = .ok n)
-    (hn : 0 < n)
-    (hs : PutCut.range (q.frame (.single default))
-      (.call `T.address_of [.pos (.index `src [.atIndex (.binary .mul (.ident `bx) (.ident `block_M))])]) n = .ok s)
-    (hd : PutCut.range (q.frame (.single default))
-      (.call `T.address_of [.pos (.index `dst [.atIndex (.binary .mul (.ident `bx) (.ident `block_M))])]) n = .ok d)
-    (hdt : s.dtype = .fp32) (hdt' : d.dtype = .fp32)
-    (hi64 : s.int64 = Bool.false) (hi64' : d.int64 = Bool.false)
-    (hpe : q.peArg (some (.binary .xor (.ident `rank) (.integer 1))) = .ok pe')
-    (hneNeg1 : (pe' == some (-1 : Int)) = Bool.false)
-    (hs0 : MemCut.peer a q.names s.base pe' = .ok s0)
-    (hd0 : MemCut.peer a q.names d.base none = .ok d0)
-    (hmodS : s0.offset % 4 = 0) (hmodD : d0.offset % 4 = 0)
-    (hdisj : PutCut.disjoint s0 d0 n = Bool.true) :
-    q.getBlockPlan a promotedGetBlockArgs = .ok (⟨s0, d0, n⟩, 4) := by
-  rw [getBlockPlan_promoted_eq']
-  simp only [hsz, hn, ↓reduceIte, bind, Except.bind, pure, Except.pure, hs, hd,
-    hdt, hdt', hi64, hi64', PutVec.chunk, hpe, hneNeg1, Bool.false_and, Bool.false_eq_true,
-    hs0, hd0, hmodS, hmodD, hdisj, beq_self_eq_true, decide_true, Bool.and_self]
-
 private theorem getBlockPlan_promoted_err' (q : Cursor) (a : Agent) (n : Nat) (err : String)
     (hsz : q.getBlockSize (some (.ident `block_M)) = .ok n)
     (hn : 0 < n)
     (hs : PutCut.range (q.frame (.single default))
       (.call `T.address_of [.pos (.index `src [.atIndex (.binary .mul (.ident `bx) (.ident `block_M))])]) n = .error err) :
     q.getBlockPlan a promotedGetBlockArgs = .error err := by
-  rw [getBlockPlan_promoted_eq']
+  rw [getBlockPlan_promoted_eq]
   simp only [hsz, hn, ↓reduceIte, bind, Except.bind, pure, Except.pure, hs]
-
-private theorem int32_ofInt_toInt_nat' (n : Nat) (hn : n < 2 ^ 31) :
-    (Int32.ofInt (n : Int)).toInt = (n : Int) := by
-  rw [Int32.toInt_ofInt, Int.bmod_def]
-  have hsz : (Int32.size : Int) = 2 ^ 32 := rfl
-  rw [hsz]
-  have hmod : (n : Int) % (2 ^ 32 : Int) = (n : Int) :=
-    Int.emod_eq_of_lt (by omega) (by omega)
-  rw [hmod]
-  split_ifs <;> omega
-
-private theorem int32_xor_zero_one' : (Int32.ofInt 0 ^^^ Int32.ofInt 1).toInt = 1 := by
-  have h0 : Int32.ofInt 0 = (0 : Int32) := by
-    apply Int32.toInt_inj.mp; rw [Int32.toInt_zero]; exact int32_ofInt_toInt_nat' 0 (by omega)
-  have h1 : Int32.ofInt 1 = (1 : Int32) := by
-    apply Int32.toInt_inj.mp; rw [Int32.toInt_one]; exact int32_ofInt_toInt_nat' 1 (by omega)
-  rw [h0, h1, Int32.zero_xor, Int32.toInt_one]
-
-private theorem int32_xor_one_one' : (Int32.ofInt 1 ^^^ Int32.ofInt 1).toInt = 0 := by
-  have h1 : Int32.ofInt 1 = (1 : Int32) := by
-    apply Int32.toInt_inj.mp; rw [Int32.toInt_one]; exact int32_ofInt_toInt_nat' 1 (by omega)
-  rw [h1, Int32.xor_self, Int32.toInt_zero]
-
-private theorem nonDiv_postPrefix_peArg_ok (M block_M threads : Nat) (pe : Fin 2)
-    (bx : Fin (ceildiv M block_M)) :
-    (nonDivPostPrefixCursor M block_M threads pe bx).putDone.peArg
-        (some (.binary .xor (.ident `rank) (.integer 1))) =
-      .ok (some (Int.ofNat (peer pe).val)) := by
-  let q := nonDivPostPrefixCursor M block_M threads pe bx
-  unfold Cursor.peArg
-  have hvn : (Params.valueNames (.binary .xor (.ident `rank) (.integer 1))).isEmpty = Bool.true := by
-    decide
-  have hrank_ev : TileLang.Expr.eval (q.putDone.frame (.single default)) (.ident `rank) =
-      .ok (.integer (Int.ofNat pe.val)) :=
-    eval_ident_ok' _ `rank _ rfl
-  have hone_ev : TileLang.Expr.eval (q.putDone.frame (.single default)) (.integer 1) =
-      .ok (.integer 1) :=
-    eval_nat_lit_ok' _ 1 (by omega)
-  have hxor_ev := eval_xor_int_ok' (q.putDone.frame (.single default)) (.ident `rank) (.integer 1)
-    (Int.ofNat pe.val) 1 hrank_ev hone_ev
-  simp only [q, hvn, ↓reduceIte, bind, Except.bind, pure, Except.pure, hxor_ev]
-  rcases pe with ⟨r, hr⟩
-  have hr01 : r = 0 ∨ r = 1 := by omega
-  rcases hr01 with rfl | rfl
-  · change Except.ok (some (Int32.ofInt 0 ^^^ Int32.ofInt 1).toInt) = Except.ok (some 1)
-    rw [int32_xor_zero_one']
-  · change Except.ok (some (Int32.ofInt 1 ^^^ Int32.ofInt 1).toInt) = Except.ok (some 0)
-    rw [int32_xor_one_one']
 
 /-- **Exact symbolic refusal at the tail CTA for non-divisible `M`**:
 for arbitrary `M, block_M, threads : Nat`, `pe : Fin 2`, `t : Fin threads` with `0 < block_M`,
@@ -729,21 +549,21 @@ theorem nonDiv_tail_getBlock_refused (M block_M threads : Nat) (pe : Fin 2) (t :
   have hsub : TileLang.Expr.subscripts (q.putDone.frame (.single default))
       [.atIndex (.binary .mul (.ident `bx) (.ident `block_M))] =
       .ok [.point (Int.ofNat (tailBx.val * block_M))] :=
-    subscripts_singleton_ok' _ _ _
-      (eval_mul_nat_ok' _ _ _ tailBx.val block_M
-        (eval_ident_ok' _ `bx _ rfl)
-        (eval_ident_ok' _ `block_M _ rfl)
+    subscripts_singleton_ok _ _ _
+      (eval_mul_nat_ok _ _ _ tailBx.val block_M
+        (eval_ident_ok _ `bx _ rfl)
+        (eval_ident_ok _ `block_M _ rfl)
         hlim)
   have hrangeSrc : PutCut.range (q.putDone.frame (.single default))
       (.call `T.address_of [.pos (.index `src [.atIndex (.binary .mul (.ident `bx) (.ident `block_M))])])
       block_M = .error "slice outside region" :=
     range_addrOf_1d_oob _ `src _ (.global pe.val) ⟨"src"⟩ M (tailBx.val * block_M) block_M
-      indicesNames_bx_mul_blockM' rfl hsub hoob
+      indicesNames_bx_mul_blockM rfl hsub hoob
   have hrangeDst : PutCut.range (q.putDone.frame (.single default))
       (.call `T.address_of [.pos (.index `dst [.atIndex (.binary .mul (.ident `bx) (.ident `block_M))])])
       block_M = .error "slice outside region" :=
     range_addrOf_1d_oob _ `dst _ (.global pe.val) ⟨"dst"⟩ M (tailBx.val * block_M) block_M
-      indicesNames_bx_mul_blockM' rfl hsub hoob
+      indicesNames_bx_mul_blockM rfl hsub hoob
   have hsz : q.putDone.getBlockSize (some (.ident `block_M)) = .ok block_M := by
     unfold Cursor.getBlockSize
     have hmem : `block_M ∈ q.putDone.fixed := by
@@ -923,26 +743,26 @@ theorem nonDiv_interior_cta_getBlockPlan_ok (M block_M threads : Nat) (pe : Fin 
   have hsub : TileLang.Expr.subscripts (q.putDone.frame (.single default))
       [.atIndex (.binary .mul (.ident `bx) (.ident `block_M))] =
       .ok [.point (Int.ofNat (bx.val * block_M))] :=
-    subscripts_singleton_ok' _ _ _
-      (eval_mul_nat_ok' _ _ _ bx.val block_M
-        (eval_ident_ok' _ `bx _ rfl)
-        (eval_ident_ok' _ `block_M _ rfl)
+    subscripts_singleton_ok _ _ _
+      (eval_mul_nat_ok _ _ _ bx.val block_M
+        (eval_ident_ok _ `bx _ rfl)
+        (eval_ident_ok _ `block_M _ rfl)
         hlim)
   have hrangeSrc : PutCut.range (q.putDone.frame (.single default))
       (.call `T.address_of [.pos (.index `src [.atIndex (.binary .mul (.ident `bx) (.ident `block_M))])])
       block_M =
       .ok ⟨srcAddr pe (bx.val * block_M), [{ extent := block_M, stride := 1 }], .fp32, Bool.false⟩ :=
-    range_addrOf_1d_ok' _ `src _ (.global pe.val) ⟨"src"⟩ M (bx.val * block_M) block_M
-      indicesNames_bx_mul_blockM' rfl hsub hin
+    range_addrOf_1d _ `src _ (.global pe.val) ⟨"src"⟩ M (bx.val * block_M) block_M
+      indicesNames_bx_mul_blockM rfl hsub hin
   have hrangeDst : PutCut.range (q.putDone.frame (.single default))
       (.call `T.address_of [.pos (.index `dst [.atIndex (.binary .mul (.ident `bx) (.ident `block_M))])])
       block_M =
       .ok ⟨dstAddr pe (bx.val * block_M), [{ extent := block_M, stride := 1 }], .fp32, Bool.false⟩ :=
-    range_addrOf_1d_ok' _ `dst _ (.global pe.val) ⟨"dst"⟩ M (bx.val * block_M) block_M
-      indicesNames_bx_mul_blockM' rfl hsub hin
+    range_addrOf_1d _ `dst _ (.global pe.val) ⟨"dst"⟩ M (bx.val * block_M) block_M
+      indicesNames_bx_mul_blockM rfl hsub hin
   have hpeArg : q.putDone.peArg (some (.binary .xor (.ident `rank) (.integer 1))) =
       .ok (some (Int.ofNat (peer pe).val)) :=
-    nonDiv_postPrefix_peArg_ok M block_M threads pe bx
+    peArg_xor_one_of_rank_lookup q.putDone pe rfl
   have hsz : q.putDone.getBlockSize (some (.ident `block_M)) = .ok block_M := by
     unfold Cursor.getBlockSize
     have hmem : `block_M ∈ q.putDone.fixed := by
@@ -969,7 +789,7 @@ theorem nonDiv_interior_cta_getBlockPlan_ok (M block_M threads : Nat) (pe : Fin 
     simp [PutCut.disjoint, srcAddr, dstAddr, hpeer_ne]
   have hneNeg1 : (some (Int.ofNat (peer pe).val) == some (-1 : Int)) = Bool.false := by
     fin_cases pe <;> decide
-  have hres := getBlockPlan_promoted_of' q.putDone a block_M
+  have hres := getBlockPlan_promoted_of q.putDone a block_M
     ⟨srcAddr pe (bx.val * block_M), [{ extent := block_M, stride := 1 }], .fp32, Bool.false⟩
     ⟨dstAddr pe (bx.val * block_M), [{ extent := block_M, stride := 1 }], .fp32, Bool.false⟩
     (some (Int.ofNat (peer pe).val))

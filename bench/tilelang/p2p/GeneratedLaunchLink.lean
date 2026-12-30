@@ -779,7 +779,7 @@ private theorem postPrefix_clear_eq (numBlocks block_M threads : Nat) (pe : Fin 
       (postPrefixCursor numBlocks block_M threads pe bx).names :=
   rfl
 
-private theorem eval_mul_int_ok (f : TileLang.Expr.Frame) (e1 e2 : Value) (i j : Int)
+theorem eval_mul_int_ok (f : TileLang.Expr.Frame) (e1 e2 : Value) (i j : Int)
     (h1 : TileLang.Expr.eval f e1 = .ok (.integer i))
     (h2 : TileLang.Expr.eval f e2 = .ok (.integer j))
     (hlo : -(2 ^ 31 : Int) ≤ i * j) (hhi : i * j < 2 ^ 31) :
@@ -794,7 +794,7 @@ private theorem eval_mul_int_ok (f : TileLang.Expr.Frame) (e1 e2 : Value) (i j :
   rw [hstep]
   simp only [hlo, hhi, decide_true, Bool.and_self, ↓reduceIte]
 
-private theorem eval_mul_nat_ok (f : TileLang.Expr.Frame) (e1 e2 : Value) (a b : Nat)
+theorem eval_mul_nat_ok (f : TileLang.Expr.Frame) (e1 e2 : Value) (a b : Nat)
     (h1 : TileLang.Expr.eval f e1 = .ok (.integer (Int.ofNat a)))
     (h2 : TileLang.Expr.eval f e2 = .ok (.integer (Int.ofNat b)))
     (hab : a * b < 2^31) :
@@ -806,7 +806,7 @@ private theorem eval_mul_nat_ok (f : TileLang.Expr.Frame) (e1 e2 : Value) (a b :
   · rw [← hnat]; simp only [Int.ofNat_eq_natCast]; omega
   · rw [← hnat]; simp only [Int.ofNat_eq_natCast]; omega
 
-private theorem eval_xor_int_ok (f : TileLang.Expr.Frame) (e1 e2 : Value) (i j : Int)
+theorem eval_xor_int_ok (f : TileLang.Expr.Frame) (e1 e2 : Value) (i j : Int)
     (h1 : TileLang.Expr.eval f e1 = .ok (.integer i))
     (h2 : TileLang.Expr.eval f e2 = .ok (.integer j)) :
     TileLang.Expr.eval f (.binary .xor e1 e2) =
@@ -816,7 +816,7 @@ private theorem eval_xor_int_ok (f : TileLang.Expr.Frame) (e1 e2 : Value) (i j :
     with_unfolding_all rfl
   all_goals intro h; cases h
 
-private theorem range_addrOf_1d (f : TileLang.Expr.Frame) (buf : Name) (idxExpr : Value)
+theorem range_addrOf_1d (f : TileLang.Expr.Frame) (buf : Name) (idxExpr : Value)
     (sp : Space) (reg : VeriTile.Triton.RegionName) (total idx len : Nat)
     (hnames : (Params.indicesNames [.atIndex idxExpr]).isEmpty = Bool.true)
     (hlk : f.names.lookup buf =
@@ -839,19 +839,19 @@ private theorem range_addrOf_1d (f : TileLang.Expr.Frame) (buf : Name) (idxExpr 
   rw [hsel]
   simp
 
-private theorem eval_ident_ok (f : TileLang.Expr.Frame) (n : Name) (v : TileLang.Expr.Scalar)
+theorem eval_ident_ok (f : TileLang.Expr.Frame) (n : Name) (v : TileLang.Expr.Scalar)
     (h : f.names.lookup n = some v) :
     TileLang.Expr.eval f (.ident n) = .ok v := by
   rw [TileLang.Expr.eval]
   simp [h]; rfl
 
-private theorem eval_nat_lit_ok (f : TileLang.Expr.Frame) (n : Nat) (h : n < 2 ^ 31) :
+theorem eval_nat_lit_ok (f : TileLang.Expr.Frame) (n : Nat) (h : n < 2 ^ 31) :
     TileLang.Expr.eval f (.integer n) = .ok (.integer n) := by
   rw [TileLang.Expr.eval]
   simp only [h, ↓reduceIte]
   rfl
 
-private theorem subscripts_singleton_ok (f : TileLang.Expr.Frame) (e : Value) (i : Int)
+theorem subscripts_singleton_ok (f : TileLang.Expr.Frame) (e : Value) (i : Int)
     (h : TileLang.Expr.eval f e = .ok (.integer i)) :
     TileLang.Expr.subscripts f [.atIndex e] = .ok [.point i] := by
   have hnil : TileLang.Expr.subscripts f [] = .ok [] := by
@@ -860,7 +860,7 @@ private theorem subscripts_singleton_ok (f : TileLang.Expr.Frame) (e : Value) (i
   simp only [h, hnil, bind, Except.bind, pure, Except.pure]
   rfl
 
-private theorem int32_ofInt_toInt_nat (n : Nat) (hn : n < 2 ^ 31) :
+theorem int32_ofInt_toInt_nat (n : Nat) (hn : n < 2 ^ 31) :
     (Int32.ofInt (n : Int)).toInt = (n : Int) := by
   rw [Int32.toInt_ofInt, Int.bmod_def]
   have hsz : (Int32.size : Int) = 2 ^ 32 := rfl
@@ -870,36 +870,35 @@ private theorem int32_ofInt_toInt_nat (n : Nat) (hn : n < 2 ^ 31) :
   rw [hmod]
   split_ifs <;> omega
 
-private theorem int32_xor_zero_one : (Int32.ofInt 0 ^^^ Int32.ofInt 1).toInt = 1 := by
+theorem int32_xor_zero_one : (Int32.ofInt 0 ^^^ Int32.ofInt 1).toInt = 1 := by
   have h0 : Int32.ofInt 0 = (0 : Int32) := by
     apply Int32.toInt_inj.mp; rw [Int32.toInt_zero]; exact int32_ofInt_toInt_nat 0 (by omega)
   have h1 : Int32.ofInt 1 = (1 : Int32) := by
     apply Int32.toInt_inj.mp; rw [Int32.toInt_one]; exact int32_ofInt_toInt_nat 1 (by omega)
   rw [h0, h1, Int32.zero_xor, Int32.toInt_one]
 
-private theorem int32_xor_one_one : (Int32.ofInt 1 ^^^ Int32.ofInt 1).toInt = 0 := by
+theorem int32_xor_one_one : (Int32.ofInt 1 ^^^ Int32.ofInt 1).toInt = 0 := by
   have h1 : Int32.ofInt 1 = (1 : Int32) := by
     apply Int32.toInt_inj.mp; rw [Int32.toInt_one]; exact int32_ofInt_toInt_nat 1 (by omega)
   rw [h1, Int32.xor_self, Int32.toInt_zero]
 
-private theorem postPrefix_peArg_ok (numBlocks block_M threads : Nat) (pe : Fin 2)
-    (bx : Fin numBlocks) :
-    (postPrefixCursor numBlocks block_M threads pe bx).putDone.peArg
-        (some (.binary .xor (.ident `rank) (.integer 1))) =
+/-- Frame-generic `peArg` evaluation for `rank ^ 1` on any cursor `q` binding `rank` to `pe`. -/
+theorem peArg_xor_one_of_rank_lookup (q : Cursor) (pe : Fin 2)
+    (hrank : q.names.lookup `rank = some (.integer (Int.ofNat pe.val))) :
+    q.peArg (some (.binary .xor (.ident `rank) (.integer 1))) =
       .ok (some (Int.ofNat (peer pe).val)) := by
-  let q := postPrefixCursor numBlocks block_M threads pe bx
   unfold Cursor.peArg
   have hvn : (Params.valueNames (.binary .xor (.ident `rank) (.integer 1))).isEmpty = Bool.true := by
     decide
-  have hrank_ev : TileLang.Expr.eval (q.putDone.frame (.single default)) (.ident `rank) =
+  have hrank_ev : TileLang.Expr.eval (q.frame (.single default)) (.ident `rank) =
       .ok (.integer (Int.ofNat pe.val)) :=
-    eval_ident_ok _ `rank _ rfl
-  have hone_ev : TileLang.Expr.eval (q.putDone.frame (.single default)) (.integer 1) =
+    eval_ident_ok _ `rank _ hrank
+  have hone_ev : TileLang.Expr.eval (q.frame (.single default)) (.integer 1) =
       .ok (.integer 1) :=
     eval_nat_lit_ok _ 1 (by omega)
-  have hxor_ev := eval_xor_int_ok (q.putDone.frame (.single default)) (.ident `rank) (.integer 1)
+  have hxor_ev := eval_xor_int_ok (q.frame (.single default)) (.ident `rank) (.integer 1)
     (Int.ofNat pe.val) 1 hrank_ev hone_ev
-  simp only [q, hvn, ↓reduceIte, bind, Except.bind, pure, Except.pure, hxor_ev]
+  simp only [hvn, ↓reduceIte, bind, Except.bind, pure, Except.pure, hxor_ev]
   rcases pe with ⟨r, hr⟩
   have hr01 : r = 0 ∨ r = 1 := by omega
   rcases hr01 with rfl | rfl
@@ -908,7 +907,7 @@ private theorem postPrefix_peArg_ok (numBlocks block_M threads : Nat) (pe : Fin 
   · change Except.ok (some (Int32.ofInt 1 ^^^ Int32.ofInt 1).toInt) = Except.ok (some 0)
     rw [int32_xor_one_one]
 
-private theorem getBlockPlan_promoted_eq (q : Cursor) (a : Agent) :
+theorem getBlockPlan_promoted_eq (q : Cursor) (a : Agent) :
     q.getBlockPlan a promotedGetBlockArgs =
       (do
         let n ← q.getBlockSize (some (.ident `block_M))
@@ -930,12 +929,12 @@ private theorem getBlockPlan_promoted_eq (q : Cursor) (a : Agent) :
   unfold Cursor.getBlockPlan
   with_unfolding_all rfl
 
-private theorem indicesNames_bx_mul_blockM :
+theorem indicesNames_bx_mul_blockM :
     (Params.indicesNames [.atIndex (.binary .mul (.ident `bx) (.ident `block_M))]).isEmpty = Bool.true := by
   rw [Params.indicesNames, Params.indicesNames, Params.valueNames, Params.valueNames, Params.valueNames]
   rfl
 
-private theorem getBlockPlan_promoted_of (q : Cursor) (a : Agent)
+theorem getBlockPlan_promoted_of (q : Cursor) (a : Agent)
     (n : Nat) (s d : TileLang.Expr.Region) (pe' : Option Int) (s0 d0 : Addr)
     (hsz : q.getBlockSize (some (.ident `block_M)) = .ok n)
     (hn : 0 < n)
@@ -1009,7 +1008,7 @@ theorem postPrefix_getBlockPlan (numBlocks block_M threads : Nat) (pe : Fin 2)
       indicesNames_bx_mul_blockM rfl hsub hbx_add_le
   have hpeArg : q.putDone.peArg (some (.binary .xor (.ident `rank) (.integer 1))) =
       .ok (some (Int.ofNat (peer pe).val)) :=
-    postPrefix_peArg_ok numBlocks block_M threads pe bx
+    peArg_xor_one_of_rank_lookup q.putDone pe rfl
   have hsz : q.putDone.getBlockSize (some (.ident `block_M)) = .ok block_M := by
     unfold Cursor.getBlockSize
     have hmem : `block_M ∈ q.putDone.fixed := by simp [q, Cursor.putDone, postPrefixCursor]
