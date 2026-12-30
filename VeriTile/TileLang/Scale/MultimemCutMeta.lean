@@ -15,13 +15,16 @@ every existing `VeriTile/` module and every frozen definition untouched.
   (`MultimemCut.primArgs_eq_multimemArgs`, `lowerReplicaEvents_eq_multimemArgs_st`): on any
   symmetric global cell `p` of `args.rank` with `0 < args.numRanks`, `MultimemCut.primArgs`
   equals `args.multimemArgs p a` and its replica store events match `Scale.Mem.lowerMultimem .st`.
-- **Pin-admissible dtypes, `local.fragment` whole-buffer zero-offset source, even last extent,
-  packed 16-bit multicast destination physical-buffer constraints
-  (`ValidatePacked16BitPhysicalBuffers`), & packed 16-bit single-owner thread partition**
-  (`MultimemCut.checkPacked16Dst_ok_iff`, `MultimemCut.checkPacked16Dst_odd_offset`,
-  `MultimemCut.checkPacked16Dst_noncontig_last`, `MultimemCut.checkPacked16Dst_odd_leading`,
-  `Cursor.multimemStPlan_spec`, `Cursor.multimemStPlan_packed16_dst_spec`,
-  `Cursor.multimemStPlan_packed16_odd_offset_refused`,
+- **Pin-admissible dtypes, matching region rank (`src/op/multimem.cc:429-434`), `local.fragment`
+  whole-buffer zero-offset source, even last extent, packed 16-bit multicast destination
+  physical-buffer constraints (`ValidatePacked16BitPhysicalBuffers`), & packed 16-bit single-owner
+  thread partition** (`MultimemCut.selectAxesPreservingRank_length`,
+  `MultimemCut.selectRegionPreservingRank_rank`, `Cursor.evalMultimemSrc_rank`,
+  `Cursor.multimemStPlan_rank_eq`, `Cursor.multimemStPlan_rank_mismatch_refused`,
+  `Cursor.multimemStPlan_rank_mismatch_error`, `MultimemCut.checkPacked16Dst_ok_iff`,
+  `MultimemCut.checkPacked16Dst_odd_offset`, `MultimemCut.checkPacked16Dst_noncontig_last`,
+  `MultimemCut.checkPacked16Dst_odd_leading`, `Cursor.multimemStPlan_spec`,
+  `Cursor.multimemStPlan_packed16_dst_spec`, `Cursor.multimemStPlan_packed16_odd_offset_refused`,
   `Cursor.multimemStPlan_packed16_noncontig_last_refused`,
   `Cursor.multimemStPlan_packed16_odd_leading_refused`, `Cursor.multimemStPlan_thread_spec`,
   `Cursor.multimemStPlan_thread_fp32_refused`, `Cursor.resolveMultimemSt_thread_fp32_refused`,
@@ -257,6 +260,41 @@ private theorem hasEvenLastExtent_of_extents_eq {src dst : Expr.Region}
     simp [h1, h2] at hmap hsrc ⊢
   rw [← hmap]; exact hsrc
 
+/-- `evalMultimemSrc` preserves the declared source buffer's rank on every admitted operand
+(`src/op/multimem.cc:431-432`). -/
+theorem evalMultimemSrc_rank {q : Cursor} {e : Value} {base sel : Expr.Region}
+    (h : q.evalMultimemSrc e = .ok (base, sel)) :
+    sel.axes.length = base.axes.length := by
+  cases e with
+  | ident n =>
+    unfold evalMultimemSrc at h
+    cases hlu : q.names.lookup n with
+    | none => simp [hlu] at h
+    | some v =>
+      cases v with
+      | region r =>
+        simp [hlu] at h
+        obtain ⟨rfl, rfl⟩ := h
+        rfl
+      | _ => simp [hlu] at h
+  | index n cs =>
+    unfold evalMultimemSrc at h
+    dsimp only [Bind.bind, Except.bind, Pure.pure, Except.pure, throw, throwThe,
+      MonadExceptOf.throw] at h
+    split at h; swap; · cases h
+    cases hlu : q.names.lookup n with
+    | none => simp [hlu] at h
+    | some v =>
+      cases v with
+      | region view =>
+        simp only [hlu] at h
+        obtain ⟨subs, -, h⟩ := Expr.bind_ok h
+        obtain ⟨sel', hsel, h⟩ := Expr.bind_ok h
+        cases h
+        exact (MultimemCut.selectRegionPreservingRank_rank hsel).1
+      | _ => simp [hlu] at h
+  | _ => cases h
+
 private theorem multimemStPlan_body_spec {q : Cursor} {a : Agent} {args : List Argument}
     {P : MultimemCut.StPlan}
     (h : ((do
@@ -274,12 +312,7 @@ private theorem multimemStPlan_body_spec {q : Cursor} {a : Agent} {args : List A
         throw "multimem_st destination must be a global buffer on the local rank"
       unless MultimemCut.isWholeZeroBased srcBase src do
         throw "multimem_st source must cover the whole fragment buffer starting at offset 0"
-      unless src.extents == dst.extents do
-        throw "multimem source and destination shapes differ"
-      unless decide (src.dtype = dst.dtype) && src.int64 == dst.int64 do
-        throw "multimem source and destination dtypes differ"
-      unless MultimemCut.stSupported src.dtype do
-        throw "unsupported multimem_st dtype (expected fp32, fp16, or bf16)"
+      let _ ← MultimemCut.checkStCompat src dst
       let allSrc := src.addrs
       let allDst := dst.addrs
       unless !allSrc.isEmpty do throw "multimem operand is empty"
@@ -292,6 +325,13 @@ private theorem multimemStPlan_body_spec {q : Cursor} {a : Agent} {args : List A
     MultimemCut.stSupported P.dtype = Bool.true ∧
     0 < P.numRanks ∧ a.rankOf < P.numRanks ∧
     P.srcAddrs.length = P.dstAddrs.length ∧ 0 < P.srcAddrs.length ∧
+    (∃ srcExpr dstExpr srcBase src dst,
+      MultimemCut.arg? args `src 0 = some srcExpr ∧
+      MultimemCut.arg? args `dst 1 = some dstExpr ∧
+      q.evalMultimemSrc srcExpr = .ok (srcBase, src) ∧
+      q.evalMultimemRegion dstExpr = .ok dst ∧
+      srcBase.axes.length = src.axes.length ∧
+      src.axes.length = dst.axes.length) ∧
     (MultimemCut.isPacked16 P.dtype = Bool.true →
       ∃ dstExpr dst,
         MultimemCut.arg? args `dst 1 = some dstExpr ∧
@@ -303,35 +343,34 @@ private theorem multimemStPlan_body_spec {q : Cursor} {a : Agent} {args : List A
     MonadExceptOf.throw] at h
   split at h; swap; · cases h
   split at h; swap; · cases h
+  rename_i srcExpr hsrcArg
   split at h; swap; · cases h
   rename_i dstExpr hdstArg
   obtain ⟨numRanks, hnr, h⟩ := Expr.bind_ok h
   split at h; swap; · cases h
   rename_i hrankLt
-  obtain ⟨⟨srcBase, src⟩, -, h⟩ := Expr.bind_ok h
+  obtain ⟨⟨srcBase, src⟩, hsrcEval, h⟩ := Expr.bind_ok h
   obtain ⟨dst, hdstEval, h⟩ := Expr.bind_ok h
   split at h; swap; · cases h
   split at h; swap; · cases h
   split at h; swap; · cases h
-  split at h; swap; · cases h
-  rename_i hext
-  split at h; swap; · cases h
-  split at h; swap; · cases h
-  rename_i hsup
+  obtain ⟨⟨⟩, hcompat, h⟩ := Expr.bind_ok h
   split at h; swap; · cases h
   split at h; swap; · cases h
   rename_i heven
   obtain ⟨⟨⟩, hdstChk, h⟩ := Expr.bind_ok h
   obtain ⟨idxs, hidxs, h⟩ := Expr.bind_ok h
   cases h
+  obtain ⟨hrankEq, heqExt, -, -, hsup⟩ := MultimemCut.checkStCompat_ok_iff.mp hcompat
   obtain ⟨-, -, hposLen, hlt⟩ := ownedElems_bounds hidxs
-  have heqExt : src.extents = dst.extents := beq_iff_eq.mp hext
   have hlenAll : src.addrs.length = dst.addrs.length := by
     simp [Expr.Region.addrs, heqExt]
   have hltDst : ∀ i ∈ idxs, i < dst.addrs.length := fun i hi => hlenAll ▸ hlt i hi
-  refine ⟨hsup, ranksOf_pos hnr, hrankLt, ?_, ?_, ?_⟩
+  refine ⟨hsup, ranksOf_pos hnr, hrankLt, ?_, ?_, ?_, ?_⟩
   · rw [MultimemCut.selectAddrs_length hlt, MultimemCut.selectAddrs_length hltDst]
   · rw [MultimemCut.selectAddrs_length hlt]; exact hposLen
+  · exact ⟨srcExpr, dstExpr, srcBase, src, dst, hsrcArg, hdstArg, hsrcEval, hdstEval,
+      (evalMultimemSrc_rank hsrcEval).symm, hrankEq⟩
   · intro hp16
     simp only [MultimemCut.checkPacked16DstFor, hp16, ↓reduceIte] at hdstChk
     obtain ⟨hoff, ⟨ax, hax, hstride⟩, hlead⟩ := MultimemCut.checkPacked16Dst_ok_iff.mp hdstChk
@@ -350,13 +389,76 @@ theorem multimemStPlan_spec {q : Cursor} {a : Agent} {args : List Argument}
     P.srcAddrs.length = P.dstAddrs.length ∧ 0 < P.srcAddrs.length := by
   cases a with
   | cta c =>
-    obtain ⟨h1, h2, h3, h4, h5, -⟩ := multimemStPlan_body_spec h
+    obtain ⟨h1, h2, h3, h4, h5, -, -⟩ := multimemStPlan_body_spec h
     exact ⟨h1, h2, h3, h4, h5⟩
   | thread c g t =>
-    obtain ⟨h1, h2, h3, h4, h5, -⟩ := multimemStPlan_body_spec h
+    obtain ⟨h1, h2, h3, h4, h5, -, -⟩ := multimemStPlan_body_spec h
     exact ⟨h1, h2, h3, h4, h5⟩
   | group _ _ => cases h
   | rank _ => cases h
+
+/-- **Matching region rank invariant (`src/op/multimem.cc:429-434`).** Every admitted
+`T.multimem_st` plan evaluates source and destination regions of identical rank, matching the
+declared source buffer's rank. -/
+theorem multimemStPlan_rank_eq {q : Cursor} {a : Agent} {args : List Argument}
+    {P : MultimemCut.StPlan} (h : q.multimemStPlan a args = .ok P) :
+    ∃ srcExpr dstExpr srcBase src dst,
+      MultimemCut.arg? args `src 0 = some srcExpr ∧
+      MultimemCut.arg? args `dst 1 = some dstExpr ∧
+      q.evalMultimemSrc srcExpr = .ok (srcBase, src) ∧
+      q.evalMultimemRegion dstExpr = .ok dst ∧
+      srcBase.axes.length = src.axes.length ∧
+      src.axes.length = dst.axes.length := by
+  cases a with
+  | cta c => exact (multimemStPlan_body_spec h).2.2.2.2.2.1
+  | thread c g t => exact (multimemStPlan_body_spec h).2.2.2.2.2.1
+  | group _ _ => cases h
+  | rank _ => cases h
+
+/-- **Universal refusal of rank-mismatched regions (`src/op/multimem.cc:429-434`).** No
+`T.multimem_st` plan can be admitted for any agent or dtype when the evaluated source and
+destination regions have different rank (including when scalar indexing on a higher-rank
+destination buffer would otherwise match the squeezed extent). -/
+theorem multimemStPlan_rank_mismatch_refused {q : Cursor} {a : Agent}
+    {args : List Argument} {srcExpr dstExpr : Value} {srcBase src dst : Expr.Region}
+    (hsrcArg : MultimemCut.arg? args `src 0 = some srcExpr)
+    (hdstArg : MultimemCut.arg? args `dst 1 = some dstExpr)
+    (hsrcEval : q.evalMultimemSrc srcExpr = .ok (srcBase, src))
+    (hdstEval : q.evalMultimemRegion dstExpr = .ok dst)
+    (hne : src.axes.length ≠ dst.axes.length) :
+    ∀ P, q.multimemStPlan a args ≠ .ok P := by
+  intro P hok
+  obtain ⟨srcExpr', dstExpr', srcBase', src', dst', hsrcArg', hdstArg', hsrcEval', hdstEval',
+    -, hrankEq⟩ := multimemStPlan_rank_eq hok
+  rw [hsrcArg] at hsrcArg'; cases hsrcArg'
+  rw [hdstArg] at hdstArg'; cases hdstArg'
+  rw [hsrcEval] at hsrcEval'; cases hsrcEval'
+  rw [hdstEval] at hdstEval'; cases hdstEval'
+  exact hne hrankEq
+
+/-- **Exact refusal string on rank-mismatched regions (`src/op/multimem.cc:429-434`).** Whenever
+the preceding agent, signature, world-size, operand-evaluation, scope, and whole-buffer checks
+pass, any rank mismatch returns `.error MultimemCut.rankMismatchRefusal`. -/
+theorem multimemStPlan_rank_mismatch_error {q : Cursor} {a : Agent} {args : List Argument}
+    {numRanks : Nat} {srcExpr dstExpr : Value} {srcBase src dst : Expr.Region}
+    (ha : (∃ c, a = .cta c) ∨ (∃ c g t, a = .thread c g t))
+    (hsig : TileSignature.binds ⟨[`src, `dst], 2, 2⟩ args = Bool.true)
+    (hsrcArg : MultimemCut.arg? args `src 0 = some srcExpr)
+    (hdstArg : MultimemCut.arg? args `dst 1 = some dstExpr)
+    (hnr : MemCut.ranksOf q.names = .ok numRanks)
+    (hlt : a.rankOf < numRanks)
+    (hsrcEval : q.evalMultimemSrc srcExpr = .ok (srcBase, src))
+    (hdstEval : q.evalMultimemRegion dstExpr = .ok dst)
+    (hfrag : MultimemCut.isLocalFragment a src.base.space = Bool.true)
+    (hdstSp : (dst.base.space == Space.global a.rankOf) = Bool.true)
+    (hwhole : MultimemCut.isWholeZeroBased srcBase src = Bool.true)
+    (hne : src.axes.length ≠ dst.axes.length) :
+    q.multimemStPlan a args = .error MultimemCut.rankMismatchRefusal := by
+  have hcompat := MultimemCut.checkStCompat_rank_mismatch hne
+  rcases ha with ⟨c, rfl⟩ | ⟨c, g, t, rfl⟩ <;>
+    simp only [multimemStPlan, Bind.bind, Except.bind, Pure.pure, Except.pure,
+      hsig, hsrcArg, hdstArg, hnr, hlt, hsrcEval, hdstEval,
+      hfrag, hdstSp, hwhole, hcompat, ↓reduceIte]
 
 /-- **Packed 16-bit multicast destination invariants (`ValidatePacked16BitPhysicalBuffers`,
 `src/op/multimem.cc:250-304`).** Whenever `multimemStPlan` admits a packed 16-bit (`.fp16` or
@@ -374,8 +476,8 @@ theorem multimemStPlan_packed16_dst_spec {q : Cursor} {a : Agent} {args : List A
       (∃ ax, dst.axes.getLast? = some ax ∧ ax.extent % 2 = 0 ∧ ax.stride = 1) ∧
       (∀ ax ∈ dst.axes.dropLast, ax.extent = 1 ∨ ax.stride % 2 = 0) := by
   cases a with
-  | cta c => exact (multimemStPlan_body_spec h).2.2.2.2.2 hp16
-  | thread c g t => exact (multimemStPlan_body_spec h).2.2.2.2.2 hp16
+  | cta c => exact (multimemStPlan_body_spec h).2.2.2.2.2.2 hp16
+  | thread c g t => exact (multimemStPlan_body_spec h).2.2.2.2.2.2 hp16
   | group _ _ => cases h
   | rank _ => cases h
 
@@ -464,10 +566,7 @@ theorem multimemStPlan_thread_spec {q : Cursor} {c : Cta} {g t : Nat} {args : Li
   split at h; swap; · cases h
   split at h; swap; · cases h
   rename_i hwhole
-  split at h; swap; · cases h
-  rename_i hext
-  split at h; swap; · cases h
-  split at h; swap; · cases h
+  obtain ⟨⟨⟩, hcompat, h⟩ := Expr.bind_ok h
   split at h; swap; · cases h
   split at h; swap; · cases h
   rename_i heven
@@ -481,7 +580,7 @@ theorem multimemStPlan_thread_spec {q : Cursor} {c : Cta} {g t : Nat} {args : Li
       simp [MultimemCut.isLocalFragment, Agent.cta?] at hfrag
       exact congrArg Space.fragment hfrag.symm
     | _ => rw [hsp'] at hfrag; simp [MultimemCut.isLocalFragment] at hfrag
-  have heqExt : src.extents = dst.extents := beq_iff_eq.mp hext
+  obtain ⟨-, heqExt, -, -, -⟩ := MultimemCut.checkStCompat_ok_iff.mp hcompat
   unfold MultimemCut.ownedElems at hidxs
   dsimp only [Bind.bind, Except.bind, Pure.pure, Except.pure, throw, throwThe,
     MonadExceptOf.throw] at hidxs
@@ -567,12 +666,7 @@ theorem multimemStPlan_thread_fp32_refused {q : Cursor} {c : Cta} {g t : Nat}
   rename_i hdstSp
   split at h; swap; · cases h
   rename_i hwhole
-  split at h; swap; · cases h
-  rename_i hext
-  split at h; swap; · cases h
-  rename_i hdtEq
-  split at h; swap; · cases h
-  rename_i hsup
+  obtain ⟨⟨⟩, hcompat, h⟩ := Expr.bind_ok h
   split at h; swap; · cases h
   rename_i hne
   split at h; swap; · cases h
@@ -580,12 +674,12 @@ theorem multimemStPlan_thread_fp32_refused {q : Cursor} {c : Cta} {g t : Nat}
   obtain ⟨⟨⟩, hdstChk, h⟩ := Expr.bind_ok h
   obtain ⟨idxs, -, h⟩ := Expr.bind_ok h
   cases h
-  dsimp only [Agent.rankOf] at hrankLt hdstSp hfrag hwhole hext hdtEq hsup hne heven hdstChk hfp32
+  dsimp only [Agent.rankOf] at hrankLt hdstSp hfrag hwhole hcompat hne heven hdstChk hfp32
   have hdt : src.dtype = .fp32 := hfp32
   have hfragT : MultimemCut.isLocalFragment (.thread c g t) src.base.space = Bool.true := by
     rw [isLocalFragment_thread_eq_cta]; exact hfrag
   simp only [hsig, ↓reduceIte, hnr, Agent.rankOf, hrankLt,
-    hsrcEval, hdstEval, hfragT, hdstSp, hwhole, hext, hdtEq, hsup, hne, heven, hdstChk]
+    hsrcEval, hdstEval, hfragT, hdstSp, hwhole, hcompat, hne, heven, hdstChk]
   have hown : MultimemCut.ownedElems q.names (.thread c g t) .fp32 src.addrs.length =
       .error "multimem_st fp32 thread ownership requires inferred fragment layout" := by
     unfold MultimemCut.ownedElems
@@ -1620,6 +1714,10 @@ end Unroll
 #axiomsClean VeriTile.TileLang.Scale.MultimemCut.rankOf_bindState
 #axiomsClean VeriTile.TileLang.Scale.MultimemCut.lookup_acc_bindState
 #axiomsClean VeriTile.TileLang.Scale.MultimemCut.vecElems_pos_of_stSupported
+#axiomsClean VeriTile.TileLang.Scale.MultimemCut.selectAxesPreservingRank_length
+#axiomsClean VeriTile.TileLang.Scale.MultimemCut.selectRegionPreservingRank_rank
+#axiomsClean VeriTile.TileLang.Scale.MultimemCut.checkStCompat_rank_mismatch
+#axiomsClean VeriTile.TileLang.Scale.MultimemCut.checkStCompat_ok_iff
 #axiomsClean VeriTile.TileLang.Scale.MultimemCut.checkPacked16Dst_ok_iff
 #axiomsClean VeriTile.TileLang.Scale.MultimemCut.checkPacked16Dst_odd_offset
 #axiomsClean VeriTile.TileLang.Scale.MultimemCut.checkPacked16Dst_noncontig_last
@@ -1649,7 +1747,11 @@ end Unroll
 #axiomsClean VeriTile.TileLang.Scale.Cursor.resolveMultimemLdReduce_refused
 #axiomsClean VeriTile.TileLang.Scale.Cursor.resolveCutWithMultimem_ldReduce_refused
 #axiomsClean VeriTile.TileLang.Scale.Cursor.resolveMultimemSt_nonCtaOrThread
+#axiomsClean VeriTile.TileLang.Scale.Cursor.evalMultimemSrc_rank
 #axiomsClean VeriTile.TileLang.Scale.Cursor.multimemStPlan_spec
+#axiomsClean VeriTile.TileLang.Scale.Cursor.multimemStPlan_rank_eq
+#axiomsClean VeriTile.TileLang.Scale.Cursor.multimemStPlan_rank_mismatch_refused
+#axiomsClean VeriTile.TileLang.Scale.Cursor.multimemStPlan_rank_mismatch_error
 #axiomsClean VeriTile.TileLang.Scale.Cursor.multimemStPlan_packed16_dst_spec
 #axiomsClean VeriTile.TileLang.Scale.Cursor.multimemStPlan_packed16_odd_offset_refused
 #axiomsClean VeriTile.TileLang.Scale.Cursor.multimemStPlan_packed16_noncontig_last_refused
