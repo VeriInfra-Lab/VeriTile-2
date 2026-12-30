@@ -102,6 +102,8 @@ import VeriTile.TileLang.Scale.PutBlockCut
 import VeriTile.TileLang.Scale.PutBlockCutMeta
 import VeriTile.TileLang.Scale.GetBlockCut
 import VeriTile.TileLang.Scale.GetBlockCutMeta
+import VeriTile.TileLang.Scale.GetWarpCut
+import VeriTile.TileLang.Scale.GetWarpCutMeta
 import VeriTile.TileLang.Scale.ResolverProgram
 import VeriTile.TileLang.Scale.BoundRanks
 
