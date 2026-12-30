@@ -290,17 +290,22 @@ theorem allocation_addr_nonGlobal (ctx : Worker) (alloc : Allocation) (q : Nat) 
   cases h : alloc.form <;> simp [Allocation.addr, h, AllocForm.space]
 
 open private allocate_shape from VeriTile.TileLang.Exec.Footprint in
-/-- UNSIGNED (#2804 P17). A local allocation binds a non-global region and writes nothing. -/
+/-- UNSIGNED (#2804 P17). A local allocation binds a non-global region and writes only cells
+of that non-global region (or nothing when `havocLocal = false`). -/
 theorem allocFx_stores (hL : ∀ p : Addr, (∀ q, p.space ≠ .global q) → Q p)
-    (ctx : Worker) (alloc : Allocation) : FxStores N Q (allocFx ctx alloc) where
+    (ctx : Worker) (alloc : Allocation) (havocLocal : Bool := Bool.true) :
+    FxStores N Q (allocFx ctx alloc havocLocal) where
   keeps f f' h hr := by
-    obtain ⟨-, hn⟩ := allocate_shape ctx f f' alloc hr
+    obtain ⟨-, hn⟩ := allocate_shape ctx f f' alloc havocLocal hr
     intro n r hmr hnN
     rcases hn n r hmr with hmr | hb
     · exact h n r hmr hnN
     · rw [hb]
       exact hL _ fun q => allocation_addr_nonGlobal ctx alloc q
-  writes _ _ p hp := by simp [allocFx] at hp
+  writes _ _ p hp := by
+    simp only [allocFx] at hp
+    have hs := allocWrites_space ctx alloc havocLocal hp
+    exact hL p fun q => by rw [hs]; exact allocation_addr_nonGlobal ctx alloc q
 
 /-- UNSIGNED (#2804 P17). Named premise: every contract the executor builds with `lib` for a
 statement whose store names lie in `N`, in a `StoreHome` frame, writes only cells in `Q`. -/
@@ -334,7 +339,7 @@ theorem stmtFx_stores (hQ : BaseClosed Q) (hL : ∀ p : Addr, (∀ q, p.space �
       | exact stepFx_stores hQ _ hN
       | (simp only [stmtFx]
          split
-         · exact allocFx_stores hL ctx _
+         · exact allocFx_stores hL ctx _ _
          · exact stepFx_stores hQ _ hN)
   | .annotate .., hN => stepFx_stores hQ _ hN
   | .update .., hN => stepFx_stores hQ _ hN
@@ -2239,8 +2244,9 @@ theorem stepFx_pin (hA : NoPinBind P L) (s : Statement) (hs : s ∈ L) :
       | _ => simp [stepFx, stepWrites] at hp
     | _ => simp [stepFx, stepWrites] at hp
 
-theorem allocFx_pin (a : Allocation) (ha : ∀ v, (a.name, v) ∉ P) :
-    FxPin (Pinned P) (Pinned P) (· ∈ CellOf ctx lib P L) (allocFx ctx a) where
+theorem allocFx_pin (a : Allocation) (ha : ∀ v, (a.name, v) ∉ P)
+    (havocLocal : Bool := Bool.true) :
+    FxPin (Pinned P) (Pinned P) (· ∈ CellOf ctx lib P L) (allocFx ctx a havocLocal) where
   keeps f f' h hr := by
     simp only [allocFx] at hr
     unfold allocate at hr
@@ -2260,7 +2266,10 @@ theorem allocFx_pin (a : Allocation) (ha : ∀ v, (a.name, v) ∉ P) :
       show List.lookup n (_ :: f.names) = some v
       simp only [List.lookup, hb]
       exact h n v hm
-  writes _ _ p hp := by simp [allocFx] at hp
+  writes _ _ p hp := by
+    simp only [allocFx] at hp
+    have hs := allocWrites_space ctx a havocLocal hp
+    exact .inl fun q => by rw [hs]; exact allocation_addr_nonGlobal ctx a q
 
 theorem invokeFx_pin (n : Name) (args : List Argument) (hs : Statement.invoke n args ∈ L) :
     FxPin (Pinned P) (Pinned P) (· ∈ CellOf ctx lib P L) (invokeFx ctx (.invoke n args) lib) where
@@ -2291,7 +2300,7 @@ theorem stmtFx_pin (hA : NoPinBind P L) :
          · rename_i a ha
            have he := List.find?_some ha
            simp only [beq_iff_eq] at he
-           exact allocFx_pin a (by rw [he]; exact hA _ hs _ (by simp [Statement.binders]))
+           exact allocFx_pin a (by rw [he]; exact hA _ hs _ (by simp [Statement.binders])) _
          · exact stepFx_pin hA _ hs)
   | .annotate .., hL => stepFx_pin hA _ (hL _ (Statement.mem_subs_self _))
   | .update .., hL => stepFx_pin hA _ (hL _ (Statement.mem_subs_self _))

@@ -20,6 +20,13 @@ structure Context where
   allocation extent may use. No grid, thread or loop binder, body scalar, `prim_func` parameter
   or `T.dynamic` name: at the pin each of these is a `tir.Var`. -/
   consts : List (Name × Expr.Scalar) := []
+  /-- #2804 (K28 gap 2, option (c)). State-dependent value oracle applied to `T.alloc_local`
+  (`AllocForm.local`) allocations when `allocate` / `allocFx` runs. Overwriting every cell of the
+  allocated `.local` region with `localAllocOracle masked p` (where `masked` restricts the incoming
+  state to the region's cells) models fresh values, iteration-varying values, and stale values of
+  the same buffer only; values left by another buffer, and different values for two iterations with
+  equal region contents, are not modeled. -/
+  localAllocOracle : DistState → Addr → VeriTile.Triton.MemCell := fun _ _ => .of .int 0
 
 /-- #2804. The factory captures of `p` under `args`: the `σ` of `Program.bind` (the factory's
 parameters and straight-line prelude), keeping each value that folds to an integer as CPython
@@ -96,9 +103,48 @@ theorem regionWithDtypes_nil (base : Addr) (shape ty : Value)
     regionWithDtypes base shape ty consts [] = region base shape ty consts := by
   cases ty <;> rfl
 
-/-- CTA execution defaults to thread zero. Thread execution passes the CTA-linear index. -/
+/-- Total element count of a dense `Expr.Region` (`∏ axis.extent`). -/
+def regionSize (r : Expr.Region) : Nat :=
+  (r.axes.map (·.extent)).foldl (· * ·) 1
+
+/-- The set of S1 addresses covered by a dense `Expr.Region`. -/
+def regionCells (r : Expr.Region) : Set Addr :=
+  { p | p.space = r.base.space ∧ p.region = r.base.region ∧
+        r.base.offset ≤ p.offset ∧ p.offset < r.base.offset + regionSize r }
+
+/-- #2804 (K28 gap 2, option (c)). Overwrite every cell of `r` (`0 .. regionSize r - 1`) with
+`oracle masked p` via `DistState.putCell`, where `masked` restricts `σ` to the cells of `r`
+(keeping `σ.cell q` inside `regionCells r`, `.of .int 0` outside, and canonical fixed metadata).
+Quantifying over `oracle : DistState → Addr → MemCell` covers fresh arbitrary values
+(`fun _ p => g p`), iteration-varying values, and stale values of the same buffer
+(`fun σ p => σ.cell p`) while keeping `allocFx`'s read footprint contained in `regionCells r`;
+values left by another buffer, and different values for two iterations with equal region contents,
+are not modeled. -/
+def havocLocalRegion (r : Expr.Region) (oracle : DistState → Addr → VeriTile.Triton.MemCell)
+    (σ : DistState) : DistState :=
+  let n := regionSize r
+  let masked : DistState :=
+    { numRanks := 0
+      cell := fun q =>
+        if (q.space == r.base.space) && (q.region == r.base.region) &&
+           decide (r.base.offset ≤ q.offset ∧ q.offset < r.base.offset + n)
+        then σ.cell q
+        else VeriTile.Triton.MemCell.of .int (0 : Int)
+      context := fun _ => ⟨fun _ _ _ => none, fun _ _ => 0, fun _ => 0⟩ }
+  (List.range n).foldl
+    (fun s k => let p := { r.base with offset := r.base.offset + k }; s.putCell p (oracle masked p))
+    σ
+
+/-- CTA execution defaults to thread zero. Thread execution passes the CTA-linear index.
+When `havocLocal` is true (the default, used by `T.alloc_local` statements), `.local` allocations
+overwrite every cell of their allocated region with `havocLocalRegion r localOracle f.memory`,
+modeling fresh values, iteration-varying values, and stale values of the same buffer only (values
+left by another buffer, and different values for two iterations with equal region contents, are
+not modeled). -/
 def allocate (storage : Name → String) (cta : Cta) (f : Expr.Frame) (a : Allocation) (tid : Option Nat := none)
-    (consts : List (Name × Expr.Scalar) := []) : Except String Expr.Frame := do
+    (consts : List (Name × Expr.Scalar) := [])
+    (localOracle : DistState → Addr → VeriTile.Triton.MemCell := fun _ _ => .of .int 0)
+    (havocLocal : Bool := Bool.true) : Except String Expr.Frame := do
   let (shape, dtype) ← match a.form with
     | .shared sh ty | .fragment sh ty | .local sh ty => pure (sh, ty)
     | .var (.string "int32") none | .var (.ident `T.int32) none =>
@@ -106,7 +152,10 @@ def allocate (storage : Name → String) (cta : Cta) (f : Expr.Frame) (a : Alloc
       else throw "expected a shaped element allocation"
     | _ => throw "expected a shaped element allocation"
   let r ← region { a.addr cta (tid.getD 0) 0 with region := ⟨storage a.name⟩ } shape dtype consts
-  return { f with names := (a.name, .region r) :: f.names, fixed := a.name :: f.fixed }
+  let mem' := match a.form with
+    | .local _ _ => if havocLocal then havocLocalRegion r localOracle f.memory else f.memory
+    | _ => f.memory
+  return { f with memory := mem', names := (a.name, .region r) :: f.names, fixed := a.name :: f.fixed }
 
 /-- Shared with the segment bridge. Failure to build is distinct from a failed precondition.
 The library defaults to the executor's `libraryAt` (F10b, #2804). -/
@@ -242,9 +291,10 @@ noncomputable def applyContract (f : Expr.Frame) (k : Ops.Contract) (failure : S
 
 private noncomputable def localLeaf (ctx : Context) (f : Expr.Frame) :
     Statement → Except String Expr.Frame
-  | s@(.assign (.variable n) (.call _ _)) =>
+  | s@(.assign (.variable n) (.call callee _)) =>
     match ctx.allocs.find? (·.name == n) with
     | some a => allocate ctx.storage ctx.cta f a (consts := ctx.consts)
+        (localOracle := ctx.localAllocOracle) (havocLocal := callee == `T.alloc_local)
     | none => Expr.step f s
   | s@(.invoke ..) => do
     let k ← contractFor ctx f s
@@ -283,9 +333,10 @@ theorem execStmt_invoke (ctx : Context) (f : Expr.Frame) (n : Name) (args : List
 theorem execStmt_assign (ctx : Context) (f : Expr.Frame) (dst : Place) (v : Value) :
     execStmt ctx f (.assign dst v) =
       (match dst, v with
-       | .variable n, .call .. =>
+       | .variable n, .call callee _ =>
          match ctx.allocs.find? (·.name == n) with
          | some a => allocate ctx.storage ctx.cta f a (consts := ctx.consts)
+             (localOracle := ctx.localAllocOracle) (havocLocal := callee == `T.alloc_local)
          | none => Expr.step f (.assign dst v)
        | _, _ => Expr.step f (.assign dst v)) := by
   unfold execStmt

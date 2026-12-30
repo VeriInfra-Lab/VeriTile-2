@@ -882,7 +882,7 @@ end
 
 /-! ## Scoped iterations (#2804 P5b) -/
 
-open private assign_variable assign_variable_shape allocate_congr allocate_shape within_trans
+open private assign_variable assign_variable_shape allocate_congr allocate_noHavoc_mem within_trans
   sameLocal_symm from VeriTile.TileLang.Exec.Footprint
 
 private theorem step_var (n : Name) (x : Value) (hx : ∀ F : Expr.Frame, Expr.evalReads F x = ∅)
@@ -929,17 +929,17 @@ private theorem replayable_run (ctx : Worker) (lib : Ops.Library) {s : Statement
   split at hs
   · rename_i n
     show (match ctx.allocs.find? (fun a : Allocation => a.name == n) with
-      | some a => allocFx ctx a
+      | some a => allocFx ctx a Bool.false
       | none => stepFx (.assign (.variable n) (.call `T.alloc_var []))).run _ =
         (fun g => { g with memory := σ }) <$> (match ctx.allocs.find? (fun a : Allocation => a.name == n) with
-      | some a => allocFx ctx a
+      | some a => allocFx ctx a Bool.false
       | none => stepFx (.assign (.variable n) (.call `T.alloc_var []))).run F ∧
       ∀ F', (match ctx.allocs.find? (fun a : Allocation => a.name == n) with
-        | some a => allocFx ctx a
+        | some a => allocFx ctx a Bool.false
         | none => stepFx (.assign (.variable n) (.call `T.alloc_var []))).run F = .ok F' →
         F'.memory = F.memory
     split
-    · exact ⟨allocate_congr ctx F σ _, fun F' h => (allocate_shape ctx F F' _ h).1⟩
+    · exact ⟨allocate_congr ctx F σ _, fun F' h => allocate_noHavoc_mem ctx F F' _ h⟩
     · exact step_var _ _ (fun _ => rfl) F σ
   · rename_i n v hne
     have hv : stmtFx ctx (.assign (.variable n) v) lib = stepFx (.assign (.variable n) v) := by

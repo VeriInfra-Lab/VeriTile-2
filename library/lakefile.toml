@@ -957,6 +957,7 @@ globs = [
   "tests.lean.TileScaleLaunchP5Gaps",
   "tests.lean.TileScaleUnifiedLaunch",
   "tests.lean.TileScaleClearedRowsGuard",
+  "tests.lean.TileScaleLoopLocalAlloc",
   "tests.lean.TileScaleCursorLoopCellHeader",
   "tests.lean.TileScaleCursorWhile",
   "tests.lean.TileLangScaleBlocksCut",

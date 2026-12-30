@@ -13,11 +13,12 @@ import bench.tilelang.deepep_v1.intranode.References.CombinePatched
 /-! #2804 Cleared-rows regression guard (aligned with inventory correction `8113331877` and
 review `8116412510`).
 
-Pins **58 quoted-launch CLEARED rows** on K22–K27 (where `UnifiedLaunch.launchBody` succeeds) plus
+Pins **58 quoted-launch CLEARED rows** on K22–K27 (where `UnifiedLaunch.launchBody` succeeds),
 **16 pre-`DC:276` K28 pass-level rows** (`K28.3`–`K28.18`, explicitly NOT claimed cleared on the
-quoted K28 generated launch) and an **explicit refusal guard** for K28 gap 2 (`DC:294` non-scalar
-`T.alloc_local` inside `DC:276`, which leaves `K28.1/24/25/27/28` and the 14 rows inside `DC:276`
-NOT CLEARED on the quoted K28 launch):
+quoted K28 generated launch), and an **admission guard** for K28 gap 2 under owner list 85
+option (c) (`DC:294`/`DC:295`/`DC:305`/`DC:306` uncleared in-loop `T.alloc_local` buffers admitted
+with per-allocation havoc in `Exec.allocate`/`allocFx` and semantic `StoreBeforeRead` obligation,
+while none of the 14 rows inside `DC:276` is guarded as cleared yet):
 - **K22 (5/5 quoted-launch cleared):** `K22.1`–`K22.5`
 - **K23 (9/9 quoted-launch cleared):** `K23.1`–`K23.9`
 - **K27 (5/6 quoted-launch cleared):** `K27.2`–`K27.6` (`K27.1` host-prelude `max` excluded)
@@ -25,9 +26,9 @@ NOT CLEARED on the quoted K28 launch):
   deferred `T.cast`, `K25.21` P8 float excluded), plus the `#3008` K25 `#st_value` 7-site `Nodup` guard
 - **K26 (19/19 quoted-launch cleared):** `K26.1`–`K26.19`
 - **K28 pre-`DC:276` pass-level (16 rows, NOT cleared on quoted K28 launch):** `K28.3`–`K28.18`
-- **K28 gap-2 refusal guard:** pins `UnifiedLaunch.launchBody` refusal
-  `"only scalar allocations inside serial loops"` at `DC:294`; none of the 14 rows inside `DC:276`
-  (`K28.19`–`K28.23`, `K28.26`, `K28.29`–`K28.34`, `K28.37`–`K28.38`) is guarded as passing.
+- **K28 gap-2 admission guard:** pins `UnifiedLaunch.launchBody` succeeding (`isOk`) on quoted K28
+  after owner list 85 option (c) (`DL-162`); none of the 14 rows inside `DC:276`
+  (`K28.19`–`K28.23`, `K28.26`, `K28.29`–`K28.34`, `K28.37`–`K28.38`) is guarded as cleared.
 
 **Scope of the guards (non-blocking notes from reviews `8116412510`, `8119590712`, and `8123032110`):**
 - Allocation guards for bodies with `T.alloc_var` (`K23.4`, `K25.1`, `K25.14`, `K26.13`) read
@@ -880,9 +881,9 @@ theorem k28_8_namedBarrier_passLevel (r : TileLangNamedBarrier.NamedBarrierReadi
 -- K28.18 (P3, DC:270): extracted `num_tokens_per_channel = T.truncdiv(...)` stepped on `k28StartRecv`
 #guard isOkC k28StartRecv fun c => extractedStmtsStep c (hasDirectCallS `T.truncdiv)
 
-/-! ## K28 Gap-2 Refusal Guard (`DC:294` inside `DC:276` — `K28.1/24/25/27/28` and the 14 rows behind `DC:276` remain NOT CLEARED) -/
+/-! ## K28 Gap-2 Option (c) Admission Guard (`DC:294`/`295`/`305`/`306` now enter `UnifiedLaunch.launchBody`) -/
 
-#guard isErrEq (prepared k28Norm) "only scalar allocations inside serial loops"
+#guard (prepared k28Norm).isOk
 
 /-! ## Axiom audit -/
 

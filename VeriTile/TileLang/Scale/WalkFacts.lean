@@ -164,14 +164,15 @@ theorem step_names {f g : Expr.Frame} {s : Statement} (h : Expr.step f s = .ok g
 
 private theorem allocate_names {st : Name → String} {c : Cta} {f g : Expr.Frame} {a : Allocation}
     {tid : Option Nat} {consts : List (Name × Expr.Scalar)}
-    (h : allocate st c f a tid consts = .ok g) : ∃ v, g.names = (a.name, v) :: f.names := by
+    {localOracle : DistState → Addr → VeriTile.Triton.MemCell} {havocLocal : Bool}
+    (h : allocate st c f a tid consts localOracle havocLocal = .ok g) :
+    ∃ v, g.names = (a.name, v) :: f.names := by
   unfold allocate at h
   simp only at h
   split at h
   all_goals try split_ifs at h
   all_goals
-    obtain ⟨sd, hsd, h⟩ := Expr.bind_ok h
-    try cases hsd
+    try (obtain ⟨sd, hsd, h⟩ := Expr.bind_ok h; try cases hsd)
   all_goals
     obtain ⟨r, hr, h⟩ := Expr.bind_ok h
     cases h

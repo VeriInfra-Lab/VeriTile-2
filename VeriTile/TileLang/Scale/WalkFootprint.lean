@@ -326,11 +326,12 @@ open FxHome
 
 open private allocate_shape from VeriTile.TileLang.Exec.Footprint in
 /-- UNSIGNED (#2804). A local allocation of an `AllocsScoped` worker binds an accessible,
-non-global region and touches no cell. -/
+non-global region and writes only accessible non-global cells of that region. -/
 theorem allocFx_home {symm : Triton.RegionName → Bool} {ctx : Worker} (ha : AllocsScoped ctx)
-    {alloc : Allocation} (hm : alloc ∈ ctx.allocs) : FxHome symm ctx.agent (allocFx ctx alloc) where
+    {alloc : Allocation} (hm : alloc ∈ ctx.allocs) (havocLocal : Bool := Bool.true) :
+    FxHome symm ctx.agent (allocFx ctx alloc havocLocal) where
   keeps f f' h hr := by
-    obtain ⟨-, hn⟩ := allocate_shape ctx f f' alloc hr
+    obtain ⟨-, hn⟩ := allocate_shape ctx f f' alloc havocLocal hr
     intro n r hmr
     rcases hn n r hmr with hmr | hb
     · exact h n r hmr
@@ -340,8 +341,28 @@ theorem allocFx_home {symm : Triton.RegionName → Bool} {ctx : Worker} (ha : Al
       refine ⟨hv, ?_⟩
       simp only [Allocation.addr]
       cases alloc.form <;> trivial
-  reads _ _ p hp := by simp [allocFx] at hp
-  writes _ _ p hp := by simp [allocFx] at hp
+  reads _ _ p hp := by
+    simp only [allocFx] at hp
+    have hs := allocWrites_space ctx alloc havocLocal hp
+    have hv := (ViewName.visible_iff_accessible _ _).1 (ha alloc hm)
+    unfold AccessibleAt
+    refine ⟨?_, ?_⟩
+    · show Accessible ctx.agent p.space
+      rw [hs]; exact hv
+    · rw [hs]
+      simp only [Allocation.addr]
+      cases alloc.form <;> trivial
+  writes _ _ p hp := by
+    simp only [allocFx] at hp
+    have hs := allocWrites_space ctx alloc havocLocal hp
+    have hv := (ViewName.visible_iff_accessible _ _).1 (ha alloc hm)
+    unfold AccessibleAt
+    refine ⟨?_, ?_⟩
+    · show Accessible ctx.agent p.space
+      rw [hs]; exact hv
+    · rw [hs]
+      simp only [Allocation.addr]
+      cases alloc.form <;> trivial
 
 /-- UNSIGNED (#2804). Named premise: every contract the executor builds with `lib` in a `Home`
 frame has accessible footprints in every state. -/
@@ -401,7 +422,7 @@ theorem stmtFx_home {symm : Triton.RegionName → Bool} (ctx : Worker) {lib : Op
       | (simp only [stmtFx]
          split
          · rename_i al hfind
-           exact allocFx_home ha (List.mem_of_find?_eq_some hfind)
+           exact allocFx_home ha (List.mem_of_find?_eq_some hfind) _
          · exact stepFx_home _)
   | .annotate .. => stepFx_home _
   | .update .. => stepFx_home _

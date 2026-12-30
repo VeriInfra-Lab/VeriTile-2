@@ -98,7 +98,7 @@ theorem stmtFx_sound_lib (ctx : Worker) {lib : Ops.Library} (hk : ContractsSound
       | (simp only [stmtFx]
          split
          · rename_i a hfind
-           exact allocFx_sound ctx a (ha a (List.mem_of_find?_eq_some hfind))
+           exact allocFx_sound ctx a (ha a (List.mem_of_find?_eq_some hfind)) _
          · exact stepFx_sound _ _)
   | .annotate .. => stepFx_sound _ _
   | .update .. => stepFx_sound _ _

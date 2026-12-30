@@ -750,52 +750,65 @@ theorem localAllocsAt_ownCells (c : Worker) (Ns : List Name) :
   exact ⟨h1.symm, h2.symm⟩
 
 /-- A thread-local allocation binds a region in its own thread's storage (`Fx.bounded_allocLocalL`
-with the thread-scoped premise). -/
+with the thread-scoped premise), and writes at most its own thread-local storage when `havocLocal`
+is true on `AllocForm.local`. -/
 theorem Fx.bounded_allocLocalAt {Ns : List Name} {W : Set Addr} (c : Worker)
-    (hW : LocalAllocsAt c Ns W) (a : Allocation) (ha : threadLocalForm a.form = Bool.true) :
-    Fx.Bounded (RegionsIn Ns W) W Set.univ (allocFx c a) := by
+    (hW : LocalAllocsAt c Ns W) (a : Allocation) (ha : threadLocalForm a.form = Bool.true)
+    (hloc : match a.form with | .local .. => a.name ∈ Ns | _ => True)
+    (havocLocal : Bool := Bool.true) :
+    Fx.Bounded (RegionsIn Ns W) W Set.univ (allocFx c a havocLocal) := by
   intro f hf
-  refine ⟨fun _ h => h.elim, fun _ _ => trivial, fun g hg => ?_⟩
-  obtain ⟨r, rfl, hb⟩ := allocate_eq c f g a hg
-  intro m hm r' hmem
-  rcases List.mem_cons.1 hmem with he | hmem
-  · simp only [Prod.mk.injEq, Expr.Scalar.region.injEq] at he
-    obtain ⟨rfl, rfl⟩ := he
-    intro p ⟨hs, hreg⟩
-    rw [hb] at hs hreg
-    refine hW _ hm p ?_ hreg
-    rw [hs]
-    obtain ⟨n, form⟩ := a
-    cases form <;> simp_all [threadLocalForm, Allocation.addr, AllocForm.space]
-  · exact hf m hm r' hmem
+  refine ⟨fun p hp => ?_, fun _ _ => trivial, fun g hg => ?_⟩
+  · obtain ⟨hs, hreg⟩ := allocWrites_region c a havocLocal hp
+    obtain ⟨an, form⟩ := a
+    cases form with
+    | «local» sh ty =>
+      simp only [Allocation.addr, AllocForm.space] at hs
+      exact hW an hloc p hs hreg
+    | _ => exact hp.elim
+  · obtain ⟨r, _σ', rfl, hb⟩ := allocate_eq c f g a hg
+    intro m hm r' hmem
+    rcases List.mem_cons.1 hmem with he | hmem
+    · simp only [Prod.mk.injEq, Expr.Scalar.region.injEq] at he
+      obtain ⟨rfl, rfl⟩ := he
+      intro p ⟨hs, hreg⟩
+      rw [hb] at hs hreg
+      refine hW _ hm p ?_ hreg
+      rw [hs]
+      obtain ⟨n, form⟩ := a
+      cases form <;> simp_all [threadLocalForm, Allocation.addr, AllocForm.space]
+    · exact hf m hm r' hmem
 
 theorem stmtFx_boundedAt_assign {Nr : List Name} {X : Set Addr} (ctx : Worker)
     (hW : LocalAllocsAt ctx Nr X) (lib : Ops.Library) (dst : Place) (x : Value)
     (h : segOk ctx.allocs Nr (.assign dst x) = Bool.true)
     (hr : stmtReadsOk Nr (.assign dst x) = Bool.true) :
     Fx.Bounded (RegionsIn Nr X) X X (stmtFx ctx (.assign dst x) lib) := by
-  refine Fx.bounded_reads (R' := Set.univ) ?_ fun f hf p hp => ?_
-  · rcases dst with n | ⟨n, cs⟩ | _
+  have hB : Fx.Bounded (RegionsIn Nr X) X Set.univ (stmtFx ctx (.assign dst x) lib) := by
+    rcases dst with n | ⟨n, cs⟩ | _
     · cases x
       case call callee args =>
         simp only [segOk] at h
         simp only [stmtFx]
         split
         · rename_i a ha
-          rw [ha] at h
-          exact Fx.bounded_allocLocalAt ctx hW a h
+          rw [ha, Bool.and_eq_true] at h
+          refine Fx.bounded_allocLocalAt ctx hW a h.1 ?_ _
+          cases hform : a.form <;> simp_all
         · exact Fx.bounded_assignVar
       all_goals exact Fx.bounded_assignVar
     · simp only [segOk, List.contains_iff_mem] at h
       exact Fx.bounded_regionStore h
     · simp [segOk] at h
-  · rcases dst with n | ⟨n, cs⟩ | _
-    · exact valReads_sub hf x (by simpa [stmtReadsOk] using hr)
-        (stmtFx_assignVar_reads ctx lib n x f hp)
-    · simp only [stmtReadsOk, Bool.and_eq_true] at hr
-      have hp' : p ∈ Expr.evalReads f x ∪ Expr.indexReads f cs := hp
-      exact Set.union_subset (valReads_sub hf x hr.1) (idxReads_sub hf cs hr.2) hp'
-    · simp [segOk] at h
+  refine Fx.bounded_reads hB fun f hf p hp => ?_
+  rcases dst with n | ⟨n, cs⟩ | _
+  · rcases stmtFx_assignVar_reads ctx lib n x f hp with hp | hp
+    · exact valReads_sub hf x (by simpa [stmtReadsOk] using hr) hp
+    · exact (hB f hf).1 hp
+  · simp only [stmtReadsOk, Bool.and_eq_true] at hr
+    have hp' : p ∈ Expr.evalReads f x ∪ Expr.indexReads f cs := hp
+    exact Set.union_subset (valReads_sub hf x hr.1) (idxReads_sub hf cs hr.2) hp'
+  · simp [segOk] at h
 
 mutual
 /-- UNSIGNED helper. **The read calculus with the thread-scoped premise** (`stmtFx_boundedR` with
@@ -3984,24 +3997,30 @@ theorem segOkTL_append (Ns : List Name) :
   | [], b => by simp [segOkTL]
   | s :: a, b => by simp [segOkTL, segOkTL_append Ns a b, Bool.and_assoc]
 
-/-- An allocation binds a region outside global space, so it misses a global cell `p`. -/
+/-- An allocation binds a region outside global space (and writes at most outside global space
+when `havocLocal` is true on `AllocForm.local`), so it misses a global cell `p`. -/
 theorem Fx.bounded_allocT {Ns : List Name} {p : Addr} {rank : Rank} (hp : p.space = .global rank)
-    (c : Worker) (a : Allocation) :
-    Fx.Bounded (RegionsIn Ns {q | q ≠ p}) {q | q ≠ p} Set.univ (allocFx c a) := by
+    (c : Worker) (a : Allocation) (havocLocal : Bool := Bool.true) :
+    Fx.Bounded (RegionsIn Ns {q | q ≠ p}) {q | q ≠ p} Set.univ (allocFx c a havocLocal) := by
   intro f hf
-  refine ⟨fun _ h => h.elim, fun _ _ => trivial, fun g hg => ?_⟩
-  obtain ⟨r, rfl, hb⟩ := allocate_eq c f g a hg
-  intro m hm r' hmem
-  rcases List.mem_cons.1 hmem with he | hmem
-  · simp only [Prod.mk.injEq, Expr.Scalar.region.injEq] at he
-    obtain ⟨rfl, rfl⟩ := he
-    intro q hq' hq
-    obtain ⟨hs, -⟩ := hq'
-    subst hq
-    rw [hb, hp] at hs
+  refine ⟨fun q hq hqp => ?_, fun _ _ => trivial, fun g hg => ?_⟩
+  · have hs := allocWrites_space c a havocLocal hq
+    subst hqp
+    rw [hp] at hs
     obtain ⟨n, form⟩ := a
     cases form <;> simp [Allocation.addr, AllocForm.space] at hs
-  · exact hf m hm r' hmem
+  · obtain ⟨r, _σ', rfl, hb⟩ := allocate_eq c f g a hg
+    intro m hm r' hmem
+    rcases List.mem_cons.1 hmem with he | hmem
+    · simp only [Prod.mk.injEq, Expr.Scalar.region.injEq] at he
+      obtain ⟨rfl, rfl⟩ := he
+      intro q hq' hq
+      obtain ⟨hs, -⟩ := hq'
+      subst hq
+      rw [hb, hp] at hs
+      obtain ⟨n, form⟩ := a
+      cases form <;> simp [Allocation.addr, AllocForm.space] at hs
+    · exact hf m hm r' hmem
 
 /-- `T.sync_threads()` has no tile contract, so its effect fails and writes nothing. -/
 theorem Fx.bounded_syncT {P : Expr.Frame → Prop} {W : Set Addr} (ctx : Worker) (lib : Ops.Library) :
@@ -4030,7 +4049,7 @@ theorem stmtFx_boundedT {Ns : List Name} {p : Addr} {rank : Rank} (hp : p.space 
         simp only [stmtFx]
         split
         · rename_i a _
-          exact Fx.bounded_allocT hp ctx a
+          exact Fx.bounded_allocT hp ctx a _
         · exact Fx.bounded_assignVar
       all_goals exact Fx.bounded_assignVar
     · simp only [segOkT, List.contains_iff_mem] at h
@@ -9687,7 +9706,7 @@ theorem k22HeadT8_fp (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg) (ctx 
   have hfind : ctx.allocs.find? (·.name == `tokens_per_expert_per_thread) = some expShAlloc := by
     rw [hctx]; rfl
   have hfx : stmtFx ctx dl88 lib = allocFx ctx expShAlloc := by
-    simp only [dl88_eq, stmtFx, hfind]
+    simp only [dl88_eq, stmtFx, hfind, expShAlloc]; exact allocFx_shared_false ..
   -- the clear `DL:89` right after `DL:88`: thread `t`'s share, no reads, names kept
   have h89 : ∀ f3 : Expr.Frame, f3.names.lookup `tokens_per_expert_per_thread = some (.region rsh) →
       FxAt (stmtFx ctx dl89 lib) f3 W localCells ∧
@@ -9777,7 +9796,7 @@ theorem k22RankArm2_walkAtT (ctx : Worker) (chk : List Statement → Expr.Frame 
   have hfind : ctx.allocs.find? (·.name == `tokens_per_rank_per_thread) = some rankShAlloc := by
     rw [hctx]; rfl
   have hfx : stmtFx ctx dl119 lib = allocFx ctx rankShAlloc := by
-    simp only [dl119, stmtFx, hfind]
+    simp only [dl119, stmtFx, hfind, rankShAlloc]; exact allocFx_shared_false ..
   simp only [Nested.walkL]
   rw [walkS_plain ctx [] chk lib (s := dl119) (by decide +kernel),
     walkS_plain ctx [] chk lib (s := dl120Stmt) (by decide +kernel)]
@@ -12223,14 +12242,14 @@ theorem genK22_rankHead_keep (c : Worker) (hctx : c.allocs = k22Allocs) (ha : Al
     · have hfind : c.allocs.find? (·.name == `expert_begin) =
           some ⟨`expert_begin, .var (.string "int32") none⟩ := by rw [hctx]; rfl
       simp only [stmtFx, hfind] at hg'
-      obtain ⟨r, rfl, -⟩ := allocate_eq c f' g' ⟨`expert_begin, .var (.string "int32") none⟩ hg'
+      obtain ⟨r, _σ', rfl, -⟩ := allocate_eq c f' g' ⟨`expert_begin, .var (.string "int32") none⟩ (havocLocal := Bool.false) hg'
       exact (lookup_cons_ne (by decide)).trans hq
     · simp only [stmtFx, stepFx] at hg'
       rw [step_store_names hg']; exact hq
     · have hfind : c.allocs.find? (·.name == `expert_end) =
           some ⟨`expert_end, .var (.string "int32") none⟩ := by rw [hctx]; rfl
       simp only [stmtFx, hfind] at hg'
-      obtain ⟨r, rfl, -⟩ := allocate_eq c f' g' ⟨`expert_end, .var (.string "int32") none⟩ hg'
+      obtain ⟨r, _σ', rfl, -⟩ := allocate_eq c f' g' ⟨`expert_end, .var (.string "int32") none⟩ (havocLocal := Bool.false) hg'
       exact (lookup_cons_ne (by decide)).trans hq
     · simp only [stmtFx, stepFx] at hg'
       rw [step_store_names hg']; exact hq

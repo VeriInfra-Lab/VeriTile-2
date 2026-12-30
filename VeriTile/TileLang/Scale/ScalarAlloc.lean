@@ -65,41 +65,50 @@ theorem execAlloc_addr (a : Allocation) (c : Cta) (t offset : Nat) :
     (execAlloc a).addr c t offset = a.addr c t offset := by
   simp only [Allocation.addr, execAlloc_space, execAlloc_name]
 
-/-- On `int32` `T.alloc_var`, `execAlloc` is the identity, and even its `.local [1] d` form gives
-the exact same `Exec.allocate` frame as `.var d none` for every thread `tid = some t`. -/
+/-- On `int32` `T.alloc_var` (`havocLocal := false`), `execAlloc` is the identity, and even its
+`.local [1] d` form gives the exact same `Exec.allocate` frame as `.var d none` for every thread
+`tid = some t`. -/
 theorem allocate_local1_eq_var_int32 (st : Name → String) (cta : Cta) (f : Expr.Frame)
     (n : Name) (t : Nat) (consts : List (Name × Expr.Scalar)) :
-    Exec.allocate st cta f ⟨n, .local (.list [.integer 1]) (.string "int32")⟩ (some t) consts =
-      Exec.allocate st cta f ⟨n, .var (.string "int32") none⟩ (some t) consts := by
+    Exec.allocate st cta f ⟨n, .local (.list [.integer 1]) (.string "int32")⟩ (some t) consts
+        (havocLocal := Bool.false) =
+      Exec.allocate st cta f ⟨n, .var (.string "int32") none⟩ (some t) consts
+        (havocLocal := Bool.false) := by
   simp [Exec.allocate, Exec.region, Allocation.addr, AllocForm.space, bind, Except.bind, pure, Except.pure]
 
-/-- `Exec.allocate` succeeds on `execAlloc ⟨n, .var (.string "int64") none⟩`, producing a
-1-element `int64` region in `Space.local cta t`. -/
+/-- `Exec.allocate` (`havocLocal := false`, as used for `T.alloc_var`) succeeds on
+`execAlloc ⟨n, .var (.string "int64") none⟩`, producing a 1-element `int64` region in
+`Space.local cta t`. -/
 theorem allocate_execAlloc_int64 (st : Name → String) (cta : Cta) (f : Expr.Frame)
     (n : Name) (t : Nat) (consts : List (Name × Expr.Scalar)) :
-    Exec.allocate st cta f (execAlloc ⟨n, .var (.string "int64") none⟩) (some t) consts =
+    Exec.allocate st cta f (execAlloc ⟨n, .var (.string "int64") none⟩) (some t) consts
+        (havocLocal := Bool.false) =
       .ok { f with
         names := (n, .region ⟨⟨.local cta t, ⟨st n⟩, 0⟩, Expr.denseAxes [1], .int, true⟩) :: f.names,
         fixed := n :: f.fixed } := by
   simp [execAlloc, Exec.allocate, Exec.region, Allocation.addr, AllocForm.space,
     bind, Except.bind, pure, Except.pure]
 
-/-- `Exec.allocate` succeeds on `execAlloc ⟨n, .var (.string "float32") none⟩`, producing a
-1-element `fp32` region in `Space.local cta t`. -/
+/-- `Exec.allocate` (`havocLocal := false`, as used for `T.alloc_var`) succeeds on
+`execAlloc ⟨n, .var (.string "float32") none⟩`, producing a 1-element `fp32` region in
+`Space.local cta t`. -/
 theorem allocate_execAlloc_float32 (st : Name → String) (cta : Cta) (f : Expr.Frame)
     (n : Name) (t : Nat) (consts : List (Name × Expr.Scalar)) :
-    Exec.allocate st cta f (execAlloc ⟨n, .var (.string "float32") none⟩) (some t) consts =
+    Exec.allocate st cta f (execAlloc ⟨n, .var (.string "float32") none⟩) (some t) consts
+        (havocLocal := Bool.false) =
       .ok { f with
         names := (n, .region ⟨⟨.local cta t, ⟨st n⟩, 0⟩, Expr.denseAxes [1], .fp32, false⟩) :: f.names,
         fixed := n :: f.fixed } := by
   simp [execAlloc, Exec.allocate, Exec.region, Allocation.addr, AllocForm.space,
     bind, Except.bind, pure, Except.pure]
 
-/-- `Exec.allocate` succeeds on `execAlloc ⟨n, .var (.string "bool") none⟩`, producing a
-1-element `bool` region in `Space.local cta t`. -/
+/-- `Exec.allocate` (`havocLocal := false`, as used for `T.alloc_var`) succeeds on
+`execAlloc ⟨n, .var (.string "bool") none⟩`, producing a 1-element `bool` region in
+`Space.local cta t`. -/
 theorem allocate_execAlloc_bool (st : Name → String) (cta : Cta) (f : Expr.Frame)
     (n : Name) (t : Nat) (consts : List (Name × Expr.Scalar)) :
-    Exec.allocate st cta f (execAlloc ⟨n, .var (.string "bool") none⟩) (some t) consts =
+    Exec.allocate st cta f (execAlloc ⟨n, .var (.string "bool") none⟩) (some t) consts
+        (havocLocal := Bool.false) =
       .ok { f with
         names := (n, .region ⟨⟨.local cta t, ⟨st n⟩, 0⟩, Expr.denseAxes [1], .bool, false⟩) :: f.names,
         fixed := n :: f.fixed } := by

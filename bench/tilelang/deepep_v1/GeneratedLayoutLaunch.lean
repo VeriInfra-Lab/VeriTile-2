@@ -2057,24 +2057,31 @@ def threadLocalForm : AllocForm → Bool
   | _ => Bool.false
 
 open private allocate_shape from VeriTile.TileLang.Exec.Footprint in
-/-- A thread-local allocation writes nothing and binds a thread-local region. -/
+/-- A thread-local allocation writes at most its own thread-local cells (when `havocLocal` is true
+on `T.alloc_local`) and binds a thread-local region. -/
 theorem Fx.bounded_allocLocal {Ns : List Name} {W : Set Addr} (hW : localCells ⊆ W) (c : Worker)
-    (a : Allocation) (ha : threadLocalForm a.form = Bool.true) :
-    Fx.Bounded (RegionsIn Ns W) W Set.univ (allocFx c a) := by
+    (a : Allocation) (ha : threadLocalForm a.form = Bool.true) (havocLocal : Bool := Bool.true) :
+    Fx.Bounded (RegionsIn Ns W) W Set.univ (allocFx c a havocLocal) := by
   intro f hf
-  refine ⟨fun _ h => h.elim, fun _ _ => trivial, fun g hg => ?_⟩
-  obtain ⟨-, hn⟩ := allocate_shape c f g a hg
-  intro m hm r hmem
-  rcases hn m r hmem with hmem | hb
-  · exact hf m hm r hmem
-  · intro p hp
+  refine ⟨fun p hp => ?_, fun _ _ => trivial, fun g hg => ?_⟩
+  · have hs := allocWrites_space c a havocLocal hp
     apply hW
-    obtain ⟨hs, -⟩ := hp
-    rw [hb] at hs
     refine ⟨c.cta, c.tid.getD 0, ?_⟩
     rw [hs]
     obtain ⟨n, form⟩ := a
     cases form <;> simp_all [threadLocalForm, Allocation.addr, AllocForm.space]
+  · obtain ⟨-, hn⟩ := allocate_shape c f g a havocLocal hg
+    intro m hm r hmem
+    rcases hn m r hmem with hmem | hb
+    · exact hf m hm r hmem
+    · intro p hp
+      apply hW
+      obtain ⟨hs, -⟩ := hp
+      rw [hb] at hs
+      refine ⟨c.cta, c.tid.getD 0, ?_⟩
+      rw [hs]
+      obtain ⟨n, form⟩ := a
+      cases form <;> simp_all [threadLocalForm, Allocation.addr, AllocForm.space]
 
 open private regionOperand from VeriTile.TileLang.Ops.Reduce in
 /-- A buffer operand by name is the region bound to that name. -/
@@ -2145,7 +2152,8 @@ names `Ns`: scalar assignments, thread-local allocations, stores and updates to 
 def segOk (allocs : List Allocation) (Ns : List Name) : Statement → Bool
   | .assign (.variable n) (.call _ _) =>
     match allocs.find? (·.name == n) with
-    | some a => threadLocalForm a.form
+    | some a => threadLocalForm a.form &&
+        (match a.form with | .local .. => Ns.contains a.name | _ => Bool.true)
     | none => Bool.true
   | .assign (.variable _) _ => Bool.true
   | .assign (.index n _) _ => Ns.contains n
@@ -2197,8 +2205,8 @@ theorem stmtFx_bounded_assign {Ns : List Name} {W : Set Addr} (hW : localCells �
       simp only [stmtFx]
       split
       · rename_i a ha
-        rw [ha] at h
-        exact Fx.bounded_allocLocal hW ctx a h
+        rw [ha, Bool.and_eq_true] at h
+        exact Fx.bounded_allocLocal hW ctx a h.1 _
       · exact Fx.bounded_assignVar
     all_goals exact Fx.bounded_assignVar
   · simp only [segOk, List.contains_iff_mem] at h
@@ -2804,10 +2812,10 @@ theorem genK22_dl140_framed (L : LayoutParams) (rank : Rank) (bx tx t : Nat) (W 
 
 open private region_base from VeriTile.TileLang.Exec.Footprint in
 /-- A successful allocation prepends one binding, of the allocated name to a region at its
-storage address. -/
-theorem allocate_eq (c : Worker) (f g : Expr.Frame) (a : Allocation)
-    (h : allocate c.storage c.cta f a c.tid c.consts = .ok g) :
-    ∃ r, g = { f with names := (a.name, .region r) :: f.names, fixed := a.name :: f.fixed } ∧
+storage address (and may havoc its own local cells when `havocLocal` is true on `AllocForm.local`). -/
+theorem allocate_eq (c : Worker) (f g : Expr.Frame) (a : Allocation) {havocLocal : Bool}
+    (h : allocate c.storage c.cta f a c.tid c.consts c.localAllocOracle havocLocal = .ok g) :
+    ∃ r σ', g = { f with memory := σ', names := (a.name, .region r) :: f.names, fixed := a.name :: f.fixed } ∧
       r.base = { a.addr c.cta (c.tid.getD 0) 0 with region := ⟨c.storage a.name⟩ } := by
   unfold allocate at h
   simp only at h
@@ -2819,31 +2827,41 @@ theorem allocate_eq (c : Worker) (f g : Expr.Frame) (a : Allocation)
   all_goals
     obtain ⟨r, hr, h⟩ := Expr.bind_ok h
     cases h
-  all_goals exact ⟨r, rfl, region_base hr⟩
+  all_goals exact ⟨r, _, rfl, region_base hr⟩
 
 /-- UNSIGNED helper. The allocation premise of the fine bound: the thread-local cells of each
 name's storage region lie in `W`. -/
 def LocalAllocsIn (storage : Name → String) (Ns : List Name) (W : Set Addr) : Prop :=
   ∀ n ∈ Ns, ∀ p : Addr, (∃ c t, p.space = .local c t) → p.region = ⟨storage n⟩ → p ∈ W
 
-/-- A thread-local allocation binds a region in its own storage region. -/
+/-- A thread-local allocation binds a region in its own storage region (and writes at most its own
+storage region when `havocLocal` is true on `AllocForm.local`). -/
 theorem Fx.bounded_allocLocalL {Ns : List Name} {W : Set Addr} (c : Worker)
-    (hW : LocalAllocsIn c.storage Ns W) (a : Allocation) (ha : threadLocalForm a.form = Bool.true) :
-    Fx.Bounded (RegionsIn Ns W) W Set.univ (allocFx c a) := by
+    (hW : LocalAllocsIn c.storage Ns W) (a : Allocation) (ha : threadLocalForm a.form = Bool.true)
+    (hloc : match a.form with | .local .. => a.name ∈ Ns | _ => True)
+    (havocLocal : Bool := Bool.true) :
+    Fx.Bounded (RegionsIn Ns W) W Set.univ (allocFx c a havocLocal) := by
   intro f hf
-  refine ⟨fun _ h => h.elim, fun _ _ => trivial, fun g hg => ?_⟩
-  obtain ⟨r, rfl, hb⟩ := allocate_eq c f g a hg
-  intro m hm r' hmem
-  rcases List.mem_cons.1 hmem with he | hmem
-  · simp only [Prod.mk.injEq, Expr.Scalar.region.injEq] at he
-    obtain ⟨rfl, rfl⟩ := he
-    intro p ⟨hs, hreg⟩
-    rw [hb] at hs hreg
-    refine hW _ hm p ⟨c.cta, c.tid.getD 0, ?_⟩ hreg
-    rw [hs]
-    obtain ⟨n, form⟩ := a
-    cases form <;> simp_all [threadLocalForm, Allocation.addr, AllocForm.space]
-  · exact hf m hm r' hmem
+  refine ⟨fun p hp => ?_, fun _ _ => trivial, fun g hg => ?_⟩
+  · obtain ⟨hs, hreg⟩ := allocWrites_region c a havocLocal hp
+    obtain ⟨an, form⟩ := a
+    cases form with
+    | «local» sh ty =>
+      simp only [Allocation.addr, AllocForm.space] at hs
+      exact hW an hloc p ⟨c.cta, c.tid.getD 0, hs⟩ hreg
+    | _ => exact hp.elim
+  · obtain ⟨r, -, rfl, hb⟩ := allocate_eq c f g a hg
+    intro m hm r' hmem
+    rcases List.mem_cons.1 hmem with he | hmem
+    · simp only [Prod.mk.injEq, Expr.Scalar.region.injEq] at he
+      obtain ⟨rfl, rfl⟩ := he
+      intro p ⟨hs, hreg⟩
+      rw [hb] at hs hreg
+      refine hW _ hm p ⟨c.cta, c.tid.getD 0, ?_⟩ hreg
+      rw [hs]
+      obtain ⟨n, form⟩ := a
+      cases form <;> simp_all [threadLocalForm, Allocation.addr, AllocForm.space]
+    · exact hf m hm r' hmem
 
 theorem stmtFx_boundedL_assign {Ns : List Name} {W : Set Addr} (ctx : Worker) (hW : LocalAllocsIn ctx.storage Ns W)
     (lib : Ops.Library) (dst : Place) (x : Value)
@@ -2856,8 +2874,9 @@ theorem stmtFx_boundedL_assign {Ns : List Name} {W : Set Addr} (ctx : Worker) (h
       simp only [stmtFx]
       split
       · rename_i a ha
-        rw [ha] at h
-        exact Fx.bounded_allocLocalL ctx hW a h
+        rw [ha, Bool.and_eq_true] at h
+        refine Fx.bounded_allocLocalL ctx hW a h.1 ?_ _
+        cases hform : a.form <;> simp_all
       · exact Fx.bounded_assignVar
     all_goals exact Fx.bounded_assignVar
   · simp only [segOk, List.contains_iff_mem] at h
@@ -3050,7 +3069,7 @@ theorem genK22_tokBody_framedEachA (L : LayoutParams) (rank : Rank) (bx tx t : N
     · have hfind : c.allocs.find? (·.name == `is_in_rank) = some isInRankAlloc := by
         rw [hctx]; rfl
       simp only [stmtFx, hfind] at hg
-      obtain ⟨r, rfl, -⟩ := allocate_eq c f g isInRankAlloc hg
+      obtain ⟨r, _σ', rfl, -⟩ := allocate_eq c f g isInRankAlloc hg
       refine hq.stable (fun n hn => ?_) ?_ rfl hm
       · simp only [k22BaseNames, List.mem_cons, List.not_mem_nil, or_false] at hn
         rcases hn with rfl | rfl | rfl | rfl | rfl | rfl <;> exact lookup_cons_ne (by decide)
@@ -3250,9 +3269,9 @@ theorem genK22C_rankSeg_framedEach (L : LayoutParams) (rank : Rank) (bx tx : Nat
     · have hfind : c.allocs.find? (·.name == `expert_begin) =
           some ⟨`expert_begin, .var (.string "int32") none⟩ := by rw [hctx]; rfl
       simp only [stmtFx, hfind] at hg
-      obtain ⟨r, rfl, -⟩ := allocate_eq c f g ⟨`expert_begin, .var (.string "int32") none⟩ hg
+      obtain ⟨r, _σ', rfl, -⟩ := allocate_eq c f g ⟨`expert_begin, .var (.string "int32") none⟩ (havocLocal := Bool.false) hg
       refine ⟨h0.stable (fun n hn => ?_) rfl hm, by simpa [List.contains_cons] using h1,
-        by simpa [List.contains_cons] using h2, regionsIn_cons h3 (by decide) _,
+        by simpa [List.contains_cons] using h2, regionsIn_memory _ _ (regionsIn_cons h3 (by decide) _),
         (lookup_cons_ne (by decide)).trans h4, (lookup_cons_ne (by decide)).trans h5⟩
       simp only [k22BaseNames, List.mem_cons, List.not_mem_nil, or_false] at hn
       rcases hn with rfl | rfl | rfl | rfl | rfl <;> exact lookup_cons_ne (by decide)
@@ -3265,9 +3284,9 @@ theorem genK22C_rankSeg_framedEach (L : LayoutParams) (rank : Rank) (bx tx : Nat
     · have hfind : c.allocs.find? (·.name == `expert_end) =
           some ⟨`expert_end, .var (.string "int32") none⟩ := by rw [hctx]; rfl
       simp only [stmtFx, hfind] at hg
-      obtain ⟨r, rfl, -⟩ := allocate_eq c f g ⟨`expert_end, .var (.string "int32") none⟩ hg
+      obtain ⟨r, _σ', rfl, -⟩ := allocate_eq c f g ⟨`expert_end, .var (.string "int32") none⟩ (havocLocal := Bool.false) hg
       refine ⟨h0.stable (fun n hn => ?_) rfl hm, by simpa [List.contains_cons] using h1,
-        by simpa [List.contains_cons] using h2, regionsIn_cons h3 (by decide) _,
+        by simpa [List.contains_cons] using h2, regionsIn_memory _ _ (regionsIn_cons h3 (by decide) _),
         (lookup_cons_ne (by decide)).trans h4, (lookup_cons_ne (by decide)).trans h5⟩
       simp only [k22BaseNames, List.mem_cons, List.not_mem_nil, or_false] at hn
       rcases hn with rfl | rfl | rfl | rfl | rfl <;> exact lookup_cons_ne (by decide)
@@ -3883,23 +3902,28 @@ theorem clear_contract_reads (ctx : Worker) (plan : Ops.FillPlan) {f : Expr.Fram
   all_goals intro σ; rfl
 
 theorem stmtFx_assignVar_reads (ctx : Worker) (lib : Ops.Library) (n : Name) (x : Value)
-    (f : Expr.Frame) : (stmtFx ctx (.assign (.variable n) x) lib).reads f ⊆ Expr.evalReads f x := by
+    (f : Expr.Frame) :
+    (stmtFx ctx (.assign (.variable n) x) lib).reads f ⊆
+      Expr.evalReads f x ∪ (stmtFx ctx (.assign (.variable n) x) lib).writes f := by
   cases x
   case call callee args =>
     simp only [stmtFx]
     split
-    · exact fun _ h => h.elim
-    · exact fun _ h => h
-  all_goals exact fun _ h => h
+    · exact fun _ h => .inr h
+    · exact fun _ h => .inl h
+  all_goals exact fun _ h => .inl h
 
 theorem stmtFx_boundedR_assign {Nr : List Name} {X : Set Addr} (hW : localCells ⊆ X)
     (ctx : Worker) (lib : Ops.Library) (dst : Place) (x : Value)
     (h : segOk ctx.allocs Nr (.assign dst x) = Bool.true)
     (hr : stmtReadsOk Nr (.assign dst x) = Bool.true) :
     Fx.Bounded (RegionsIn Nr X) X X (stmtFx ctx (.assign dst x) lib) := by
-  refine Fx.bounded_reads (stmtFx_bounded_assign hW ctx lib dst x h) fun f hf p hp => ?_
+  have hB := stmtFx_bounded_assign hW ctx lib dst x h
+  refine Fx.bounded_reads hB fun f hf p hp => ?_
   rcases dst with n | ⟨n, cs⟩ | _
-  · exact valReads_sub hf x (by simpa [stmtReadsOk] using hr) (stmtFx_assignVar_reads ctx lib n x f hp)
+  · rcases stmtFx_assignVar_reads ctx lib n x f hp with hp | hp
+    · exact valReads_sub hf x (by simpa [stmtReadsOk] using hr) hp
+    · exact (hB f hf).1 hp
   · simp only [stmtReadsOk, Bool.and_eq_true] at hr
     have hp' : p ∈ Expr.evalReads f x ∪ Expr.indexReads f cs := hp
     exact Set.union_subset (valReads_sub hf x hr.1) (idxReads_sub hf cs hr.2) hp'
@@ -4039,7 +4063,7 @@ theorem genK22_tokA_read (L : LayoutParams) (rank : Rank) (bx tx t : Nat) (W : S
     · have hfind : c.allocs.find? (·.name == `is_in_rank) = some isInRankAlloc := by
         rw [hctx]; rfl
       simp only [stmtFx, hfind] at hg
-      obtain ⟨r, rfl, -⟩ := allocate_eq c f g isInRankAlloc hg
+      obtain ⟨r, _σ', rfl, -⟩ := allocate_eq c f g isInRankAlloc hg
       refine hq.stable (fun n hn => ?_) ?_ rfl hm
       · simp only [k22BaseNames, List.mem_cons, List.not_mem_nil, or_false] at hn
         rcases hn with rfl | rfl | rfl | rfl | rfl | rfl <;> exact lookup_cons_ne (by decide)
@@ -4159,9 +4183,9 @@ theorem genK22C_rankSeg_read (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCf
       · have hfind : c.allocs.find? (·.name == `expert_begin) =
             some ⟨`expert_begin, .var (.string "int32") none⟩ := by rw [hctx]; rfl
         simp only [stmtFx, hfind] at hg
-        obtain ⟨r, rfl, -⟩ := allocate_eq c f g ⟨`expert_begin, .var (.string "int32") none⟩ hg
+        obtain ⟨r, _σ', rfl, -⟩ := allocate_eq c f g ⟨`expert_begin, .var (.string "int32") none⟩ (havocLocal := Bool.false) hg
         refine ⟨h0.stable (fun n hn => ?_) rfl hm, by simpa [List.contains_cons] using h1,
-          by simpa [List.contains_cons] using h2, regionsIn_cons h3 (by decide) _,
+          by simpa [List.contains_cons] using h2, regionsIn_memory _ _ (regionsIn_cons h3 (by decide) _),
           (lookup_cons_ne (by decide)).trans h4, (lookup_cons_ne (by decide)).trans h5⟩
         simp only [k22BaseNames, List.mem_cons, List.not_mem_nil, or_false] at hn
         rcases hn with rfl | rfl | rfl | rfl | rfl <;> exact lookup_cons_ne (by decide)
@@ -4174,9 +4198,9 @@ theorem genK22C_rankSeg_read (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCf
       · have hfind : c.allocs.find? (·.name == `expert_end) =
             some ⟨`expert_end, .var (.string "int32") none⟩ := by rw [hctx]; rfl
         simp only [stmtFx, hfind] at hg
-        obtain ⟨r, rfl, -⟩ := allocate_eq c f g ⟨`expert_end, .var (.string "int32") none⟩ hg
+        obtain ⟨r, _σ', rfl, -⟩ := allocate_eq c f g ⟨`expert_end, .var (.string "int32") none⟩ (havocLocal := Bool.false) hg
         refine ⟨h0.stable (fun n hn => ?_) rfl hm, by simpa [List.contains_cons] using h1,
-          by simpa [List.contains_cons] using h2, regionsIn_cons h3 (by decide) _,
+          by simpa [List.contains_cons] using h2, regionsIn_memory _ _ (regionsIn_cons h3 (by decide) _),
           (lookup_cons_ne (by decide)).trans h4, (lookup_cons_ne (by decide)).trans h5⟩
         simp only [k22BaseNames, List.mem_cons, List.not_mem_nil, or_false] at hn
         rcases hn with rfl | rfl | rfl | rfl | rfl <;> exact lookup_cons_ne (by decide)
@@ -6060,11 +6084,14 @@ theorem allocate_rankSh_ok (storage : Name → String) (cta : Cta) (f : Expr.Fra
   unfold allocate region
   simp [rankShAlloc, k22View, h1, h3, bind, Except.bind, pure, Except.pure, List.mapM_cons]
 
-/-- **`DL:128` allocates** (#2922): `[ranks_per_sm]` is `[8]`. -/
+/-- **`DL:128` allocates** (#2922, #2804 gap 2 option (c)): `[ranks_per_sm]` is `[8]`, and
+`T.alloc_local` havocs the allocated region with `oracle`. -/
 theorem allocate_isInRank_ok (storage : Name → String) (cta : Cta) (f : Expr.Frame)
     (tid : Option Nat) (cs : List (Name × Expr.Scalar))
+    (oracle : DistState → Addr → VeriTile.Triton.MemCell := fun _ _ => .of .int 0)
     (h8 : cs.lookup `ranks_per_sm = some (.integer 8)) :
-    allocate storage cta f isInRankAlloc tid cs = .ok { f with
+    allocate storage cta f isInRankAlloc tid cs oracle Bool.true = .ok { f with
+      memory := havocLocalRegion (k22View storage cta tid isInRankAlloc [8]) oracle f.memory,
       names := (isInRankAlloc.name, .region (k22View storage cta tid isInRankAlloc [8])) :: f.names,
       fixed := isInRankAlloc.name :: f.fixed } := by
   unfold allocate region
@@ -6095,13 +6122,14 @@ theorem genK22_dl88_ok (c : Worker) (lib : Ops.Library) (hctx : c.allocs = k22Al
 theorem genK22_dl128_ok (c : Worker) (lib : Ops.Library) (hctx : c.allocs = k22Allocs)
     (f : Expr.Frame) (h8 : c.consts.lookup `ranks_per_sm = some (.integer 8)) :
     ∃ s ss, tokA = s :: ss ∧ (stmtFx c s lib).run f = .ok { f with
+      memory := havocLocalRegion (k22View c.storage c.cta c.tid isInRankAlloc [8]) c.localAllocOracle f.memory,
       names := (isInRankAlloc.name, .region (k22View c.storage c.cta c.tid isInRankAlloc [8])) ::
         f.names,
       fixed := isInRankAlloc.name :: f.fixed } := by
   have hfind : c.allocs.find? (·.name == `is_in_rank) = some isInRankAlloc := by rw [hctx]; rfl
   refine ⟨_, _, tokA_eq, ?_⟩
   simp only [stmtFx, hfind, allocFx]
-  exact allocate_isInRank_ok _ _ _ _ _ h8
+  exact allocate_isInRank_ok _ _ _ _ _ c.localAllocOracle h8
 
 theorem genBodyC_take3 (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg) :
     (genBodyC cfg clearCfg).take 3 = [SyncCut.declareThreads 256,
@@ -9154,7 +9182,7 @@ theorem genK22_expBody_fp {c : Worker} {lib : Ops.Library} {L : LayoutParams} {r
     simp [List.lookup]
   -- `DL:98` reads and writes nothing
   have w1 : (stmtFx c expAlloc lib).writes f0 = ∅ ∧ (stmtFx c expAlloc lib).reads f0 = ∅ := by
-    refine ⟨?_, ?_⟩ <;> simp only [expAlloc, stmtFx, H.alloc, allocFx]
+    refine ⟨?_, ?_⟩ <;> simp only [expAlloc, stmtFx, H.alloc, allocFx, allocWrites_var]
   -- `DL:99` writes the `expert_idx` cell and reads a `topk_idx` cell
   obtain ⟨⟨rt, hlt, hbt, -⟩, -⟩ := H.topk
   have hlt1 : f1.names.lookup `topk_idx = some (.region rt) :=
@@ -10051,16 +10079,40 @@ theorem genK22_tokA2_ok (c : Worker) {g t : Nat} (hag : c.agent = .thread c.cta 
         g2.memory.cell p = f.memory.cell p := by
   set lib := Ops.threadLibraryAt c.mode c.support c.rounding k22Plan
   obtain ⟨s, ss, hs, h1⟩ := genK22_dl128_ok c lib hctx f h8
+  set r := k22View c.storage c.cta c.tid isInRankAlloc [8]
   set f1 : Expr.Frame := { f with
-    names := (isInRankAlloc.name, .region (k22View c.storage c.cta c.tid isInRankAlloc [8])) :: f.names,
+    memory := havocLocalRegion r c.localAllocOracle f.memory,
+    names := (isInRankAlloc.name, .region r) :: f.names,
     fixed := isInRankAlloc.name :: f.fixed }
-  have hl : f1.names.lookup isInRankAlloc.name =
-      some (.region (k22View c.storage c.cta c.tid isInRankAlloc [8])) := by
+  have hl : f1.names.lookup isInRankAlloc.name = some (.region r) := by
     simp [f1, List.lookup]
   obtain ⟨σ', hσ, h2⟩ := genK22_localClear_ok c hag isInRankAlloc [8] f1 hl (sh := .list [.ident `ranks_per_sm])
     (ty := .string "int32") rfl
   obtain ⟨hz, hk⟩ := genK22_localClear_cells c isInRankAlloc [8] hσ
-  refine ⟨{ f1 with memory := σ' }, ?_, rfl, rfl, rfl, hz, hk⟩
+  have hk' : ∀ p, p ∉ r.cells → σ'.cell p = f.memory.cell p := by
+    intro p hp
+    rw [hk p hp]
+    refine havocLocalRegion_cell_out r c.localAllocOracle f.memory fun hmem => hp ?_
+    obtain ⟨hs', hr', hlo, hhi⟩ := hmem
+    have hsz : regionSize r = 8 := rfl
+    rw [hsz] at hhi
+    have hlt : p.offset - r.base.offset < 8 := by omega
+    have hpeq : { r.base with offset := r.base.offset + (p.offset - r.base.offset) * 1 } = p := by
+      cases p with
+      | mk ps pr po =>
+        have : r.base = ⟨r.base.space, r.base.region, r.base.offset⟩ := rfl
+        simp only at hs' hr' hlo ⊢
+        subst hs'; subst hr'
+        congr 1; omega
+    refine ⟨[p.offset - r.base.offset], { r with base := p, axes := [] }, ?_, rfl⟩
+    have hsel : r.select [.point (Int.ofNat (p.offset - r.base.offset))] =
+        .ok { r with base := { r.base with offset := r.base.offset + (p.offset - r.base.offset) * 1 }, axes := [] } := by
+      have hlt' : p.offset - (isInRankAlloc.addr c.cta (c.tid.getD 0) 0).offset < 8 := hlt
+      change Expr.Region.select (k22View c.storage c.cta c.tid isInRankAlloc [8]) _ = _
+      unfold Expr.Region.select k22View Expr.denseAxes
+      simp [hlt', Expr.denseAxes, bind, Except.bind, pure, Except.pure, r, k22View]
+    simp only [List.map, hsel, hpeq]
+  refine ⟨{ f1 with memory := σ' }, ?_, rfl, rfl, rfl, hz, hk'⟩
   rw [tokA_eq] at hs ⊢
   simp only [List.cons.injEq] at hs
   obtain ⟨rfl, -⟩ := hs
@@ -10182,7 +10234,7 @@ theorem genK22_tokBody_names (c : Worker) (lib : Ops.Library) (hctx : c.allocs =
     · have hfind : c.allocs.find? (·.name == `is_in_rank) = some isInRankAlloc := by
         rw [hctx]; rfl
       simp only [stmtFx, hfind] at hg
-      obtain ⟨r, rfl, -⟩ := allocate_eq c f g isInRankAlloc hg
+      obtain ⟨r, _σ', rfl, -⟩ := allocate_eq c f g isInRankAlloc hg
       exact ⟨fun n hn => lookup_cons_ne hn, rfl⟩
     · obtain ⟨hn, -, hfl⟩ := invoke_fields c _ _ hg
       exact ⟨fun n _ => by rw [hn], hfl⟩
@@ -13161,7 +13213,7 @@ theorem genK22_dl88_bounded (c : Worker) (lib : Ops.Library) (hctx : c.allocs = 
   have hfind : c.allocs.find? (·.name == `tokens_per_expert_per_thread) = some expShAlloc := by
     rw [hctx]; rfl
   have hfx : stmtFx c dl88 lib = allocFx c expShAlloc := by
-    simp only [dl88_eq, stmtFx, hfind]
+    simp only [dl88_eq, stmtFx, hfind, expShAlloc]; exact allocFx_shared_false ..
   intro f hf
   refine ⟨by rw [hfx]; exact fun _ h => h.elim, by rw [hfx]; exact fun _ h => h.elim, fun g hg => ?_⟩
   rw [genK22_dl88_ok c lib hctx f hk] at hg
@@ -13219,7 +13271,7 @@ theorem k22RankArm2_walkAt (ctx : Worker) (chk : List Statement → Expr.Frame �
   have hfind : ctx.allocs.find? (·.name == `tokens_per_rank_per_thread) = some rankShAlloc := by
     rw [hctx]; rfl
   have hfx : stmtFx ctx dl119 lib = allocFx ctx rankShAlloc := by
-    simp only [dl119, stmtFx, hfind]
+    simp only [dl119, stmtFx, hfind, rankShAlloc]; exact allocFx_shared_false ..
   simp only [Nested.walkL]
   rw [walkS_plain ctx [] chk lib (s := dl119) (by decide +kernel),
     walkS_plain ctx [] chk lib (s := dl120Stmt) (by decide +kernel)]
@@ -13862,7 +13914,7 @@ theorem genK22C_expHead_fp (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
   have hfind : ctx.allocs.find? (·.name == `tokens_per_expert_per_thread) = some expShAlloc := by
     rw [hctx]; rfl
   have hfx : stmtFx ctx dl88 lib = allocFx ctx expShAlloc := by
-    simp only [dl88_eq, stmtFx, hfind]
+    simp only [dl88_eq, stmtFx, hfind, expShAlloc]; exact allocFx_shared_false ..
   -- the clear `DL:89` right after `DL:88`: row `tx`, no reads, names kept
   have h89 : ∀ f3 : Expr.Frame, f3.names.lookup `tokens_per_expert_per_thread = some (.region rsh) →
       FxAt (stmtFx ctx dl89 lib) f3 W localCells ∧
