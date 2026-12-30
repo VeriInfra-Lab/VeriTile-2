@@ -3,31 +3,35 @@ import VeriTile.TileLang.Scale.MultimemCutMeta
 import VeriTile.Dist.Meta.PrintTrustAssumptions
 
 /-! UNSIGNED (#2596). End-to-end positive witnesses and fail-closed negative controls for the
-strictly additive `T.multimem_ld_reduce` and `T.multimem_st` cursor cuts
-(`VeriTile.TileLang.Scale.MultimemCut`, `VeriTile.TileLang.Scale.MultimemCutMeta`), leaving
-every existing `VeriTile/` module untouched.
+strictly additive `T.multimem_st` cursor cut and universal fail-closed refusal of
+`T.multimem_ld_reduce` (`VeriTile.TileLang.Scale.MultimemCut`,
+`VeriTile.TileLang.Scale.MultimemCutMeta`), leaving every existing `VeriTile/` module untouched.
 
 Coverage:
-- **Positive witnesses (`T.multimem_ld_reduce`, exact `oneShotProgram` call shape):**
-  1. Verbatim `T.multimem_ld_reduce(mcast_buf[bx * block_N : (bx + 1) * block_N], acc,
-     reduce_op=T.MultimemReduceOp.ADD)` across `W = 2` and `W = 3` ranks (both `.bf16`
-     exact-`WithBot ℝ` symbolic real inputs and `.int` int32 inputs), proving exact W1 plain
-     replica loads across all ranks `0 .. W - 1`, exact reduced store value into `acc`, and
-     clean resumption of the trailing statement with reserved bindings cleared.
-- **Positive witnesses (`T.multimem_st`, exact `twoShotProgram` call shape):**
-  2. Verbatim `T.multimem_st(acc, mcast_buf[offset : offset + block_N])` across `W = 2` and
-     `W = 3` ranks, proving exact local plain load from `acc` and W1 plain broadcast stores to
-     every replica `0 .. W - 1`, plus clean resumption.
-- **Program-layer & metatheorem witnesses:**
-  3. `Cursor.programWithMultimem` (stepping local `T.alloc_fragment` prefix + cutting at
-     `T.multimem_ld_reduce`), `Nested.programWithMultimem` (branch-nested multimem), and
-     `Unroll.programWithMultimem` (`T.serial`-loop-nested multimem), plus `FootprintSound`,
-     no-`SyncEdge`, and frozen-program agreement instantiations.
-- **Negative controls (exact fail-closed refusal strings):**
-  4. Non-`ADD` reduce ops (`T.MultimemReduceOp.MAX`, `MIN`, `NONE`, `"MAX"`, `"MIN"`, unknown);
-  5. Shared / local / foreign-rank non-global multimem operands;
-  6. Dtype mismatch, shape mismatch, wrong arity, and empty slice;
-  7. `numRanks = 0` and missing world size. -/
+- **Positive CTA witnesses (`T.multimem_st` on the three pin-admissible dtypes only):**
+  1. `T.multimem_st(acc, mcast_buf[offset : offset + block_N])` across `W = 2` and `W = 3` ranks
+     on `.bf16`, `.fp16`, and `.fp32` (symbolic `u, v : ℝ`, pure typed bit-copy with zero
+     arithmetic), proving exact local plain loads from `acc`, exact W1 plain broadcast stores to
+     every replica `0 .. W - 1`, and clean resumption with reserved bindings cleared.
+- **Positive multi-thread ownership witnesses (`src/op/multimem.cc:311-341`):**
+  2. Disjoint per-thread element ownership across `B = 2` threads on a 4-element `.bf16` slice
+     (thread 0 owns `[0, 1]`, thread 1 owns `[2, 3]`) and a 4-element `.fp32` slice (thread 0 owns
+     `[0, 2]`, thread 1 owns `[1, 3]`).
+- **Program-layer & metatheorem witnesses (concrete, zero open premises):**
+  3. `Cursor.programWithMultimem` (local `T.alloc_fragment` prefix + `T.multimem_st` cut),
+     `Nested.programWithMultimem` (branch-nested `T.multimem_st`), `Unroll.programWithMultimem`
+     (`T.serial`-loop-nested `T.multimem_st`), concrete `FootprintSound` across all three layers,
+     concrete frozen-program agreement instantiations across `Cursor`, `Nested`, and `Unroll`, and
+     W1 no-`SyncEdge`.
+- **Fail-closed negative controls (exact refusal strings):**
+  4. Universal refusal of `T.multimem_ld_reduce` (`.bf16` `oneShot` shape, `.int`, `.fp32`, and
+     non-`ADD` reduce ops);
+  5. Unsupported dtypes on `T.multimem_st` (`.int`, `.real`, `.bool`, `.f8e4`, `.f8e5`);
+  6. Thread-ownership controls including the thread-0 vs thread-5 probe on a 2-element `.bf16`
+     slice (`thread 0` succeeds with `load acc[0]`, `thread 5` is refused with no owned element),
+     missing `#block_threads`, `t ≥ B`, non-multiple vector count, and `.group`/`.rank` agents;
+  7. Non-global destination, foreign-rank operand, dtype/shape/arity mismatch, empty slice, and
+     zero/missing world size. -/
 
 namespace VeriTile.Tests.TileScaleCursorMultimem
 open Lean VeriTile.Dist VeriTile.TileLang VeriTile.TileLang.Exec VeriTile.TileLang.Scale
@@ -57,14 +61,17 @@ private def sharedBuf (r bx : Nat) (name : String) (shape : List Nat) (dtype : T
     Expr.Scalar :=
   .region ⟨⟨.shared (cta r bx), ⟨name⟩, 0⟩, Expr.denseAxes shape, dtype, Bool.false⟩
 
-/-- Frame for rank `r` of `W`, CTA `bx`, with `mcast_buf`, `result`, `acc`, `acc4`, `acc_f32`,
-`sh_buf`, `foreign_buf`, and scalar `offset`. -/
+/-- Frame for rank `r` of `W`, CTA `bx`, with `mcast_buf`, `result`, `acc`, `acc4`, `acc3`,
+`acc_f32`, `sh_buf`, `foreign_buf`, scalar `offset`, and optional `#block_threads`. -/
 def testFrame (W r bx : Nat) (dtype : TileDType) (offsetVal : Nat := 2)
-    (includeRanks : Bool := Bool.true) : Expr.Frame :=
+    (includeRanks : Bool := Bool.true) (blockThreads : Option Nat := none) : Expr.Frame :=
   { memory := .single default
-    fixed := [`bx, `offset, `mcast_buf, `result, `acc]
+    fixed := [`bx, `offset, `mcast_buf, `result, `acc, `acc4, `acc3]
     floats := none
     names := (if includeRanks then [(MemCut.ranksName, Expr.Scalar.integer W)] else []) ++
+      (match blockThreads with
+       | some B => [(SyncCut.threadsName, Expr.Scalar.integer B)]
+       | none => []) ++
       [(`bx, .integer bx),
        (`offset, .integer offsetVal),
        (`mcast_buf, globalBuf r "mcast_buf" [12] dtype),
@@ -72,16 +79,17 @@ def testFrame (W r bx : Nat) (dtype : TileDType) (offsetVal : Nat := 2)
        (`foreign_buf, globalBuf (r + 1) "mcast_buf" [12] dtype),
        (`acc, fragBuf r bx "acc" [2] dtype),
        (`acc4, fragBuf r bx "acc4" [4] dtype),
+       (`acc3, fragBuf r bx "acc3" [3] dtype),
        (`acc_f32, fragBuf r bx "acc_f32" [2] .fp32),
        (`sh_buf, sharedBuf r bx "sh_buf" [2] dtype)] }
 
-/-- Verbatim `oneShotProgram` slice `bx * block_N : (bx + 1) * block_N`. -/
+/-- Slice `bx * block_N : (bx + 1) * block_N` (modeled on `oneShot` in `Kernels.lean`). -/
 def oneShotSlice (blockN : Nat) : Index :=
   .slice
     (some (.binary .mul (.ident `bx) (.integer blockN)))
     (some (.binary .mul (.binary .add (.ident `bx) (.integer 1)) (.integer blockN)))
 
-/-- Verbatim `oneShotProgram` `T.multimem_ld_reduce` call shape (`Kernels.lean:58-62`). -/
+/-- `T.multimem_ld_reduce` call shape (modeled on `oneShot` in `Kernels.lean:58-62`). -/
 def oneShotLdReduce (blockN : Nat) (op : Value := .ident `T.MultimemReduceOp.ADD) : Statement :=
   .invoke `T.multimem_ld_reduce [
     .pos (.index `mcast_buf [oneShotSlice blockN]),
@@ -89,26 +97,23 @@ def oneShotLdReduce (blockN : Nat) (op : Value := .ident `T.MultimemReduceOp.ADD
     .keyword `reduce_op op
   ]
 
-/-- Verbatim `twoShotProgram` slice `offset : offset + block_N`. -/
+/-- Slice `offset : offset + block_N` (modeled on `twoShot` in `Kernels.lean`). -/
 def twoShotSlice (blockN : Nat) : Index :=
   .slice
     (some (.ident `offset))
     (some (.binary .add (.ident `offset) (.integer blockN)))
 
-/-- Verbatim `twoShotProgram` `T.multimem_st` call shape (`Kernels.lean:87`). -/
-def twoShotSt (blockN : Nat) : Statement :=
+/-- `T.multimem_st` call shape (modeled on `twoShot` in `Kernels.lean:87`). -/
+def twoShotSt (blockN : Nat) (srcName : Name := `acc) : Statement :=
   .invoke `T.multimem_st [
-    .pos (.ident `acc),
+    .pos (.ident srcName),
     .pos (.index `mcast_buf [twoShotSlice blockN])
   ]
 
-/-- Verbatim `oneShotProgram` local `T.alloc_fragment` and `T.copy` tail. -/
-def oneShotAllocAcc (blockN : Nat) : Statement :=
+/-- Local `T.alloc_fragment` allocating `acc` with dtype `T.bfloat16`. -/
+def allocAccBf16 (blockN : Nat) : Statement :=
   .assign (.variable `acc)
     (.call `T.alloc_fragment [.pos (.tuple [.integer blockN]), .pos (.ident `T.bfloat16)])
-
-def oneShotCopyTail (blockN : Nat) : Statement :=
-  .invoke `T.copy [.pos (.ident `acc), .pos (.index `result [oneShotSlice blockN])]
 
 def z1 : Statement := .assign (.variable `z) (.integer 1)
 
@@ -129,87 +134,31 @@ noncomputable def trace (w : Worker) : List (List (Option MemCell)) → Cursor �
       | .error _ => ([(e, d)], none)
     | _ => ([], none)
 
-def iCell (i : Int) : Option MemCell := some (.of .int i)
 def bfCell (x : ℝ) : Option MemCell := some (.of .bf16 (some x))
+def fp16Cell (x : ℝ) : Option MemCell := some (.of .fp16 (some x))
+def fp32Cell (x : ℝ) : Option MemCell := some (.of .fp32 (some x))
 
-/-! ## 1. Positive Witnesses: Verbatim `oneShotProgram` `T.multimem_ld_reduce` (`W = 2`, `W = 3`) -/
+/-! ## 1. Positive CTA Witnesses: `T.multimem_st` on `.bf16`, `.fp16`, `.fp32` (`W = 2`, `W = 3`) -/
 
-/-- `W = 2`, `bx = 1`, `block_N = 2` (slice `[2 : 4]`): exact 2-rank W1 plain loads for both
-elements and exact int32 reduced stores into `acc[0]`, `acc[1]`, then resumes at `T.copy`. -/
-theorem ld_reduce_oneShot_w2_int :
-    trace (ctaWorker 0 1)
-        [[iCell 10], [iCell 25], [],
-         [iCell (-3)], [iCell 8], []]
-        (Cursor.start (testFrame 2 0 1 .int) [oneShotLdReduce 2, oneShotCopyTail 2]) =
-      ([(.access .load ⟨.global 0, ⟨"mcast_buf"⟩, 2⟩ .plain, .noValue),
-        (.access .load ⟨.global 1, ⟨"mcast_buf"⟩, 2⟩ .plain, .noValue),
-        (.access .store ⟨.fragment (cta 0 1), ⟨"acc"⟩, 0⟩ .plain, .store (.of .int 35)),
-        (.access .load ⟨.global 0, ⟨"mcast_buf"⟩, 3⟩ .plain, .noValue),
-        (.access .load ⟨.global 1, ⟨"mcast_buf"⟩, 3⟩ .plain, .noValue),
-        (.access .store ⟨.fragment (cta 0 1), ⟨"acc"⟩, 1⟩ .plain, .store (.of .int 5))],
-       some ([oneShotCopyTail 2], Bool.false)) := by
-  rfl'
-
-/-- `W = 3`, `bx = 1`, `block_N = 2` (slice `[2 : 4]`): exact 3-rank W1 plain loads across
-ranks `0, 1, 2` and exact int32 reduced stores into `acc[0]`, `acc[1]`, then resumes at `T.copy`. -/
-theorem ld_reduce_oneShot_w3_int :
-    trace (ctaWorker 1 1)
-        [[iCell 4], [iCell 7], [iCell 9], [],
-         [iCell 100], [iCell (-40)], [iCell 15], []]
-        (Cursor.start (testFrame 3 1 1 .int) [oneShotLdReduce 2, oneShotCopyTail 2]) =
-      ([(.access .load ⟨.global 0, ⟨"mcast_buf"⟩, 2⟩ .plain, .noValue),
-        (.access .load ⟨.global 1, ⟨"mcast_buf"⟩, 2⟩ .plain, .noValue),
-        (.access .load ⟨.global 2, ⟨"mcast_buf"⟩, 2⟩ .plain, .noValue),
-        (.access .store ⟨.fragment (cta 1 1), ⟨"acc"⟩, 0⟩ .plain, .store (.of .int 20)),
-        (.access .load ⟨.global 0, ⟨"mcast_buf"⟩, 3⟩ .plain, .noValue),
-        (.access .load ⟨.global 1, ⟨"mcast_buf"⟩, 3⟩ .plain, .noValue),
-        (.access .load ⟨.global 2, ⟨"mcast_buf"⟩, 3⟩ .plain, .noValue),
-        (.access .store ⟨.fragment (cta 1 1), ⟨"acc"⟩, 1⟩ .plain, .store (.of .int 75))],
-       some ([oneShotCopyTail 2], Bool.false)) := by
-  rfl'
-
-/-- `W = 3`, `.bf16` verbatim `oneShotProgram` call shape (`block_N = 2`, `bx = 1`) for
-symbolic real inputs `x0, x1, x2, y0, y1, y2 : ℝ`: exact W1 plain loads across ranks `0, 1, 2`
-and exact `WithBot ℝ` sums `(x0 + x1) + x2` and `(y0 + y1) + y2` stored into `acc`. -/
-theorem ld_reduce_oneShot_w3_bf16 (x0 x1 x2 y0 y1 y2 : ℝ) :
-    trace (ctaWorker 0 1)
-        [[bfCell x0], [bfCell x1], [bfCell x2], [],
-         [bfCell y0], [bfCell y1], [bfCell y2], []]
-        (Cursor.start (testFrame 3 0 1 .bf16) [oneShotLdReduce 2, oneShotCopyTail 2]) =
-      ([(.access .load ⟨.global 0, ⟨"mcast_buf"⟩, 2⟩ .plain, .noValue),
-        (.access .load ⟨.global 1, ⟨"mcast_buf"⟩, 2⟩ .plain, .noValue),
-        (.access .load ⟨.global 2, ⟨"mcast_buf"⟩, 2⟩ .plain, .noValue),
-        (.access .store ⟨.fragment (cta 0 1), ⟨"acc"⟩, 0⟩ .plain,
-          .store (.of .bf16 (some ((x0 + x1) + x2)))),
-        (.access .load ⟨.global 0, ⟨"mcast_buf"⟩, 3⟩ .plain, .noValue),
-        (.access .load ⟨.global 1, ⟨"mcast_buf"⟩, 3⟩ .plain, .noValue),
-        (.access .load ⟨.global 2, ⟨"mcast_buf"⟩, 3⟩ .plain, .noValue),
-        (.access .store ⟨.fragment (cta 0 1), ⟨"acc"⟩, 1⟩ .plain,
-          .store (.of .bf16 (some ((y0 + y1) + y2))))],
-       some ([oneShotCopyTail 2], Bool.false)) := by
-  rfl'
-
-/-! ## 2. Positive Witnesses: Verbatim `twoShotProgram` `T.multimem_st` (`W = 2`, `W = 3`) -/
-
-/-- `W = 2`, `offset = 4`, `block_N = 2` (slice `[4 : 6]`): exact local plain load from `acc`
-and W1 plain broadcast stores to ranks `0, 1`, resuming at `z = 1`. -/
-theorem st_twoShot_w2_int :
+/-- `W = 2`, `offset = 4`, `block_N = 2`, `.bf16` symbolic values `u, v : ℝ`: exact local plain
+loads from `acc[0..1]` and W1 plain broadcast stores to ranks `0, 1`, resuming cleanly at `z = 1`. -/
+theorem st_w2_bf16 (u v : ℝ) :
     trace (ctaWorker 0 0)
-        [[iCell 42], [], [],
-         [iCell (-7)], [], []]
-        (Cursor.start (testFrame 2 0 0 .int 4) [twoShotSt 2, z1]) =
+        [[bfCell u], [], [],
+         [bfCell v], [], []]
+        (Cursor.start (testFrame 2 0 0 .bf16 4) [twoShotSt 2, z1]) =
       ([(.access .load ⟨.fragment (cta 0 0), ⟨"acc"⟩, 0⟩ .plain, .noValue),
-        (.access .store ⟨.global 0, ⟨"mcast_buf"⟩, 4⟩ .plain, .store (.of .int 42)),
-        (.access .store ⟨.global 1, ⟨"mcast_buf"⟩, 4⟩ .plain, .store (.of .int 42)),
+        (.access .store ⟨.global 0, ⟨"mcast_buf"⟩, 4⟩ .plain, .store (.of .bf16 (some u))),
+        (.access .store ⟨.global 1, ⟨"mcast_buf"⟩, 4⟩ .plain, .store (.of .bf16 (some u))),
         (.access .load ⟨.fragment (cta 0 0), ⟨"acc"⟩, 1⟩ .plain, .noValue),
-        (.access .store ⟨.global 0, ⟨"mcast_buf"⟩, 5⟩ .plain, .store (.of .int (-7))),
-        (.access .store ⟨.global 1, ⟨"mcast_buf"⟩, 5⟩ .plain, .store (.of .int (-7)))],
+        (.access .store ⟨.global 0, ⟨"mcast_buf"⟩, 5⟩ .plain, .store (.of .bf16 (some v))),
+        (.access .store ⟨.global 1, ⟨"mcast_buf"⟩, 5⟩ .plain, .store (.of .bf16 (some v)))],
        some ([z1], Bool.false)) := by
   rfl'
 
-/-- `W = 3`, `offset = 4`, `block_N = 2`, `.bf16` symbolic real inputs `u, v : ℝ`: exact local
-plain loads from `acc[0..1]` and W1 plain broadcast stores to every rank `0, 1, 2`. -/
-theorem st_twoShot_w3_bf16 (u v : ℝ) :
+/-- `W = 3`, `offset = 4`, `block_N = 2`, `.bf16` symbolic values `u, v : ℝ`: exact local plain
+loads from `acc[0..1]` and W1 plain broadcast stores to every rank `0, 1, 2`. -/
+theorem st_w3_bf16 (u v : ℝ) :
     trace (ctaWorker 2 0)
         [[bfCell u], [], [], [],
          [bfCell v], [], [], []]
@@ -225,95 +174,219 @@ theorem st_twoShot_w3_bf16 (u v : ℝ) :
        some ([z1], Bool.false)) := by
   rfl'
 
-/-! ## 3. `Cursor`, `Nested`, and `Unroll` Program Witnesses + `FootprintSound` + No-`SyncEdge` -/
+/-- `W = 2`, `offset = 4`, `block_N = 2`, `.fp16` symbolic values `u, v : ℝ`: pure typed bit-copy
+broadcast across ranks `0, 1`. -/
+theorem st_w2_fp16 (u v : ℝ) :
+    trace (ctaWorker 1 0)
+        [[fp16Cell u], [], [],
+         [fp16Cell v], [], []]
+        (Cursor.start (testFrame 2 1 0 .fp16 4) [twoShotSt 2, z1]) =
+      ([(.access .load ⟨.fragment (cta 1 0), ⟨"acc"⟩, 0⟩ .plain, .noValue),
+        (.access .store ⟨.global 0, ⟨"mcast_buf"⟩, 4⟩ .plain, .store (.of .fp16 (some u))),
+        (.access .store ⟨.global 1, ⟨"mcast_buf"⟩, 4⟩ .plain, .store (.of .fp16 (some u))),
+        (.access .load ⟨.fragment (cta 1 0), ⟨"acc"⟩, 1⟩ .plain, .noValue),
+        (.access .store ⟨.global 0, ⟨"mcast_buf"⟩, 5⟩ .plain, .store (.of .fp16 (some v))),
+        (.access .store ⟨.global 1, ⟨"mcast_buf"⟩, 5⟩ .plain, .store (.of .fp16 (some v)))],
+       some ([z1], Bool.false)) := by
+  rfl'
+
+/-- `W = 2`, `offset = 4`, `block_N = 2`, `.fp32` symbolic values `u, v : ℝ`: pure typed bit-copy
+broadcast across ranks `0, 1`. -/
+theorem st_w2_fp32 (u v : ℝ) :
+    trace (ctaWorker 0 0)
+        [[fp32Cell u], [], [],
+         [fp32Cell v], [], []]
+        (Cursor.start (testFrame 2 0 0 .fp32 4) [twoShotSt 2, z1]) =
+      ([(.access .load ⟨.fragment (cta 0 0), ⟨"acc"⟩, 0⟩ .plain, .noValue),
+        (.access .store ⟨.global 0, ⟨"mcast_buf"⟩, 4⟩ .plain, .store (.of .fp32 (some u))),
+        (.access .store ⟨.global 1, ⟨"mcast_buf"⟩, 4⟩ .plain, .store (.of .fp32 (some u))),
+        (.access .load ⟨.fragment (cta 0 0), ⟨"acc"⟩, 1⟩ .plain, .noValue),
+        (.access .store ⟨.global 0, ⟨"mcast_buf"⟩, 5⟩ .plain, .store (.of .fp32 (some v))),
+        (.access .store ⟨.global 1, ⟨"mcast_buf"⟩, 5⟩ .plain, .store (.of .fp32 (some v)))],
+       some ([z1], Bool.false)) := by
+  rfl'
+
+/-! ## 2. Positive Multi-Thread Ownership Witnesses (`src/op/multimem.cc:311-341`) -/
+
+/-- `W = 2`, `B = 2` threads, `4` `.bf16` elements (`2` `bf16x2` pairs): thread 0 owns `[0, 1]`
+and thread 1 owns `[2, 3]` (strictly disjoint, one owner per element). -/
+theorem st_thread_bf16_disjoint (u0 u1 u2 u3 : ℝ) :
+    let f := testFrame 2 0 0 .bf16 4 Bool.true (some 2)
+    trace (threadWorker 0 0 0) [[bfCell u0], [], [], [bfCell u1], [], []]
+        (Cursor.start f [twoShotSt 4 `acc4, z1]) =
+      ([(.access .load ⟨.fragment (cta 0 0), ⟨"acc4"⟩, 0⟩ .plain, .noValue),
+        (.access .store ⟨.global 0, ⟨"mcast_buf"⟩, 4⟩ .plain, .store (.of .bf16 (some u0))),
+        (.access .store ⟨.global 1, ⟨"mcast_buf"⟩, 4⟩ .plain, .store (.of .bf16 (some u0))),
+        (.access .load ⟨.fragment (cta 0 0), ⟨"acc4"⟩, 1⟩ .plain, .noValue),
+        (.access .store ⟨.global 0, ⟨"mcast_buf"⟩, 5⟩ .plain, .store (.of .bf16 (some u1))),
+        (.access .store ⟨.global 1, ⟨"mcast_buf"⟩, 5⟩ .plain, .store (.of .bf16 (some u1)))],
+       some ([z1], Bool.false)) ∧
+    trace (threadWorker 0 0 1) [[bfCell u2], [], [], [bfCell u3], [], []]
+        (Cursor.start f [twoShotSt 4 `acc4, z1]) =
+      ([(.access .load ⟨.fragment (cta 0 0), ⟨"acc4"⟩, 2⟩ .plain, .noValue),
+        (.access .store ⟨.global 0, ⟨"mcast_buf"⟩, 6⟩ .plain, .store (.of .bf16 (some u2))),
+        (.access .store ⟨.global 1, ⟨"mcast_buf"⟩, 6⟩ .plain, .store (.of .bf16 (some u2))),
+        (.access .load ⟨.fragment (cta 0 0), ⟨"acc4"⟩, 3⟩ .plain, .noValue),
+        (.access .store ⟨.global 0, ⟨"mcast_buf"⟩, 7⟩ .plain, .store (.of .bf16 (some u3))),
+        (.access .store ⟨.global 1, ⟨"mcast_buf"⟩, 7⟩ .plain, .store (.of .bf16 (some u3)))],
+       some ([z1], Bool.false)) := by
+  refine ⟨by rfl', by rfl'⟩
+
+/-- `W = 2`, `B = 2` threads, `4` `.fp32` elements (`vecElems = 1`): thread 0 owns `[0, 2]` and
+thread 1 owns `[1, 3]` (strictly disjoint, one owner per element). -/
+theorem st_thread_fp32_disjoint (u0 u1 u2 u3 : ℝ) :
+    let f := testFrame 2 0 0 .fp32 4 Bool.true (some 2)
+    trace (threadWorker 0 0 0) [[fp32Cell u0], [], [], [fp32Cell u2], [], []]
+        (Cursor.start f [twoShotSt 4 `acc4, z1]) =
+      ([(.access .load ⟨.fragment (cta 0 0), ⟨"acc4"⟩, 0⟩ .plain, .noValue),
+        (.access .store ⟨.global 0, ⟨"mcast_buf"⟩, 4⟩ .plain, .store (.of .fp32 (some u0))),
+        (.access .store ⟨.global 1, ⟨"mcast_buf"⟩, 4⟩ .plain, .store (.of .fp32 (some u0))),
+        (.access .load ⟨.fragment (cta 0 0), ⟨"acc4"⟩, 2⟩ .plain, .noValue),
+        (.access .store ⟨.global 0, ⟨"mcast_buf"⟩, 6⟩ .plain, .store (.of .fp32 (some u2))),
+        (.access .store ⟨.global 1, ⟨"mcast_buf"⟩, 6⟩ .plain, .store (.of .fp32 (some u2)))],
+       some ([z1], Bool.false)) ∧
+    trace (threadWorker 0 0 1) [[fp32Cell u1], [], [], [fp32Cell u3], [], []]
+        (Cursor.start f [twoShotSt 4 `acc4, z1]) =
+      ([(.access .load ⟨.fragment (cta 0 0), ⟨"acc4"⟩, 1⟩ .plain, .noValue),
+        (.access .store ⟨.global 0, ⟨"mcast_buf"⟩, 5⟩ .plain, .store (.of .fp32 (some u1))),
+        (.access .store ⟨.global 1, ⟨"mcast_buf"⟩, 5⟩ .plain, .store (.of .fp32 (some u1))),
+        (.access .load ⟨.fragment (cta 0 0), ⟨"acc4"⟩, 3⟩ .plain, .noValue),
+        (.access .store ⟨.global 0, ⟨"mcast_buf"⟩, 7⟩ .plain, .store (.of .fp32 (some u3))),
+        (.access .store ⟨.global 1, ⟨"mcast_buf"⟩, 7⟩ .plain, .store (.of .fp32 (some u3)))],
+       some ([z1], Bool.false)) := by
+  refine ⟨by rfl', by rfl'⟩
+
+/-! ## 3. `Cursor`, `Nested`, and `Unroll` Program Witnesses + Concrete Metatheorems -/
 
 private def headEmission : Next (Except String Cursor) → Option (Agent × Event × AccessValue)
   | .emitGroup ⟨a, e, d⟩ [] _ => some (a, e, d)
   | _ => none
 
-/-- `Cursor.programWithMultimem` runs verbatim `oneShotProgram`'s local `T.alloc_fragment` prefix
-and cuts at `T.multimem_ld_reduce` (emitting replica 0's W1 plain load), whereas frozen
-`Cursor.program` refuses the same cut. -/
-theorem cursor_programWithMultimem_oneShot :
+/-- `Cursor.programWithMultimem` runs a local `T.alloc_fragment` prefix (`.bf16`) and cuts at
+`T.multimem_st` (emitting the plain load of `acc[0]`). -/
+theorem cursor_programWithMultimem_st :
     let w := ctaWorker 0 1 [⟨`acc, .fragment (.tuple [.integer 2]) (.ident `T.bfloat16)⟩]
     let f0 : Expr.Frame :=
       { memory := .single default
-        fixed := [`bx, `mcast_buf, `result]
+        fixed := [`offset, `mcast_buf]
         floats := none
         names := [(MemCut.ranksName, .integer 3),
-                  (`bx, .integer 1),
-                  (`mcast_buf, globalBuf 0 "mcast_buf" [12] .bf16),
-                  (`result, globalBuf 0 "result" [12] .bf16)] }
-    let p0 := Cursor.start f0 [oneShotAllocAcc 2, oneShotLdReduce 2, oneShotCopyTail 2]
+                  (`offset, .integer 4),
+                  (`mcast_buf, globalBuf 0 "mcast_buf" [12] .bf16)] }
+    let p0 := Cursor.start f0 [allocAccBf16 2, twoShotSt 2, z1]
     headEmission ((Cursor.programWithMultimem w layout).next (.ok p0) (.single default)) =
-      some (.cta (cta 0 1), .access .load ⟨.global 0, ⟨"mcast_buf"⟩, 2⟩ .plain, .noValue) := by
+      some (.cta (cta 0 1), .access .load ⟨.fragment (cta 0 1), ⟨"acc"⟩, 0⟩ .plain, .noValue) := by
   rfl'
 
-/-- Branch-nested `T.multimem_ld_reduce` and `T.multimem_st` resolve through
-`Nested.programWithMultimem`. -/
+/-- Branch-nested `T.multimem_st` (`.bf16`) resolves through `Nested.programWithMultimem`. -/
 theorem nested_programWithMultimem_branch :
     headEmission ((Nested.programWithMultimem (ctaWorker 0 1) layout).next
-        (.ok (Cursor.start (testFrame 3 0 1 .int)
-          [.branch (.boolean Bool.true) [oneShotLdReduce 2] []]))
-        (.single default)) =
-      some (.cta (cta 0 1), .access .load ⟨.global 0, ⟨"mcast_buf"⟩, 2⟩ .plain, .noValue) ∧
-    headEmission ((Nested.programWithMultimem (ctaWorker 0 1) layout).next
-        (.ok (Cursor.start (testFrame 3 0 1 .int 4)
+        (.ok (Cursor.start (testFrame 3 0 1 .bf16 4)
           [.branch (.boolean Bool.false) [] [twoShotSt 2]]))
         (.single default)) =
       some (.cta (cta 0 1), .access .load ⟨.fragment (cta 0 1), ⟨"acc"⟩, 0⟩ .plain, .noValue) := by
-  refine ⟨by rfl', by rfl'⟩
+  rfl'
 
-/-- `T.serial`-loop-nested `T.multimem_ld_reduce` and `T.multimem_st` resolve through
+/-- `T.serial`-loop-nested `T.multimem_st` (`.bf16`) resolves through
 `Unroll.programWithMultimem`. -/
 theorem unroll_programWithMultimem_loop :
-    let loopLd : Statement := .loop [`i] `T.serial [.pos (.integer 1)] [oneShotLdReduce 2]
     let loopSt : Statement := .loop [`i] `T.serial [.pos (.integer 1)] [twoShotSt 2]
     headEmission ((Unroll.programWithMultimem (ctaWorker 0 1) layout).next
-        (.ok (Cursor.start (testFrame 3 0 1 .int) [loopLd])) (.single default)) =
-      some (.cta (cta 0 1), .access .load ⟨.global 0, ⟨"mcast_buf"⟩, 2⟩ .plain, .noValue) ∧
-    headEmission ((Unroll.programWithMultimem (ctaWorker 0 1) layout).next
-        (.ok (Cursor.start (testFrame 3 0 1 .int 4) [loopSt])) (.single default)) =
+        (.ok (Cursor.start (testFrame 3 0 1 .bf16 4) [loopSt])) (.single default)) =
       some (.cta (cta 0 1), .access .load ⟨.fragment (cta 0 1), ⟨"acc"⟩, 0⟩ .plain, .noValue) := by
-  refine ⟨by rfl', by rfl'⟩
+  rfl'
 
-/-- `FootprintSound` instantiations across all three layers (`Cursor`, `Nested`, `Unroll`). -/
-theorem programWithMultimem_footprintSound (r bx : Nat) (pc : Except String Cursor)
-    (hs : ∀ p, pc = .ok p → Expr.Scoped (ctaWorker r bx).agent p.names) :
-    ((Cursor.programWithMultimem (ctaWorker r bx) layout).segment pc).FootprintSound ∧
-    ((Nested.programWithMultimem (ctaWorker r bx) layout).segment pc).FootprintSound ∧
-    ((Unroll.programWithMultimem (ctaWorker r bx) layout).segment pc).FootprintSound := by
-  have ha : AllocsScoped (ctaWorker r bx) := fun _ h => by cases h
-  have hk := contractsSound (ctaWorker r bx)
-  exact ⟨Cursor.programWithMultimem_sound_lib hk ha layout pc hs,
-         Nested.programWithMultimem_sound_lib hk ha layout pc hs,
-         Unroll.programWithMultimem_sound_lib hk ha layout pc hs⟩
+/-- Concrete scoped frame on rank `0`, CTA `1` for zero-premise `FootprintSound` instantiation. -/
+def scopedFrame : Expr.Frame :=
+  { memory := .single default
+    fixed := [`offset, `mcast_buf, `acc]
+    floats := none
+    names := [(MemCut.ranksName, .integer 3),
+              (`offset, .integer 4),
+              (`mcast_buf, globalBuf 0 "mcast_buf" [12] .bf16),
+              (`acc, fragBuf 0 1 "acc" [2] .bf16)] }
 
-/-- No-`SyncEdge` witness instantiated directly on `oneShotLdReduce` and `twoShotSt` emissions. -/
-theorem multimem_witness_no_syncEdge (reach : ShmemReach) (qAddr : Addr) (other : Agent × Event) :
+private theorem scopedFrame_scoped :
+    Expr.Scoped (ctaWorker 0 1).agent scopedFrame.names := by
+  intro n r hm
+  simp only [scopedFrame, globalBuf, fragBuf, List.mem_cons, List.not_mem_nil, or_false,
+    Prod.mk.injEq, reduceCtorEq, and_false, false_or, Expr.Scalar.region.injEq] at hm
+  rcases hm with ⟨-, rfl⟩ | ⟨-, rfl⟩ <;> decide
+
+/-- Concrete `FootprintSound` instantiation across all three layers (`Cursor`, `Nested`, `Unroll`)
+with `Expr.Scoped` discharged concretely (zero open premises). -/
+theorem programWithMultimem_footprintSound :
+    let p := Cursor.start scopedFrame [twoShotSt 2, z1]
+    ((Cursor.programWithMultimem (ctaWorker 0 1) layout).segment (.ok p)).FootprintSound ∧
+    ((Nested.programWithMultimem (ctaWorker 0 1) layout).segment (.ok p)).FootprintSound ∧
+    ((Unroll.programWithMultimem (ctaWorker 0 1) layout).segment (.ok p)).FootprintSound := by
+  have ha : AllocsScoped (ctaWorker 0 1) := fun _ h => by cases h
+  have hk := contractsSound (ctaWorker 0 1)
+  have hs : ∀ p', (Except.ok (Cursor.start scopedFrame [twoShotSt 2, z1]) : Except String Cursor) =
+      .ok p' → Expr.Scoped (ctaWorker 0 1).agent p'.names := by
+    intro p' h
+    cases h
+    exact scopedFrame_scoped
+  exact ⟨Cursor.programWithMultimem_sound_lib hk ha layout _ hs,
+         Nested.programWithMultimem_sound_lib hk ha layout _ hs,
+         Unroll.programWithMultimem_sound_lib hk ha layout _ hs⟩
+
+/-- Concrete frozen-program agreement instantiations calling `Cursor.programWithMultimem_eq_program`,
+`Nested.programWithMultimem_eq_program`, and `Unroll.programWithMultimem_eq_program` on a concrete
+non-multimem body containing plain assignments, a branch, and a `T.serial` loop. -/
+theorem frozen_program_agreement_concrete :
+    let w := ctaWorker 0 1
+    let body : List Statement :=
+      [.branch (.boolean Bool.true) [z1] [],
+       .loop [`i] `T.serial [.pos (.integer 2)] [z1]]
+    let p := Cursor.start scopedFrame body
+    ((Cursor.programWithMultimem w layout).segment (.ok p) =
+        (Cursor.program w layout).segment (.ok p) ∧
+      ∀ σ, (Cursor.programWithMultimem w layout).next (.ok p) σ =
+        (Cursor.program w layout).next (.ok p) σ) ∧
+    ((Nested.programWithMultimem w layout).segment (.ok p) =
+        (Nested.program w layout).segment (.ok p) ∧
+      ∀ σ, (Nested.programWithMultimem w layout).next (.ok p) σ =
+        (Nested.program w layout).next (.ok p) σ) ∧
+    ((Unroll.programWithMultimem w layout).segment (.ok p) =
+        (Unroll.program w layout).segment (.ok p) ∧
+      ∀ σ, (Unroll.programWithMultimem w layout).next (.ok p) σ =
+        (Unroll.program w layout).next (.ok p) σ) := by
+  have hno : MultimemCut.noMultimemList
+      [.branch (.boolean Bool.true) [z1] [],
+       .loop [`i] `T.serial [.pos (.integer 2)] [z1]] :=
+    ⟨⟨⟨trivial, trivial⟩, trivial⟩, ⟨⟨trivial, trivial⟩, trivial⟩⟩
+  exact ⟨Cursor.programWithMultimem_eq_program _ _ _ hno,
+         Nested.programWithMultimem_eq_program _ _ _ hno,
+         Unroll.programWithMultimem_eq_program _ _ _ hno⟩
+
+/-- W1 no-`SyncEdge` witness instantiated directly on `T.multimem_st` load and broadcast replica
+store emissions (`.bf16`). -/
+theorem multimem_st_witness_no_syncEdge (u : ℝ) (reach : ShmemReach) (qAddr : Addr)
+    (other : Agent × Event) :
     ¬ SyncEdge reach qAddr
-        (.cta (cta 0 1), .access .load ⟨.global 0, ⟨"mcast_buf"⟩, 2⟩ .plain) other ∧
+        (.cta (cta 0 1), .access .load ⟨.fragment (cta 0 1), ⟨"acc"⟩, 0⟩ .plain) other ∧
     ¬ SyncEdge reach qAddr other
-        (.cta (cta 0 1), .access .load ⟨.global 0, ⟨"mcast_buf"⟩, 2⟩ .plain) ∧
+        (.cta (cta 0 1), .access .load ⟨.fragment (cta 0 1), ⟨"acc"⟩, 0⟩ .plain) ∧
     ¬ SyncEdge reach qAddr
         (.cta (cta 0 1), .access .store ⟨.global 2, ⟨"mcast_buf"⟩, 4⟩ .plain) other ∧
     ¬ SyncEdge reach qAddr other
         (.cta (cta 0 1), .access .store ⟨.global 2, ⟨"mcast_buf"⟩, 4⟩ .plain) := by
-  have h1 : ∃ k, (Cursor.start (testFrame 3 0 1 .int) []).resolveMultimemLdReduce
-      (oneShotLdReduce 2) (.cta (cta 0 1))
-      [.pos (.index `mcast_buf [oneShotSlice 2]), .pos (.ident `acc),
-       .keyword `reduce_op (.ident `T.MultimemReduceOp.ADD)] =
-      .ok (.emitGroup ⟨.cta (cta 0 1), .access .load ⟨.global 0, ⟨"mcast_buf"⟩, 2⟩ .plain,
+  have h1 : ∃ k, (Cursor.start (testFrame 3 0 1 .bf16 4) []).resolveMultimemSt
+      (twoShotSt 2) (.cta (cta 0 1))
+      [.pos (.ident `acc), .pos (.index `mcast_buf [twoShotSlice 2])] =
+      .ok (.emitGroup ⟨.cta (cta 0 1), .access .load ⟨.fragment (cta 0 1), ⟨"acc"⟩, 0⟩ .plain,
         .noValue⟩ [] k) := by
     exact ⟨_, by rfl'⟩
   obtain ⟨k1, hk1⟩ := h1
-  have hno1 := (Cursor.resolveMultimemLdReduce_no_syncEdge hk1).2.2.2.2 reach qAddr other
-  let fSt := { testFrame 3 0 1 .int 4 with
-    names := MultimemCut.bindState 0 3 (some (.integer 9)) (testFrame 3 0 1 .int 4).names }
+  have hno1 := (Cursor.resolveMultimemSt_no_syncEdge hk1).2.2.2.2 reach qAddr other
+  let fSt := { testFrame 3 0 1 .bf16 4 with
+    names := MultimemCut.bindState 0 3 (some (.float .bf16 (some u)))
+      (testFrame 3 0 1 .bf16 4).names }
   have h2 : ∃ k, (Cursor.start fSt []).resolveMultimemSt (twoShotSt 2) (.cta (cta 0 1))
       [.pos (.ident `acc), .pos (.index `mcast_buf [twoShotSlice 2])] =
       .ok (.emitGroup ⟨.cta (cta 0 1), .access .store ⟨.global 2, ⟨"mcast_buf"⟩, 4⟩ .plain,
-        .store (.of .int 9)⟩ [] k) := by
+        .store (.of .bf16 (some u))⟩ [] k) := by
     exact ⟨_, by rfl'⟩
   obtain ⟨k2, hk2⟩ := h2
   have hno2 := (Cursor.resolveMultimemSt_no_syncEdge hk2).2.2.2.2 reach qAddr other
@@ -327,52 +400,85 @@ private noncomputable def cutResult (f : Expr.Frame) (s : Statement)
   | .ok _ => .ok ()
   | .error e => .error e
 
-/-- Negative 1: every non-`ADD` reduce op (`MAX`, `MIN`, `NONE`, enum or string spelling) and
-unknown op string is refused fail-closed. -/
-theorem neg_nonAdd_refused :
+/-- Negative 1: EVERY `T.multimem_ld_reduce` call — including `.bf16` `oneShot` (`ADD`), `.int`,
+`.fp32`, and non-`ADD` reduce ops (`MAX`, `MIN`, `NONE`, `"XOR"`) — is refused fail-closed with
+the exact FP-track refusal string. -/
+theorem neg_ld_reduce_refused_all :
+    cutResult (testFrame 3 0 1 .bf16) (oneShotLdReduce 2) =
+      .error MultimemCut.ldReduceRefusal ∧
+    cutResult (testFrame 2 0 1 .int) (oneShotLdReduce 2) =
+      .error MultimemCut.ldReduceRefusal ∧
+    cutResult (testFrame 3 0 1 .fp32) (oneShotLdReduce 2) =
+      .error MultimemCut.ldReduceRefusal ∧
     cutResult (testFrame 3 0 1 .bf16) (oneShotLdReduce 2 (.ident `T.MultimemReduceOp.MAX)) =
-      .error "unsupported multimem_ld_reduce reduce_op" ∧
+      .error MultimemCut.ldReduceRefusal ∧
     cutResult (testFrame 3 0 1 .bf16) (oneShotLdReduce 2 (.ident `T.MultimemReduceOp.MIN)) =
-      .error "unsupported multimem_ld_reduce reduce_op" ∧
+      .error MultimemCut.ldReduceRefusal ∧
     cutResult (testFrame 3 0 1 .bf16) (oneShotLdReduce 2 (.ident `T.MultimemReduceOp.NONE)) =
-      .error "unsupported multimem_ld_reduce reduce_op" ∧
-    cutResult (testFrame 3 0 1 .bf16) (oneShotLdReduce 2 (.string "MAX")) =
-      .error "unsupported multimem_ld_reduce reduce_op" ∧
-    cutResult (testFrame 3 0 1 .bf16) (oneShotLdReduce 2 (.string "MIN")) =
-      .error "unsupported multimem_ld_reduce reduce_op" ∧
+      .error MultimemCut.ldReduceRefusal ∧
     cutResult (testFrame 3 0 1 .bf16) (oneShotLdReduce 2 (.string "XOR")) =
-      .error "invalid multimem_ld_reduce reduce_op" := by
-  refine ⟨by rfl', by rfl', by rfl', by rfl', by rfl', by rfl'⟩
+      .error MultimemCut.ldReduceRefusal := by
+  refine ⟨by rfl', by rfl', by rfl', by rfl', by rfl', by rfl', by rfl'⟩
 
-/-- Negative 2: shared, fragment, or foreign-rank (non-local-global) multimem operands are
-refused fail-closed. -/
-theorem neg_nonGlobal_multimem_refused :
-    cutResult (testFrame 3 0 1 .bf16)
-      (.invoke `T.multimem_ld_reduce [.pos (.ident `sh_buf), .pos (.ident `acc)]) =
-      .error "multimem_ld_reduce source must be a global buffer on the local rank" ∧
-    cutResult (testFrame 3 0 1 .bf16)
-      (.invoke `T.multimem_ld_reduce
-        [.pos (.index `foreign_buf [oneShotSlice 2]), .pos (.ident `acc)]) =
-      .error "multimem_ld_reduce source must be a global buffer on the local rank" ∧
+/-- Negative 2: every dtype outside `{.fp32, .fp16, .bf16}` (`src/op/multimem.cc:35-43`) —
+including `.int` (`int32`), `.real`, `.bool`, `.f8e4`, and `.f8e5` — is refused fail-closed on
+`T.multimem_st`. -/
+theorem neg_st_int32_refused :
+    cutResult (testFrame 2 0 1 .int 4) (twoShotSt 2) =
+      .error "unsupported multimem_st dtype (expected fp32, fp16, or bf16)" ∧
+    cutResult (testFrame 2 0 1 .real 4) (twoShotSt 2) =
+      .error "unsupported multimem_st dtype (expected fp32, fp16, or bf16)" ∧
+    cutResult (testFrame 2 0 1 .bool 4) (twoShotSt 2) =
+      .error "unsupported multimem_st dtype (expected fp32, fp16, or bf16)" ∧
+    cutResult (testFrame 2 0 1 .f8e4 4) (twoShotSt 2) =
+      .error "unsupported multimem_st dtype (expected fp32, fp16, or bf16)" ∧
+    cutResult (testFrame 2 0 1 .f8e5 4) (twoShotSt 2) =
+      .error "unsupported multimem_st dtype (expected fp32, fp16, or bf16)" := by
+  refine ⟨by rfl', by rfl', by rfl', by rfl', by rfl'⟩
+
+/-- Negative 3 (Thread-ownership probe): on a 2-element `.bf16` slice (`1` `bf16x2` unit) in an
+8-thread CTA, thread 0 owns `[0, 1]` and starts with `load acc[0]`, whereas thread 5 owns NO
+element and is refused fail-closed (never emits `load acc[0]`). Also checks missing
+`#block_threads`, out-of-bounds thread index `t ≥ B`, non-multiple vector count (`3` `.bf16`),
+and `.group`/`.rank` agents. -/
+theorem neg_st_thread5_no_element :
+    let f8 := testFrame 2 0 0 .bf16 4 Bool.true (some 8)
+    headEmission ((Cursor.programWithMultimem (threadWorker 0 0 0) layout).next
+        (.ok (Cursor.start f8 [twoShotSt 2])) (.single default)) =
+      some (.thread (cta 0 0) 0 0, .access .load ⟨.fragment (cta 0 0), ⟨"acc"⟩, 0⟩ .plain,
+        .noValue) ∧
+    cutResult f8 (twoShotSt 2) (.thread (cta 0 0) 0 5) =
+      .error "multimem_st thread has no owned element" ∧
+    cutResult (testFrame 2 0 0 .bf16 4 Bool.true none) (twoShotSt 2) (.thread (cta 0 0) 0 0) =
+      .error "sync_threads needs the block thread count" ∧
+    cutResult f8 (twoShotSt 2) (.thread (cta 0 0) 0 8) =
+      .error "multimem_st thread index out of block bounds" ∧
+    cutResult f8 (twoShotSt 3 `acc3) (.cta (cta 0 0)) =
+      .error "multimem_st element count must be a multiple of the 32-bit vector width" ∧
+    cutResult f8 (twoShotSt 2) (.group (cta 0 0) 0) =
+      .error "multimem_st needs a CTA or thread agent" ∧
+    cutResult f8 (twoShotSt 2) (.rank 0) =
+      .error "multimem_st needs a CTA or thread agent" := by
+  refine ⟨by rfl', by rfl', by rfl', by rfl', by rfl', by rfl', by rfl'⟩
+
+/-- Negative 4: shared or foreign-rank destinations and foreign-rank sources are refused
+fail-closed on `T.multimem_st`. -/
+theorem neg_nonGlobal_multimem_st_refused :
     cutResult (testFrame 3 0 1 .bf16)
       (.invoke `T.multimem_st [.pos (.ident `acc), .pos (.ident `sh_buf)]) =
       .error "multimem_st destination must be a global buffer on the local rank" ∧
     cutResult (testFrame 3 0 1 .bf16)
       (.invoke `T.multimem_st [.pos (.ident `acc), .pos (.index `foreign_buf [twoShotSlice 2])]) =
-      .error "multimem_st destination must be a global buffer on the local rank" := by
-  refine ⟨by rfl', by rfl', by rfl', by rfl'⟩
+      .error "multimem_st destination must be a global buffer on the local rank" ∧
+    cutResult (testFrame 3 0 1 .bf16)
+      (.invoke `T.multimem_st [.pos (.index `foreign_buf [twoShotSlice 2]),
+        .pos (.index `mcast_buf [twoShotSlice 2])]) =
+      .error "multimem_st source is not accessible to this agent" := by
+  refine ⟨by rfl', by rfl', by rfl'⟩
 
-/-- Negative 3: dtype mismatch, shape mismatch, wrong arity, and empty slice are refused
-fail-closed. -/
+/-- Negative 5: dtype mismatch, shape mismatch, wrong arity, and empty slice are refused
+fail-closed on `T.multimem_st`. -/
 theorem neg_dtype_shape_arity_refused :
-    cutResult (testFrame 3 0 1 .bf16)
-      (.invoke `T.multimem_ld_reduce
-        [.pos (.index `mcast_buf [oneShotSlice 2]), .pos (.ident `acc_f32)]) =
-      .error "multimem source and destination dtypes differ" ∧
-    cutResult (testFrame 3 0 1 .bf16)
-      (.invoke `T.multimem_ld_reduce
-        [.pos (.index `mcast_buf [oneShotSlice 2]), .pos (.ident `acc4)]) =
-      .error "multimem source and destination shapes differ" ∧
     cutResult (testFrame 3 0 1 .bf16)
       (.invoke `T.multimem_st [.pos (.ident `acc_f32), .pos (.index `mcast_buf [twoShotSlice 2])]) =
       .error "multimem source and destination dtypes differ" ∧
@@ -380,56 +486,56 @@ theorem neg_dtype_shape_arity_refused :
       (.invoke `T.multimem_st [.pos (.ident `acc4), .pos (.index `mcast_buf [twoShotSlice 2])]) =
       .error "multimem source and destination shapes differ" ∧
     cutResult (testFrame 3 0 1 .bf16)
-      (.invoke `T.multimem_ld_reduce [.pos (.ident `mcast_buf)]) =
-      .error "invalid multimem_ld_reduce arguments" ∧
-    cutResult (testFrame 3 0 1 .bf16)
       (.invoke `T.multimem_st [.pos (.ident `acc), .pos (.ident `mcast_buf), .pos (.integer 2)]) =
       .error "invalid multimem_st arguments" ∧
     cutResult (testFrame 3 0 1 .bf16)
-      (.invoke `T.multimem_ld_reduce
-        [.pos (.index `mcast_buf [.slice (some (.integer 2)) (some (.integer 2))]),
-         .pos (.index `acc [.slice (some (.integer 0)) (some (.integer 0))])]) =
+      (.invoke `T.multimem_st
+        [.pos (.index `acc [.slice (some (.integer 0)) (some (.integer 0))]),
+         .pos (.index `mcast_buf [.slice (some (.integer 2)) (some (.integer 2))])]) =
       .error "multimem operand is empty" := by
-  refine ⟨by rfl', by rfl', by rfl', by rfl', by rfl', by rfl', by rfl'⟩
+  refine ⟨by rfl', by rfl', by rfl', by rfl'⟩
 
-/-- Negative 4: `numRanks = 0` and missing `#num_ranks` are refused fail-closed. -/
+/-- Negative 6: `numRanks = 0` and missing `#num_ranks` are refused fail-closed on
+`T.multimem_st`. -/
 theorem neg_zero_numRanks_refused :
-    cutResult (testFrame 0 0 1 .bf16) (oneShotLdReduce 2) =
-      .error "peer access needs a positive world size" ∧
     cutResult (testFrame 0 0 1 .bf16 4) (twoShotSt 2) =
       .error "peer access needs a positive world size" ∧
-    cutResult (testFrame 3 0 1 .bf16 2 Bool.false) (oneShotLdReduce 2) =
+    cutResult (testFrame 3 0 1 .bf16 4 Bool.false) (twoShotSt 2) =
       .error "peer access needs the world size" := by
-  refine ⟨by rfl', by rfl', by rfl'⟩
+  refine ⟨by rfl', by rfl'⟩
 
 /-! ## 5. `#axiomsClean` and `#print_trust_assumptions` Audits -/
 
-#axiomsClean VeriTile.Tests.TileScaleCursorMultimem.ld_reduce_oneShot_w2_int
-#axiomsClean VeriTile.Tests.TileScaleCursorMultimem.ld_reduce_oneShot_w3_int
-#axiomsClean VeriTile.Tests.TileScaleCursorMultimem.ld_reduce_oneShot_w3_bf16
-#axiomsClean VeriTile.Tests.TileScaleCursorMultimem.st_twoShot_w2_int
-#axiomsClean VeriTile.Tests.TileScaleCursorMultimem.st_twoShot_w3_bf16
-#axiomsClean VeriTile.Tests.TileScaleCursorMultimem.cursor_programWithMultimem_oneShot
+#axiomsClean VeriTile.Tests.TileScaleCursorMultimem.st_w2_bf16
+#axiomsClean VeriTile.Tests.TileScaleCursorMultimem.st_w3_bf16
+#axiomsClean VeriTile.Tests.TileScaleCursorMultimem.st_w2_fp16
+#axiomsClean VeriTile.Tests.TileScaleCursorMultimem.st_w2_fp32
+#axiomsClean VeriTile.Tests.TileScaleCursorMultimem.st_thread_bf16_disjoint
+#axiomsClean VeriTile.Tests.TileScaleCursorMultimem.st_thread_fp32_disjoint
+#axiomsClean VeriTile.Tests.TileScaleCursorMultimem.cursor_programWithMultimem_st
 #axiomsClean VeriTile.Tests.TileScaleCursorMultimem.nested_programWithMultimem_branch
 #axiomsClean VeriTile.Tests.TileScaleCursorMultimem.unroll_programWithMultimem_loop
 #axiomsClean VeriTile.Tests.TileScaleCursorMultimem.programWithMultimem_footprintSound
-#axiomsClean VeriTile.Tests.TileScaleCursorMultimem.multimem_witness_no_syncEdge
-#axiomsClean VeriTile.Tests.TileScaleCursorMultimem.neg_nonAdd_refused
-#axiomsClean VeriTile.Tests.TileScaleCursorMultimem.neg_nonGlobal_multimem_refused
+#axiomsClean VeriTile.Tests.TileScaleCursorMultimem.frozen_program_agreement_concrete
+#axiomsClean VeriTile.Tests.TileScaleCursorMultimem.multimem_st_witness_no_syncEdge
+#axiomsClean VeriTile.Tests.TileScaleCursorMultimem.neg_ld_reduce_refused_all
+#axiomsClean VeriTile.Tests.TileScaleCursorMultimem.neg_st_int32_refused
+#axiomsClean VeriTile.Tests.TileScaleCursorMultimem.neg_st_thread5_no_element
+#axiomsClean VeriTile.Tests.TileScaleCursorMultimem.neg_nonGlobal_multimem_st_refused
 #axiomsClean VeriTile.Tests.TileScaleCursorMultimem.neg_dtype_shape_arity_refused
 #axiomsClean VeriTile.Tests.TileScaleCursorMultimem.neg_zero_numRanks_refused
 
 /--
-info: Trust assumptions used by VeriTile.Tests.TileScaleCursorMultimem.ld_reduce_oneShot_w3_bf16:
+info: Trust assumptions used by VeriTile.Tests.TileScaleCursorMultimem.st_w3_bf16:
   none
 -/
-#guard_msgs in #print_trust_assumptions VeriTile.Tests.TileScaleCursorMultimem.ld_reduce_oneShot_w3_bf16
+#guard_msgs in #print_trust_assumptions VeriTile.Tests.TileScaleCursorMultimem.st_w3_bf16
 
 /--
-info: Trust assumptions used by VeriTile.Tests.TileScaleCursorMultimem.st_twoShot_w3_bf16:
+info: Trust assumptions used by VeriTile.Tests.TileScaleCursorMultimem.st_thread_bf16_disjoint:
   none
 -/
-#guard_msgs in #print_trust_assumptions VeriTile.Tests.TileScaleCursorMultimem.st_twoShot_w3_bf16
+#guard_msgs in #print_trust_assumptions VeriTile.Tests.TileScaleCursorMultimem.st_thread_bf16_disjoint
 
 /--
 info: Trust assumptions used by VeriTile.Tests.TileScaleCursorMultimem.programWithMultimem_footprintSound:
@@ -438,22 +544,22 @@ info: Trust assumptions used by VeriTile.Tests.TileScaleCursorMultimem.programWi
 #guard_msgs in #print_trust_assumptions VeriTile.Tests.TileScaleCursorMultimem.programWithMultimem_footprintSound
 
 /--
-info: Trust assumptions used by VeriTile.Tests.TileScaleCursorMultimem.multimem_witness_no_syncEdge:
+info: Trust assumptions used by VeriTile.Tests.TileScaleCursorMultimem.frozen_program_agreement_concrete:
   none
 -/
-#guard_msgs in #print_trust_assumptions VeriTile.Tests.TileScaleCursorMultimem.multimem_witness_no_syncEdge
+#guard_msgs in #print_trust_assumptions VeriTile.Tests.TileScaleCursorMultimem.frozen_program_agreement_concrete
 
 /--
-info: Trust assumptions used by VeriTile.TileLang.Scale.Cursor.resolveMultimemLdReduce_nonAdd_error:
+info: Trust assumptions used by VeriTile.Tests.TileScaleCursorMultimem.multimem_st_witness_no_syncEdge:
   none
 -/
-#guard_msgs in #print_trust_assumptions VeriTile.TileLang.Scale.Cursor.resolveMultimemLdReduce_nonAdd_error
+#guard_msgs in #print_trust_assumptions VeriTile.Tests.TileScaleCursorMultimem.multimem_st_witness_no_syncEdge
 
 /--
-info: Trust assumptions used by VeriTile.TileLang.Scale.Cursor.resolveMultimemLdReduce_replicas:
+info: Trust assumptions used by VeriTile.TileLang.Scale.Cursor.resolveCutWithMultimem_ldReduce_refused:
   none
 -/
-#guard_msgs in #print_trust_assumptions VeriTile.TileLang.Scale.Cursor.resolveMultimemLdReduce_replicas
+#guard_msgs in #print_trust_assumptions VeriTile.TileLang.Scale.Cursor.resolveCutWithMultimem_ldReduce_refused
 
 /--
 info: Trust assumptions used by VeriTile.TileLang.Scale.Cursor.resolveMultimemSt_replicas:

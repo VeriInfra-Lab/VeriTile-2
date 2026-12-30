@@ -3,28 +3,29 @@ import VeriTile.TileLang.Scale.CursorMeta
 import VeriTile.Dist.Judgment
 import VeriTile.Meta.StatementAudit
 
-/-! UNSIGNED (#2596). Metatheorems for the additive `T.multimem_ld_reduce` and `T.multimem_st`
-cursor cuts (`VeriTile.TileLang.Scale.MultimemCut`), leaving every existing `VeriTile/` module
-and every frozen definition untouched.
+/-! UNSIGNED (#2596). Metatheorems for the additive `T.multimem_st` cursor cut and universal
+fail-closed refusal of `T.multimem_ld_reduce` (`VeriTile.TileLang.Scale.MultimemCut`), leaving
+every existing `VeriTile/` module and every frozen definition untouched.
 
-- **Agreement with `ScaleArgs.multimemArgs` & `Scale.Mem.lowerMultimem`**
-  (`MultimemCut.primArgs_eq_multimemArgs`, `lowerReplicaEvents_eq_multimemArgs_ldReduce`,
-  `lowerReplicaEvents_eq_multimemArgs_st`): on any symmetric global cell `p` of `args.rank`
-  with `0 < args.numRanks`, `MultimemCut.primArgs` equals `args.multimemArgs p a` and its
-  replica events match `Scale.Mem.lowerMultimem`.
-- **Non-`ADD` fail-closed refusal** (`MultimemCut.stepLdReduce_nonAdd_error`,
-  `Cursor.resolveMultimemLdReduce_nonAdd_error`, `Cursor.resolveMultimemLdReduce_nonAdd_exact`):
-  every non-`ADD` `reduce_op` is refused fail-closed.
+- **Universal fail-closed refusal of `T.multimem_ld_reduce`**
+  (`Cursor.resolveMultimemLdReduce_refused`, `Cursor.resolveCutWithMultimem_ldReduce_refused`):
+  every `T.multimem_ld_reduce` call returns the exact FP-track refusal string.
+- **Agreement with `ScaleArgs.multimemArgs` & `Scale.Mem.lowerMultimem .st`**
+  (`MultimemCut.primArgs_eq_multimemArgs`, `lowerReplicaEvents_eq_multimemArgs_st`): on any
+  symmetric global cell `p` of `args.rank` with `0 < args.numRanks`, `MultimemCut.primArgs`
+  equals `args.multimemArgs p a` and its replica store events match `Scale.Mem.lowerMultimem .st`.
+- **Pin-admissible dtypes & single-owner thread partition**
+  (`Cursor.multimemStPlan_spec`, `Cursor.multimemStPlan_thread_spec`,
+  `Cursor.resolveMultimemSt_nonCtaOrThread`, `MultimemCut.threadElems_disjoint`,
+  `MultimemCut.threadElems_complete`).
 - **Exact replica addresses (symbolic in `numRanks > 0`)**
-  (`Cursor.resolveMultimemLdReduce_replicas`, `Cursor.resolveMultimemSt_replicas`): every rank
-  `r < numRanks` is loaded (`T.multimem_ld_reduce`) or stored (`T.multimem_st`) at
-  `{ base with space := .global r }` in plain mode.
-- **W1 no-`SyncEdge` & `CASGroup`** (`Cursor.resolveMultimemLdReduce_no_syncEdge`,
-  `Cursor.resolveMultimemSt_no_syncEdge`): every emitted group is a singleton (`tail = []`,
-  satisfying `CASGroup`), issued by `a`, whose event is a `.plain` access forming no `SyncEdge`.
-- **Cursor invariants** (`Cursor.resolveMultimemLdReduce_keeps`, `resolveMultimemSt_keeps`,
-  `resolveMultimemLdReduce_readFree`, `resolveMultimemSt_readFree`,
-  `resolveMultimemLdReduce_scoped`, `resolveMultimemSt_scoped`).
+  (`Cursor.resolveMultimemSt_replicas`): every rank `r < numRanks` is stored at
+  `{ dstAddr with space := .global r }` in plain mode.
+- **W1 no-`SyncEdge` & `CASGroup`** (`Cursor.resolveMultimemSt_no_syncEdge`): every emitted group
+  is a singleton (`tail = []`, satisfying `CASGroup`), issued by `a`, whose event is a `.plain`
+  access forming no `SyncEdge`.
+- **Cursor invariants** (`Cursor.resolveMultimemSt_keeps`, `resolveMultimemSt_readFree`,
+  `resolveMultimemSt_scoped`).
 - **`FootprintSound`, Frame, `next_determine`, and Agreement with frozen programs**
   (`Cursor.programWithMultimem_sound_lib`, `Nested.programWithMultimem_sound_lib`,
   `Unroll.programWithMultimem_sound_lib`, `Nested.threadLaunchAtWithMultimem_footprints`,
@@ -33,7 +34,7 @@ and every frozen definition untouched.
   `Cursor.programWithMultimem_eq_program`, `Nested.programWithMultimem_eq_program`,
   `Unroll.programWithMultimem_eq_program`).
 
-Zero `sorry`, zero `native_decide`, zero `open private`; every theorem is `#axiomsClean`. -/
+Every public theorem is verified with `#axiomsClean`. -/
 
 namespace VeriTile.TileLang.Scale
 open Lean VeriTile.Dist VeriTile.TileLang.Exec
@@ -53,27 +54,13 @@ theorem primArgs_eq_multimemArgs {args : ScaleArgs} {p : Addr} {a : Agent}
   rw [mapAllPeersAddr_spec hpos hsp hsym]
   simp [primArgs, replicaAddrs, hrank]
 
-/-- `lowerReplicaEvents (.ldReduce .add)` emits the exact singleton-lane events produced by
-`Scale.Mem.lowerMultimem (.ldReduce .add)` on `args.multimemArgs p a`. -/
-theorem lowerReplicaEvents_eq_multimemArgs_ldReduce {args : ScaleArgs} {p : Addr} {a : Agent}
-    (hpos : 0 < args.numRanks) (hrank : args.rank = a.rankOf)
-    (hsp : p.space = .global args.rank) (hsym : args.symmetric p.region = Bool.true) :
-    ∃ pArgs es, args.multimemArgs p a = .ok pArgs ∧
-      lowerReplicaEvents (.ldReduce .add) a p args.numRanks = .ok es ∧
-      Mem.lowerMultimem (.ldReduce .add) pArgs = some (.lanes (es.map fun e => [e])) := by
-  refine ⟨primArgs a p args.numRanks,
-    (List.range args.numRanks).map fun r => .access .load { p with space := .global r } .plain,
-    primArgs_eq_multimemArgs hpos hrank hsp hsym,
-    lowerReplicaEvents_ldReduce_add a p hpos, ?_⟩
-  simp [Mem.lowerMultimem_ldReduce_add_eq, primArgs, replicaAddrs, List.map_map, Function.comp_def]
-
-/-- `lowerReplicaEvents .st` emits the exact singleton-lane events produced by
+/-- `lowerReplicaEvents` emits the exact singleton-lane events produced by
 `Scale.Mem.lowerMultimem .st` on `args.multimemArgs p a`. -/
 theorem lowerReplicaEvents_eq_multimemArgs_st {args : ScaleArgs} {p : Addr} {a : Agent}
     (hpos : 0 < args.numRanks) (hrank : args.rank = a.rankOf)
     (hsp : p.space = .global args.rank) (hsym : args.symmetric p.region = Bool.true) :
     ∃ pArgs es, args.multimemArgs p a = .ok pArgs ∧
-      lowerReplicaEvents .st a p args.numRanks = .ok es ∧
+      lowerReplicaEvents a p args.numRanks = .ok es ∧
       Mem.lowerMultimem .st pArgs = some (.lanes (es.map fun e => [e])) := by
   refine ⟨primArgs a p args.numRanks,
     (List.range args.numRanks).map fun r => .access .store { p with space := .global r } .plain,
@@ -81,86 +68,12 @@ theorem lowerReplicaEvents_eq_multimemArgs_st {args : ScaleArgs} {p : Addr} {a :
     lowerReplicaEvents_st a p hpos, ?_⟩
   simp [Mem.lowerMultimem_st_eq, primArgs, replicaAddrs, List.map_map, Function.comp_def]
 
-private theorem lowerReplicaEvents_zero_err (op : Mem.MultimemOp) (a : Agent) (p : Addr)
+private theorem lowerReplicaEvents_zero_err (a : Agent) (p : Addr)
     {numRanks : Nat} (hneg : ¬ 0 < numRanks) :
-    lowerReplicaEvents op a p numRanks = .error "multimem needs a positive world size" := by
+    lowerReplicaEvents a p numRanks = .error "multimem needs a positive world size" := by
   unfold lowerReplicaEvents
-  simp [hneg, bind, Except.bind, throw, throwThe, MonadExceptOf.throw]
-
-/-- Every non-`ADD` `reduceOp` causes `stepLdReduce` to return `.error` fail-closed. -/
-theorem stepLdReduce_nonAdd_error {α : Type} (a : Agent) (P : LdReducePlan) (j q : Nat)
-    (acc : Option Expr.Scalar) (again : Nat → Nat → Option Expr.Scalar → α) (done : α)
-    (hop : P.reduceOp ≠ .add) :
-    ∃ msg, stepLdReduce a P j q acc again done = .error msg := by
-  unfold stepLdReduce
-  cases hs : P.srcAddrs[j]? with
-  | none => exact ⟨_, rfl⟩
-  | some srcAddr =>
-    cases hd : P.dstAddrs[j]? with
-    | none => exact ⟨_, rfl⟩
-    | some dstAddr =>
-      by_cases hpos : 0 < P.numRanks
-      · refine ⟨"unsupported multimem_ld_reduce reduce_op", ?_⟩
-        simp only [lowerReplicaEvents_ldReduce_nonAdd hop a srcAddr hpos, bind, Except.bind]
-      · refine ⟨"multimem needs a positive world size", ?_⟩
-        simp only [lowerReplicaEvents_zero_err _ a srcAddr hpos, bind, Except.bind]
-
-/-- Complete characterization of any successful `stepLdReduce` emission. -/
-theorem stepLdReduce_spec {α : Type} {a : Agent} {P : LdReducePlan} {j q : Nat}
-    {acc : Option Expr.Scalar} {again : Nat → Nat → Option Expr.Scalar → α} {done : α}
-    {n : Next (Except String α)}
-    (h : stepLdReduce a P j q acc again done = .ok n) :
-    ∃ srcAddr dstAddr, P.srcAddrs[j]? = some srcAddr ∧ P.dstAddrs[j]? = some dstAddr ∧
-      P.reduceOp = .add ∧ 0 < P.numRanks ∧
-      ((q < P.numRanks ∧
-          n = .emitGroup ⟨a, .access .load { srcAddr with space := .global q } .plain, .noValue⟩ []
-            fun
-              | [some cell] => do
-                let acc' ← accumulateCell P.dtype acc cell
-                return again j (q + 1) (some acc')
-              | _ => .error "expected a single multimem_ld_reduce load result") ∨
-       (q = P.numRanks ∧ ∃ v c, acc = some v ∧ storeCellOf P.dtype v = .ok c ∧
-          n = .emitGroup ⟨a, .access .store dstAddr .plain, .store c⟩ [] fun _ =>
-            .ok (if j + 1 < P.srcAddrs.length then again (j + 1) 0 none else done))) := by
-  unfold stepLdReduce at h
-  cases hsrc : P.srcAddrs[j]? with
-  | none => simp [hsrc] at h
-  | some srcAddr =>
-    cases hdst : P.dstAddrs[j]? with
-    | none => simp [hsrc, hdst] at h
-    | some dstAddr =>
-      by_cases hpos : 0 < P.numRanks
-      · cases hop : P.reduceOp with
-        | min | max | none =>
-          have hne : P.reduceOp ≠ .add := by rw [hop]; intro hc; cases hc
-          have herr := lowerReplicaEvents_ldReduce_nonAdd hne a srcAddr hpos
-          rw [hop] at herr
-          simp [hsrc, hdst, hop, herr, bind, Except.bind] at h
-        | add =>
-          rw [hsrc, hdst, hop] at h
-          simp only [lowerReplicaEvents_ldReduce_add a srcAddr hpos,
-            bind, Except.bind, pure, Except.pure] at h
-          by_cases hq : q < P.numRanks
-          · have hget : ((List.range P.numRanks).map fun r =>
-                Event.access .load { srcAddr with space := .global r } .plain)[q]? =
-                some (.access .load { srcAddr with space := .global q } .plain) := by
-              simp [List.getElem?_range hq]
-            simp only [hq, ↓reduceIte, hget, Except.ok.injEq] at h
-            exact ⟨srcAddr, dstAddr, rfl, rfl, rfl, hpos, .inl ⟨hq, h.symm⟩⟩
-          · by_cases heq : q = P.numRanks
-            · subst heq
-              simp only [Nat.lt_irrefl, ↓reduceIte] at h
-              cases hacc : acc with
-              | none => simp [hacc] at h
-              | some v =>
-                cases hc : storeCellOf P.dtype v with
-                | error _ => simp [hacc, hc] at h
-                | ok c =>
-                  simp only [hacc, hc, Except.ok.injEq] at h
-                  exact ⟨srcAddr, dstAddr, rfl, rfl, rfl, hpos,
-                    .inr ⟨rfl, v, c, rfl, hc, h.symm⟩⟩
-            · simp [hq, heq, throw, throwThe, MonadExceptOf.throw] at h
-      · simp [hsrc, hdst, lowerReplicaEvents_zero_err _ a srcAddr hpos, bind, Except.bind] at h
+  simp only [hneg, ↓reduceIte]
+  rfl
 
 /-- Complete characterization of any successful `stepSt` emission. -/
 theorem stepSt_spec {α : Type} {a : Agent} {P : StPlan} {j q : Nat}
@@ -211,7 +124,7 @@ theorem stepSt_spec {α : Type} {a : Agent} {P : StPlan} {j q : Nat}
                 exact ⟨srcAddr, dstAddr, rfl, rfl, hpos,
                   .inr ⟨by omega, hqle, v, c, rfl, hc, h.symm⟩⟩
           · simp [hq0, hqle, throw, throwThe, MonadExceptOf.throw] at h
-      · simp [hsrc, hdst, lowerReplicaEvents_zero_err _ a dstAddr hpos, bind, Except.bind] at h
+      · simp [hsrc, hdst, lowerReplicaEvents_zero_err a dstAddr hpos, bind, Except.bind] at h
 
 end MultimemCut
 
@@ -229,7 +142,8 @@ theorem site_multimemSt (signals : List Name) (args : List Argument) :
     site signals (.invoke `T.multimem_st args) = Bool.true := by
   simp [site]
 
-/-- `resolveCutWithMultimem` dispatches `T.multimem_ld_reduce` directly to `resolveMultimemLdReduce`. -/
+/-- `resolveCutWithMultimem` dispatches `T.multimem_ld_reduce` directly to
+`resolveMultimemLdReduce`. -/
 theorem resolveCutWithMultimem_ldReduce (q : Cursor) (a : Agent)
     (layout : Addr → Option Frontend.SignalRegion.Reading) (args : List Argument) :
     q.resolveCutWithMultimem (.invoke `T.multimem_ld_reduce args) a layout =
@@ -242,6 +156,34 @@ theorem resolveCutWithMultimem_st (q : Cursor) (a : Agent)
     q.resolveCutWithMultimem (.invoke `T.multimem_st args) a layout =
       q.resolveMultimemSt (.invoke `T.multimem_st args) a args :=
   rfl
+
+/-- **Universal fail-closed refusal (`resolveMultimemLdReduce`).** Every `T.multimem_ld_reduce`
+cut is refused with the exact FP-track refusal string. -/
+theorem resolveMultimemLdReduce_refused (q : Cursor) (s : Statement) (a : Agent)
+    (args : List Argument) :
+    q.resolveMultimemLdReduce s a args = .error MultimemCut.ldReduceRefusal :=
+  rfl
+
+/-- **Universal fail-closed refusal (`resolveCutWithMultimem`).** Every `T.multimem_ld_reduce`
+invocation returns the exact FP-track refusal string regardless of cursor, agent, layout, or
+arguments. -/
+theorem resolveCutWithMultimem_ldReduce_refused (q : Cursor) (a : Agent)
+    (layout : Addr → Option Frontend.SignalRegion.Reading) (args : List Argument) :
+    q.resolveCutWithMultimem (.invoke `T.multimem_ld_reduce args) a layout =
+      .error MultimemCut.ldReduceRefusal :=
+  rfl
+
+/-- **Universal non-CTA/non-thread refusal (`resolveMultimemSt`).** Every `.group` or `.rank`
+agent is refused fail-closed on `T.multimem_st`. -/
+theorem resolveMultimemSt_nonCtaOrThread (q : Cursor) (s : Statement) (a : Agent)
+    (args : List Argument)
+    (ha : (∀ c, a ≠ .cta c) ∧ (∀ c g t, a ≠ .thread c g t)) :
+    q.resolveMultimemSt s a args = .error "multimem_st needs a CTA or thread agent" := by
+  cases a with
+  | cta c => exact absurd rfl (ha.1 c)
+  | thread c g t => exact absurd rfl (ha.2 c g t)
+  | group c g => rfl
+  | rank r => rfl
 
 private theorem ranksOf_pos {names : List (Name × Expr.Scalar)} {n : Nat}
     (h : MemCut.ranksOf names = .ok n) : 0 < n := by
@@ -257,54 +199,130 @@ private theorem ranksOf_pos {names : List (Name × Expr.Scalar)} {n : Nat}
       · cases h
     | _ => simp [hlu] at h
 
-/-- Extract the parsed `reduceOp` and validated bounds from an admitted `multimemLdReducePlan`. -/
-theorem multimemLdReducePlan_reduceOp {q : Cursor} {a : Agent} {args : List Argument}
-    {P : MultimemCut.LdReducePlan} (h : q.multimemLdReducePlan a args = .ok P) :
-    MultimemCut.parseReduceOp (MultimemCut.arg? args `reduce_op 2) = .ok P.reduceOp ∧
-    0 < P.numRanks ∧ a.rankOf < P.numRanks ∧ P.srcAddrs.length = P.dstAddrs.length ∧
-    0 < P.srcAddrs.length := by
-  unfold multimemLdReducePlan at h
-  dsimp only [Bind.bind, Except.bind, Pure.pure, Except.pure, throw, throwThe, MonadExceptOf.throw] at h
+private theorem ownedElems_bounds {names : List (Name × Expr.Scalar)} {a : Agent}
+    {vec n : Nat} {idxs : List Nat}
+    (h : MultimemCut.ownedElems names a vec n = .ok idxs) :
+    0 < vec ∧ n % vec = 0 ∧ 0 < idxs.length ∧ ∀ i ∈ idxs, i < n := by
+  unfold MultimemCut.ownedElems at h
+  dsimp only [Bind.bind, Except.bind, Pure.pure, Except.pure, throw, throwThe,
+    MonadExceptOf.throw] at h
+  split at h; swap; · cases h
+  rename_i hvec
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at hvec
+  cases a with
+  | cta c =>
+    dsimp only at h
+    split at h
+    · cases h
+      refine ⟨hvec.1, hvec.2, ?_, fun i hi => List.mem_range.mp hi⟩
+      simp; omega
+    · cases h
+  | thread c g t =>
+    dsimp only at h
+    obtain ⟨B, -, h⟩ := Expr.bind_ok h
+    split at h; swap; · cases h
+    split at h
+    · cases h
+    · rename_i hne
+      cases h
+      have hlen : 0 < (MultimemCut.threadElems B vec n t).length := by
+        cases hxs : MultimemCut.threadElems B vec n t with
+        | nil => simp [hxs] at hne
+        | cons _ _ => simp
+      exact ⟨hvec.1, hvec.2, hlen, fun i hi => MultimemCut.threadElems_lt hi⟩
+  | group _ _ => cases h
+  | rank _ => cases h
+
+/-- Validated bounds and pin-admissible dtype guarantee for any admitted `multimemStPlan`. -/
+theorem multimemStPlan_spec {q : Cursor} {a : Agent} {args : List Argument}
+    {P : MultimemCut.StPlan} (h : q.multimemStPlan a args = .ok P) :
+    MultimemCut.stSupported P.dtype = Bool.true ∧
+    0 < P.numRanks ∧ a.rankOf < P.numRanks ∧
+    P.srcAddrs.length = P.dstAddrs.length ∧ 0 < P.srcAddrs.length := by
+  unfold multimemStPlan at h
+  dsimp only [Bind.bind, Except.bind, Pure.pure, Except.pure, throw, throwThe,
+    MonadExceptOf.throw] at h
+  cases a with
+  | group _ _ => cases h
+  | rank _ => cases h
+  | cta c | thread c g t =>
+    dsimp only at h
+    split at h; swap; · cases h
+    split at h; swap; · cases h
+    split at h; swap; · cases h
+    obtain ⟨numRanks, hnr, h⟩ := Expr.bind_ok h
+    split at h; swap; · cases h
+    rename_i hrankLt
+    obtain ⟨src, -, h⟩ := Expr.bind_ok h
+    obtain ⟨dst, -, h⟩ := Expr.bind_ok h
+    split at h; swap; · cases h
+    split at h; swap; · cases h
+    split at h; swap; · cases h
+    rename_i hext
+    split at h; swap; · cases h
+    split at h; swap; · cases h
+    rename_i hsup
+    split at h; swap; · cases h
+    obtain ⟨idxs, hidxs, h⟩ := Expr.bind_ok h
+    cases h
+    obtain ⟨-, -, hposLen, hlt⟩ := ownedElems_bounds hidxs
+    have hlenAll : src.addrs.length = dst.addrs.length := by
+      have heq : src.extents = dst.extents := beq_iff_eq.mp hext
+      simp [Expr.Region.addrs, heq]
+    have hltDst : ∀ i ∈ idxs, i < dst.addrs.length := fun i hi => hlenAll ▸ hlt i hi
+    refine ⟨hsup, ranksOf_pos hnr, hrankLt, ?_, ?_⟩
+    · rw [MultimemCut.selectAddrs_length hlt, MultimemCut.selectAddrs_length hltDst]
+    · rw [MultimemCut.selectAddrs_length hlt]; exact hposLen
+
+/-- Exact thread-ownership characterization for any admitted `multimemStPlan` of a thread agent. -/
+theorem multimemStPlan_thread_spec {q : Cursor} {c : Cta} {g t : Nat} {args : List Argument}
+    {P : MultimemCut.StPlan} (h : q.multimemStPlan (.thread c g t) args = .ok P) :
+    ∃ (B : Nat) (src dst : Expr.Region),
+      SyncCut.threadsOf q.names = .ok B ∧ t < B ∧
+      MultimemCut.stSupported P.dtype = Bool.true ∧
+      src.addrs.length % MultimemCut.vecElems P.dtype = 0 ∧
+      MultimemCut.threadElems B (MultimemCut.vecElems P.dtype) src.addrs.length t ≠ [] ∧
+      P.srcAddrs = MultimemCut.selectAddrs src.addrs
+        (MultimemCut.threadElems B (MultimemCut.vecElems P.dtype) src.addrs.length t) ∧
+      P.dstAddrs = MultimemCut.selectAddrs dst.addrs
+        (MultimemCut.threadElems B (MultimemCut.vecElems P.dtype) src.addrs.length t) := by
+  unfold multimemStPlan at h
+  dsimp only [Bind.bind, Except.bind, Pure.pure, Except.pure, throw, throwThe,
+    MonadExceptOf.throw] at h
   split at h; swap; · cases h
   split at h; swap; · cases h
   split at h; swap; · cases h
-  obtain ⟨reduceOp, hrop, h⟩ := Expr.bind_ok h
-  obtain ⟨numRanks, hnr, h⟩ := Expr.bind_ok h
+  obtain ⟨numRanks, -, h⟩ := Expr.bind_ok h
   split at h; swap; · cases h
-  rename_i hrankLt
   obtain ⟨src, -, h⟩ := Expr.bind_ok h
   obtain ⟨dst, -, h⟩ := Expr.bind_ok h
   split at h; swap; · cases h
   split at h; swap; · cases h
   split at h; swap; · cases h
-  rename_i hext
   split at h; swap; · cases h
   split at h; swap; · cases h
+  rename_i hsup
   split at h; swap; · cases h
-  rename_i hne
+  obtain ⟨idxs, hidxs, h⟩ := Expr.bind_ok h
   cases h
-  have hlen : src.addrs.length = dst.addrs.length := by
-    have heq : src.extents = dst.extents := beq_iff_eq.mp hext
-    simp [Expr.Region.addrs, heq]
-  have hne' : 0 < src.addrs.length := by
-    cases hxs : src.addrs with
-    | nil => simp [hxs] at hne
-    | cons _ _ => simp
-  exact ⟨hrop, ranksOf_pos hnr, hrankLt, hlen, hne'⟩
-
-/-- Complete decomposition of a successful `resolveMultimemLdReduce`. -/
-theorem resolveMultimemLdReduce_spec {q : Cursor} {s : Statement} {a : Agent}
-    {args : List Argument} {n : Next (Except String Cursor)}
-    (h : q.resolveMultimemLdReduce s a args = .ok n) :
-    ∃ P j qRank, q.multimemDone.multimemLdReducePlan a args = .ok P ∧
-      MultimemCut.elemOf q.names = .ok j ∧ MultimemCut.rankOf q.names = .ok qRank ∧
-      MultimemCut.stepLdReduce a P j qRank (q.names.lookup MultimemCut.accName)
-        (q.multimemNext s) q.multimemDone = .ok n := by
-  unfold resolveMultimemLdReduce at h
-  obtain ⟨P, hP, h⟩ := Expr.bind_ok h
-  obtain ⟨j, hj, h⟩ := Expr.bind_ok h
-  obtain ⟨qRank, hq, h⟩ := Expr.bind_ok h
-  exact ⟨P, j, qRank, hP, hj, hq, h⟩
+  unfold MultimemCut.ownedElems at hidxs
+  dsimp only [Bind.bind, Except.bind, Pure.pure, Except.pure, throw, throwThe,
+    MonadExceptOf.throw] at hidxs
+  split at hidxs; swap; · cases hidxs
+  rename_i hvec
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at hvec
+  obtain ⟨B, hB, hidxs⟩ := Expr.bind_ok hidxs
+  split at hidxs; swap; · cases hidxs
+  rename_i htB
+  split at hidxs
+  · cases hidxs
+  · rename_i hne
+    cases hidxs
+    have hnonempty :
+        MultimemCut.threadElems B (MultimemCut.vecElems src.dtype) src.addrs.length t ≠ [] := by
+      intro hempty
+      simp [hempty] at hne
+    exact ⟨B, src, dst, hB, htB, hsup, hvec.2, hnonempty, rfl, rfl⟩
 
 /-- Complete decomposition of a successful `resolveMultimemSt`. -/
 theorem resolveMultimemSt_spec {q : Cursor} {s : Statement} {a : Agent}
@@ -320,69 +338,10 @@ theorem resolveMultimemSt_spec {q : Cursor} {s : Statement} {a : Agent}
   obtain ⟨qRank, hq, h⟩ := Expr.bind_ok h
   exact ⟨P, j, qRank, hP, hj, hq, h⟩
 
-/-- **Non-`ADD` fail-closed refusal.** Whenever `reduce_op` parses to any `op ≠ .add` (`MIN`,
-`MAX`, `NONE`), `resolveMultimemLdReduce` never succeeds (always returns `.error`). -/
-theorem resolveMultimemLdReduce_nonAdd_error {q : Cursor} {s : Statement} {a : Agent}
-    {args : List Argument} {op : Mem.MultimemReduceOp}
-    (hparse : MultimemCut.parseReduceOp (MultimemCut.arg? args `reduce_op 2) = .ok op)
-    (hop : op ≠ .add) :
-    ∃ msg, q.resolveMultimemLdReduce s a args = .error msg := by
-  cases h : q.resolveMultimemLdReduce s a args with
-  | error msg => exact ⟨msg, rfl⟩
-  | ok n =>
-    obtain ⟨P, j, qRank, hP, -, -, hstep⟩ := resolveMultimemLdReduce_spec h
-    obtain ⟨hp', -, -, -, -⟩ := multimemLdReducePlan_reduceOp hP
-    rw [hparse] at hp'
-    cases hp'
-    obtain ⟨-, -, -, -, hadd, -⟩ := MultimemCut.stepLdReduce_spec hstep
-    exact absurd hadd hop
-
-/-- **Exact non-`ADD` refusal string** when the plan and element index are valid. -/
-theorem resolveMultimemLdReduce_nonAdd_exact {q : Cursor} {s : Statement} {a : Agent}
-    {args : List Argument} {P : MultimemCut.LdReducePlan} {j qRank : Nat}
-    {srcAddr dstAddr : Addr}
-    (hP : q.multimemDone.multimemLdReducePlan a args = .ok P)
-    (hj : MultimemCut.elemOf q.names = .ok j)
-    (hq : MultimemCut.rankOf q.names = .ok qRank)
-    (hsrc : P.srcAddrs[j]? = some srcAddr) (hdst : P.dstAddrs[j]? = some dstAddr)
-    (hop : P.reduceOp ≠ .add) :
-    q.resolveMultimemLdReduce s a args = .error "unsupported multimem_ld_reduce reduce_op" := by
-  have hpos := (multimemLdReducePlan_reduceOp hP).2.1
-  unfold resolveMultimemLdReduce
-  simp only [hP, hj, hq, bind, Except.bind, MultimemCut.stepLdReduce, hsrc, hdst,
-    MultimemCut.lowerReplicaEvents_ldReduce_nonAdd hop a srcAddr hpos]
-
-/-- **Symbolic replica addresses (`T.multimem_ld_reduce`).** For ANY `numRanks > 0` and EVERY
-rank `r < numRanks`, at phase `r` of element `j`, `resolveMultimemLdReduce` emits the singleton
-W1 plain load at `{ srcAddr with space := .global r }`, matching `MultimemCut.replicaAddrs`. -/
-theorem resolveMultimemLdReduce_replicas {q : Cursor} {s : Statement} {a : Agent}
-    {args : List Argument} {P : MultimemCut.LdReducePlan} {j r : Nat}
-    {srcAddr dstAddr : Addr}
-    (hP : q.multimemDone.multimemLdReducePlan a args = .ok P)
-    (hop : P.reduceOp = .add)
-    (hj : MultimemCut.elemOf q.names = .ok j)
-    (hr : MultimemCut.rankOf q.names = .ok r)
-    (hsrc : P.srcAddrs[j]? = some srcAddr) (hdst : P.dstAddrs[j]? = some dstAddr)
-    (hlt : r < P.numRanks) :
-    ∃ k, q.resolveMultimemLdReduce s a args =
-        .ok (.emitGroup ⟨a, .access .load { srcAddr with space := .global r } .plain, .noValue⟩ [] k) ∧
-      (MultimemCut.replicaAddrs srcAddr P.numRanks)[r]? = some { srcAddr with space := .global r } := by
-  have hstep : q.resolveMultimemLdReduce s a args =
-      .ok (.emitGroup ⟨a, .access .load { srcAddr with space := .global r } .plain, .noValue⟩ []
-        fun
-          | [some cell] => do
-            let acc' ← MultimemCut.accumulateCell P.dtype (q.names.lookup MultimemCut.accName) cell
-            return q.multimemNext s j (r + 1) (some acc')
-          | _ => .error "expected a single multimem_ld_reduce load result") := by
-    unfold resolveMultimemLdReduce
-    simp only [hP, hj, hr, bind, Except.bind,
-      MultimemCut.stepLdReduce_load hsrc hdst hop hlt]
-    rfl
-  exact ⟨_, hstep, by simp [MultimemCut.replicaAddrs, List.getElem?_range hlt]⟩
-
 /-- **Symbolic replica addresses (`T.multimem_st`).** For ANY `numRanks > 0` and EVERY rank
-`r < numRanks`, at phase `r + 1` of element `j`, `resolveMultimemSt` emits the singleton W1
-plain store of `c` at `{ dstAddr with space := .global r }`, matching `MultimemCut.replicaAddrs`. -/
+`r < numRanks`, at phase `r + 1` of owned element `j`, `resolveMultimemSt` emits the singleton W1
+plain store of `c` at `{ dstAddr with space := .global r }`, matching
+`MultimemCut.replicaAddrs`. -/
 theorem resolveMultimemSt_replicas {q : Cursor} {s : Statement} {a : Agent}
     {args : List Argument} {P : MultimemCut.StPlan} {j r : Nat}
     {srcAddr dstAddr : Addr} {v : Expr.Scalar} {c : MemCell}
@@ -424,28 +383,6 @@ private theorem plain_access_no_syncEdge (kind : AccessKind) (p qAddr : Addr)
     | load | update =>
       exact not_syncEdge_of_plain (c := .word p) (.inr rfl)
 
-/-- **W1 no-`SyncEdge` & `CASGroup` (`T.multimem_ld_reduce`).** Every emission of
-`resolveMultimemLdReduce` is a singleton plain access by `a` that neither starts nor ends any
-`SyncEdge`. -/
-theorem resolveMultimemLdReduce_no_syncEdge {q : Cursor} {s : Statement} {a : Agent}
-    {args : List Argument} {h : Emission} {t : List Emission}
-    {k : List (Option MemCell) → Except String Cursor}
-    (hres : q.resolveMultimemLdReduce s a args = .ok (.emitGroup h t k)) :
-    h.actor = a ∧ t = [] ∧ CASGroup h t ∧
-      (∃ kind p, h.event = .access kind p .plain) ∧
-      ∀ reach qAddr other,
-        ¬ SyncEdge reach qAddr (h.actor, h.event) other ∧
-        ¬ SyncEdge reach qAddr other (h.actor, h.event) := by
-  obtain ⟨P, j, qRank, -, -, -, hstep⟩ := resolveMultimemLdReduce_spec hres
-  obtain ⟨srcAddr, dstAddr, -, -, -, -, hcases⟩ := MultimemCut.stepLdReduce_spec hstep
-  rcases hcases with ⟨-, heq⟩ | ⟨-, v, c, -, -, heq⟩
-  · cases heq
-    exact ⟨rfl, rfl, .inl rfl, ⟨.load, _, rfl⟩,
-      fun reach qAddr other => plain_access_no_syncEdge .load _ qAddr reach a other⟩
-  · cases heq
-    exact ⟨rfl, rfl, .inl rfl, ⟨.store, _, rfl⟩,
-      fun reach qAddr other => plain_access_no_syncEdge .store _ qAddr reach a other⟩
-
 /-- **W1 no-`SyncEdge` & `CASGroup` (`T.multimem_st`).** Every emission of `resolveMultimemSt`
 is a singleton plain access by `a` that neither starts nor ends any `SyncEdge`. -/
 theorem resolveMultimemSt_no_syncEdge {q : Cursor} {s : Statement} {a : Agent}
@@ -469,23 +406,6 @@ theorem resolveMultimemSt_no_syncEdge {q : Cursor} {s : Statement} {a : Agent}
 
 /-! ## Part 3: `KeepsSignals`, `ReadFree`, and `Scoped` -/
 
-private theorem stepLdReduce_conts {α : Type} {a : Agent} {P : MultimemCut.LdReducePlan}
-    {j q : Nat} {acc : Option Expr.Scalar} {again : Nat → Nat → Option Expr.Scalar → α} {done : α}
-    {n : Next (Except String α)} (h : MultimemCut.stepLdReduce a P j q acc again done = .ok n) :
-    Conts (fun x => (∃ j' q' v, x = again j' q' v) ∨ x = done) n := by
-  obtain ⟨_, _, -, -, -, -, ⟨-, rfl⟩ | ⟨-, _, _, -, -, rfl⟩⟩ := MultimemCut.stepLdReduce_spec h
-  · intro vs x hx
-    match vs, hx with
-    | [some cell], hx =>
-      obtain ⟨acc', -, hx⟩ := Expr.bind_ok hx
-      cases hx
-      exact .inl ⟨j, q + 1, some acc', rfl⟩
-  · intro vs x hx
-    cases hx
-    split
-    · exact .inl ⟨j + 1, 0, none, rfl⟩
-    · exact .inr rfl
-
 private theorem stepSt_conts {α : Type} {a : Agent} {P : MultimemCut.StPlan}
     {j q : Nat} {val : Option Expr.Scalar} {again : Nat → Nat → Option Expr.Scalar → α} {done : α}
     {n : Next (Except String α)} (h : MultimemCut.stepSt a P j q val again done = .ok n) :
@@ -505,21 +425,6 @@ private theorem stepSt_conts {α : Type} {a : Agent} {P : MultimemCut.StPlan}
       · exact .inl ⟨j + 1, 0, none, rfl⟩
       · exact .inr rfl
 
-/-- **KeepsSignals (`T.multimem_ld_reduce`).** -/
-theorem resolveMultimemLdReduce_keeps {q : Cursor} {s : Statement} {a : Agent}
-    {args : List Argument} {n : Next (Except String Cursor)}
-    (h : q.resolveMultimemLdReduce s a args = .ok n) :
-    Conts (fun q' => KeepsSignals q q' ∧ MultimemCut.clear q'.names = MultimemCut.clear q.names) n := by
-  obtain ⟨_, _, _, -, -, -, hstep⟩ := resolveMultimemLdReduce_spec h
-  have hc := stepLdReduce_conts hstep
-  cases n with
-  | finish => trivial
-  | emitGroup _ _ k =>
-    intro vs x hx
-    rcases hc vs x hx with ⟨j', q', v, rfl⟩ | rfl
-    · exact ⟨⟨rfl, rfl, rfl⟩, by simp [multimemNext, MultimemCut.clear_bindState, MultimemCut.clear_clear]⟩
-    · exact ⟨⟨rfl, rfl, rfl⟩, by simp [multimemDone, MultimemCut.clear_clear]⟩
-
 /-- **KeepsSignals (`T.multimem_st`).** -/
 theorem resolveMultimemSt_keeps {q : Cursor} {s : Statement} {a : Agent}
     {args : List Argument} {n : Next (Except String Cursor)}
@@ -534,22 +439,6 @@ theorem resolveMultimemSt_keeps {q : Cursor} {s : Statement} {a : Agent}
     rcases hc vs x hx with ⟨j', q', v, rfl⟩ | rfl
     · exact ⟨⟨rfl, rfl, rfl⟩, by simp [multimemNext, MultimemCut.clear_bindState, MultimemCut.clear_clear]⟩
     · exact ⟨⟨rfl, rfl, rfl⟩, by simp [multimemDone, MultimemCut.clear_clear]⟩
-
-/-- **ReadFree (`T.multimem_ld_reduce`).** -/
-theorem resolveMultimemLdReduce_readFree {ctx : Context} {q : Cursor} {s : Statement} {a : Agent}
-    {args : List Argument} {n : Next (Except String Cursor)}
-    (hrf : ReadFreeCode ctx q.signals (s :: q.todo))
-    (h : q.resolveMultimemLdReduce s a args = .ok n) :
-    Conts (ReadFree ctx) n := by
-  obtain ⟨_, _, _, -, -, -, hstep⟩ := resolveMultimemLdReduce_spec h
-  have hc := stepLdReduce_conts hstep
-  cases n with
-  | finish => trivial
-  | emitGroup _ _ k =>
-    intro vs x hx
-    rcases hc vs x hx with ⟨_, _, _, rfl⟩ | rfl
-    · exact hrf
-    · exact hrf.tail
 
 /-- **ReadFree (`T.multimem_st`).** -/
 theorem resolveMultimemSt_readFree {ctx : Context} {q : Cursor} {s : Statement} {a : Agent}
@@ -588,89 +477,28 @@ private theorem bindState_scoped {a : Agent} {names : List (Name × Expr.Scalar)
     · exact False.elim (hv r (congrArg some hwr.symm))
     · exact hs n r hm
 
-private theorem readReduceCell_ne_region {d : VeriTile.Triton.TileDType} {cell : MemCell}
-    {v : Expr.Scalar} (h : MultimemCut.readReduceCell d cell = .ok v) (r : Expr.Region) :
-    v ≠ .region r := by
-  unfold MultimemCut.readReduceCell at h
-  cases d with
-  | int =>
-    cases hread : cell.readAs .int with
-    | none => simp [hread] at h
-    | some i =>
-      simp only [hread] at h
-      split at h
-      · cases h; intro hr; cases hr
-      · cases h
-  | real | fp32 | fp16 | bf16 =>
-    simp only [MultimemCut.floatOfTile] at h
-    split at h
-    · cases h; intro hr; cases hr
-    · cases h
-  | f8e4 | f8e5 | nat | bool | ptr | blockPtr =>
-    simp [MultimemCut.floatOfTile] at h
-
-private theorem accumulateCell_ne_region {d : VeriTile.Triton.TileDType}
-    {acc : Option Expr.Scalar} {cell : MemCell} {v : Expr.Scalar}
-    (h : MultimemCut.accumulateCell d acc cell = .ok v) (r : Expr.Region) :
-    v ≠ .region r := by
-  unfold MultimemCut.accumulateCell at h
-  obtain ⟨cur, hcur, h⟩ := Expr.bind_ok h
-  cases acc with
-  | none =>
-    cases h
-    exact readReduceCell_ne_region hcur r
-  | some prev =>
-    dsimp only at h
-    split at h
-    · split at h
-      · cases h; intro hr; cases hr
-      · cases h
-    · split at h
-      · cases h; intro hr; cases hr
-      · cases h
-    · cases h
-
 private theorem loadStoreCell_ne_region {d : VeriTile.Triton.TileDType} {cell : MemCell}
     {v : Expr.Scalar} (h : MultimemCut.loadStoreCell d cell = .ok v) (r : Expr.Region) :
     v ≠ .region r := by
   unfold MultimemCut.loadStoreCell at h
-  split at h
-  · cases hsc : PutCut.toScalar cell with
-    | none => simp [hsc] at h
-    | some w =>
-      simp only [hsc, Except.ok.injEq] at h
-      subst h
-      obtain ⟨dt, x⟩ := cell
-      cases dt <;> simp only [PutCut.toScalar, Option.some.injEq, reduceCtorEq] at hsc <;>
-        subst hsc <;> intro hr <;> cases hr
-  · cases h
+  split at h; swap; · cases h
+  split at h; swap; · cases h
+  cases hsc : PutCut.toScalar cell with
+  | none => simp [hsc] at h
+  | some w =>
+    simp only [hsc, Except.ok.injEq] at h
+    subst h
+    obtain ⟨dt, x⟩ := cell
+    cases dt <;> simp only [PutCut.toScalar, Option.some.injEq, reduceCtorEq] at hsc <;>
+      subst hsc <;> intro hr <;> cases hr
 
 private theorem storeCellOf_ne_region {d : VeriTile.Triton.TileDType} {v : Expr.Scalar}
     {c : MemCell} (h : MultimemCut.storeCellOf d v = .ok c) (r : Expr.Region) :
     v ≠ .region r := by
   intro hr
   subst hr
-  simp [MultimemCut.storeCellOf, PutCut.ofScalar] at h
-
-/-- **Scoped (`T.multimem_ld_reduce`).** Every continuation cursor preserves `Expr.Scoped a`. -/
-theorem resolveMultimemLdReduce_scoped {q : Cursor} {s : Statement} {a : Agent}
-    {args : List Argument} {n : Next (Except String Cursor)} (hs : Expr.Scoped a q.names)
-    (h : q.resolveMultimemLdReduce s a args = .ok n) :
-    Conts (fun q' => Expr.Scoped a q'.names) n := by
-  obtain ⟨P, j, qRank, -, -, -, hstep⟩ := resolveMultimemLdReduce_spec h
-  obtain ⟨_, _, -, -, -, -, ⟨-, rfl⟩ | ⟨-, v, c, -, hc, rfl⟩⟩ := MultimemCut.stepLdReduce_spec hstep
-  · intro vs q' hq
-    match vs, hq with
-    | [some cell], hq =>
-      obtain ⟨acc', hacc', hq⟩ := Expr.bind_ok hq
-      cases hq
-      exact bindState_scoped (fun r hr => accumulateCell_ne_region hacc' r (Option.some.inj hr))
-        (clear_scoped hs)
-  · intro vs q' hq
-    cases hq
-    split
-    · exact bindState_scoped (v := none) (fun _ hr => nomatch hr) (clear_scoped hs)
-    · exact clear_scoped hs
+  unfold MultimemCut.storeCellOf at h
+  split at h <;> simp [PutCut.ofScalar] at h
 
 /-- **Scoped (`T.multimem_st`).** Every continuation cursor preserves `Expr.Scoped a`. -/
 theorem resolveMultimemSt_scoped {q : Cursor} {s : Statement} {a : Agent}
@@ -1092,7 +920,7 @@ private theorem noMultimemList_append_right {xs ys : List Statement}
 
 private theorem replayable_noMultimem {s : Statement} (h : replayable s = Bool.true) :
     MultimemCut.noMultimemStmt s := by
-  cases s <;> first | trivial | simp [replayable] at h
+  cases s <;> trivial
 
 private theorem all_replayable_noMultimem {xs : List Statement}
     (h : xs.all replayable = Bool.true) : MultimemCut.noMultimemList xs := by
@@ -1509,18 +1337,20 @@ end Unroll
 #axiomsClean VeriTile.TileLang.Scale.MultimemCut.elemOf_bindState
 #axiomsClean VeriTile.TileLang.Scale.MultimemCut.rankOf_bindState
 #axiomsClean VeriTile.TileLang.Scale.MultimemCut.lookup_acc_bindState
-#axiomsClean VeriTile.TileLang.Scale.MultimemCut.lowerReplicaEvents_ldReduce_add
-#axiomsClean VeriTile.TileLang.Scale.MultimemCut.lowerReplicaEvents_ldReduce_nonAdd
+#axiomsClean VeriTile.TileLang.Scale.MultimemCut.vecElems_pos_of_stSupported
+#axiomsClean VeriTile.TileLang.Scale.MultimemCut.loadStoreCell_roundtrip
+#axiomsClean VeriTile.TileLang.Scale.MultimemCut.threadElems_mem
+#axiomsClean VeriTile.TileLang.Scale.MultimemCut.threadElems_lt
+#axiomsClean VeriTile.TileLang.Scale.MultimemCut.threadElems_disjoint
+#axiomsClean VeriTile.TileLang.Scale.MultimemCut.threadElems_complete
+#axiomsClean VeriTile.TileLang.Scale.MultimemCut.selectAddrs_length
+#axiomsClean VeriTile.TileLang.Scale.MultimemCut.selectAddrs_getElem?
+#axiomsClean VeriTile.TileLang.Scale.MultimemCut.selectAddrs_range
 #axiomsClean VeriTile.TileLang.Scale.MultimemCut.lowerReplicaEvents_st
-#axiomsClean VeriTile.TileLang.Scale.MultimemCut.stepLdReduce_load
-#axiomsClean VeriTile.TileLang.Scale.MultimemCut.stepLdReduce_store
 #axiomsClean VeriTile.TileLang.Scale.MultimemCut.stepSt_load
 #axiomsClean VeriTile.TileLang.Scale.MultimemCut.stepSt_store
 #axiomsClean VeriTile.TileLang.Scale.MultimemCut.primArgs_eq_multimemArgs
-#axiomsClean VeriTile.TileLang.Scale.MultimemCut.lowerReplicaEvents_eq_multimemArgs_ldReduce
 #axiomsClean VeriTile.TileLang.Scale.MultimemCut.lowerReplicaEvents_eq_multimemArgs_st
-#axiomsClean VeriTile.TileLang.Scale.MultimemCut.stepLdReduce_nonAdd_error
-#axiomsClean VeriTile.TileLang.Scale.MultimemCut.stepLdReduce_spec
 #axiomsClean VeriTile.TileLang.Scale.MultimemCut.stepSt_spec
 #axiomsClean VeriTile.TileLang.Scale.MultimemCut.noMultimemList_append
 #axiomsClean VeriTile.TileLang.Scale.MultimemCut.noMultimemList_dropWhile
@@ -1530,20 +1360,16 @@ end Unroll
 #axiomsClean VeriTile.TileLang.Scale.Cursor.site_multimemSt
 #axiomsClean VeriTile.TileLang.Scale.Cursor.resolveCutWithMultimem_ldReduce
 #axiomsClean VeriTile.TileLang.Scale.Cursor.resolveCutWithMultimem_st
-#axiomsClean VeriTile.TileLang.Scale.Cursor.multimemLdReducePlan_reduceOp
-#axiomsClean VeriTile.TileLang.Scale.Cursor.resolveMultimemLdReduce_spec
+#axiomsClean VeriTile.TileLang.Scale.Cursor.resolveMultimemLdReduce_refused
+#axiomsClean VeriTile.TileLang.Scale.Cursor.resolveCutWithMultimem_ldReduce_refused
+#axiomsClean VeriTile.TileLang.Scale.Cursor.resolveMultimemSt_nonCtaOrThread
+#axiomsClean VeriTile.TileLang.Scale.Cursor.multimemStPlan_spec
+#axiomsClean VeriTile.TileLang.Scale.Cursor.multimemStPlan_thread_spec
 #axiomsClean VeriTile.TileLang.Scale.Cursor.resolveMultimemSt_spec
-#axiomsClean VeriTile.TileLang.Scale.Cursor.resolveMultimemLdReduce_nonAdd_error
-#axiomsClean VeriTile.TileLang.Scale.Cursor.resolveMultimemLdReduce_nonAdd_exact
-#axiomsClean VeriTile.TileLang.Scale.Cursor.resolveMultimemLdReduce_replicas
 #axiomsClean VeriTile.TileLang.Scale.Cursor.resolveMultimemSt_replicas
-#axiomsClean VeriTile.TileLang.Scale.Cursor.resolveMultimemLdReduce_no_syncEdge
 #axiomsClean VeriTile.TileLang.Scale.Cursor.resolveMultimemSt_no_syncEdge
-#axiomsClean VeriTile.TileLang.Scale.Cursor.resolveMultimemLdReduce_keeps
 #axiomsClean VeriTile.TileLang.Scale.Cursor.resolveMultimemSt_keeps
-#axiomsClean VeriTile.TileLang.Scale.Cursor.resolveMultimemLdReduce_readFree
 #axiomsClean VeriTile.TileLang.Scale.Cursor.resolveMultimemSt_readFree
-#axiomsClean VeriTile.TileLang.Scale.Cursor.resolveMultimemLdReduce_scoped
 #axiomsClean VeriTile.TileLang.Scale.Cursor.resolveMultimemSt_scoped
 #axiomsClean VeriTile.TileLang.Scale.Cursor.programWithMultimem_sound_lib
 #axiomsClean VeriTile.TileLang.Scale.Cursor.nextWithMultimem_determine_lib

@@ -1,47 +1,55 @@
 import VeriTile.TileLang.Scale.ResolverProgram
 
-/-! UNSIGNED (#2596). Additive TileScale cursor cut for `T.multimem_ld_reduce` and
-`T.multimem_st` (`DL-98`), built on `Scale.Mem.lowerMultimem` and `ScaleArgs.multimemArgs`,
-leaving `Cursor.lean`, `CursorNested.lean`, `CursorLoop.lean`, `ResolverProgram.lean`,
-`Mem.lean`, `Args.lean`, and every frozen definition untouched.
+/-! UNSIGNED (#2596). Additive TileScale cursor cut for `T.multimem_st` (`DL-98`), built on
+`Scale.Mem.lowerMultimem`, leaving `Cursor.lean`, `CursorNested.lean`, `CursorLoop.lean`,
+`ResolverProgram.lean`, `Mem.lean`, `Args.lean`, and every frozen definition untouched.
 
-At the TileScale pin `71e71457` (`tilelang/language/distributed/multimem.py:15-105`,
-`examples/distributed/allreduce/example_multimem_allreduce.py:48-91`, PrimitiveSources §5.5):
-- `T.multimem_ld_reduce(src, dst, reduce_op=T.MultimemReduceOp.ADD)` reads every peer replica
-  `r ∈ 0 .. numRanks - 1` of the symmetric global slice `src` via `Scale.Mem.lowerMultimem`
-  (W1 plain per-replica loads; every non-`ADD` `reduce_op` is refused fail-closed) and writes
-  the accumulated sum into the agent-local destination region `dst`.
-- `T.multimem_st(src, dst)` reads each element of the agent-local source region `src` via a
-  plain load and broadcasts it via `Scale.Mem.lowerMultimem .st` as W1 plain per-replica
-  stores to every peer replica `r ∈ 0 .. numRanks - 1` of the symmetric global slice `dst`.
-
-Exact carrier & ordering boundary (no over-claiming):
-- Every emitted group is a singleton (`tail = []`, satisfying `CASGroup` and `SoundLaunch.groups`),
-  and every emitted access has `.plain` mode (W1: zero `SyncEdge`, no S6 collective on
-  `multimem_ld_reduce` per `#65`).
-- Floating-point accumulation for `.real`, `.fp32`, `.fp16`, and `.bf16` uses exact addition on
-  the `WithBot ℝ` carrier (`WithBot.realAdd`, matching `RoundingModel.triv` and `CursorPilot.lean`);
-  no hardware IEEE-754 rounding or associativity order is claimed.
-- Signed `int32` accumulation (`.int` with `int64 = false`) uses checked signed 32-bit addition
-  (`-2^31 ≤ s ∧ s < 2^31`), failing closed on overflow.
+Scope and fail-closed boundaries (TileScale pin `71e71457`):
+- **`T.multimem_ld_reduce` is refused fail-closed for every call** until floating-point reduction
+  semantics land (owner lists 71/72). No exact-real floating-point reduction and no `int32`
+  reduction are modeled here; Part C1 (`one_shot` `bf16` pilot upgrade) waits on FP.
+- **`T.multimem_st(src, dst)`** (`tilelang/language/distributed/multimem.py:54-83`,
+  `src/op/multimem.cc:35-43,311-341`) is modeled strictly as a typed bit-copy (zero arithmetic):
+  each owned element of the agent-local source region `src` is read via a plain load and broadcast
+  via `Scale.Mem.lowerMultimem .st` as W1 plain per-replica stores to every peer replica
+  `r ∈ 0 .. numRanks - 1` of the symmetric global slice `dst`.
+- **Pin-admissible dtypes only (`src/op/multimem.cc:35-43`, `DTypeToTag`):** `T.multimem_st`
+  accepts only `.fp32`, `.fp16`, and `.bf16`. Every other dtype (including `.int`, `.real`,
+  `.nat`, `.bool`, `.f8e4`, `.f8e5`) is refused fail-closed.
+- **Thread ownership (`src/op/multimem.cc:311-341`):**
+  - `.cta c` executes as a whole-CTA operation over all `0 .. n - 1` elements (requiring `n` to be
+    a positive multiple of the 32-bit vector width: `1` for `.fp32`, `2` for `.fp16` / `.bf16`).
+  - `.thread c g t` requires `SyncCut.threadsOf q.names = .ok B` and `t < B`, assigns each 32-bit
+    vector unit `i / vec` uniquely to owner thread `(i / vec) % B` (`threadElems B vec n t`), and
+    refuses any thread with no owned element (`threadElems = []`) fail-closed.
+  - `.group` and `.rank` agents are refused fail-closed.
+- **Ordering boundary:** every emitted group is a singleton (`tail = []`, satisfying `CASGroup`
+  and `SoundLaunch.groups`), and every emitted access has `.plain` mode (W1: zero `SyncEdge`).
 
 Per-call progress lives in three reserved cursor bindings whose names no Python identifier can
 spell (`elemName`, `rankName`, `accName`), while the call remains at the head of `todo` until
-its final element completes, at which point all three reserved bindings are cleared. -/
+its final owned element completes, at which point all three reserved bindings are cleared. -/
 
 namespace VeriTile.TileLang.Scale.MultimemCut
 open Lean VeriTile.Dist
-open VeriTile.Triton (FloatDType MemCell TileDType WithBot.realAdd)
+open VeriTile.Triton (MemCell TileDType)
+
+/-! ## Fail-closed refusal message for `T.multimem_ld_reduce` -/
+
+/-- Exact fail-closed refusal message returned for every `T.multimem_ld_reduce` cut until
+floating-point reduction semantics land (owner lists 71/72). -/
+def ldReduceRefusal : String :=
+  "T.multimem_ld_reduce is refused until floating-point reduction semantics land (owner lists 71/72)"
 
 /-! ## Reserved cursor state bindings -/
 
-/-- Not a Python identifier, so no source name collides with it. Current element index `j`. -/
+/-- Not a Python identifier, so no source name collides with it. Current owned-element index `j`. -/
 def elemName : Name := .str .anonymous "#multimem_elem"
 
 /-- Not a Python identifier. Current replica phase `q`. -/
 def rankName : Name := .str .anonymous "#multimem_rank"
 
-/-- Not a Python identifier. Running reduction accumulator or loaded broadcast value. -/
+/-- Not a Python identifier. Loaded scalar value awaiting per-replica broadcast stores. -/
 def accName : Name := .str .anonymous "#multimem_acc"
 
 /-- Predicate recognizing the three reserved multimem progress bindings. -/
@@ -52,7 +60,7 @@ def reserved (n : Name) : Bool :=
 def clear (names : List (Name × Expr.Scalar)) : List (Name × Expr.Scalar) :=
   names.filter fun x => !reserved x.1
 
-/-- Record element index `j`, replica phase `q`, and optional scalar `v` in front of `names`. -/
+/-- Record owned-element index `j`, replica phase `q`, and optional scalar `v` in front of `names`. -/
 def bindState (j q : Nat) (v : Option Expr.Scalar) (names : List (Name × Expr.Scalar)) :
     List (Name × Expr.Scalar) :=
   (elemName, .integer j) :: (rankName, .integer q) ::
@@ -60,7 +68,7 @@ def bindState (j q : Nat) (v : Option Expr.Scalar) (names : List (Name × Expr.S
     | some w => (accName, w) :: names
     | none => names
 
-/-- Read the current element index `j` from cursor bindings (defaults to `0`). -/
+/-- Read the current owned-element index `j` from cursor bindings (defaults to `0`). -/
 def elemOf (names : List (Name × Expr.Scalar)) : Except String Nat :=
   match names.lookup elemName with
   | none => .ok 0
@@ -76,30 +84,15 @@ def rankOf (names : List (Name × Expr.Scalar)) : Except String Nat :=
     if 0 ≤ q then .ok q.toNat else .error "negative multimem rank phase"
   | some _ => .error "multimem rank phase is not an integer"
 
-/-! ## Argument parsing and operand classification -/
+/-! ## Argument parsing, replica lowering, and typed bit-copy helpers -/
 
-/-- Python-style argument lookup (positional at `index` or keyword `key`), without `open private`. -/
+/-- Python-style argument lookup (positional at `index` or keyword `key`). -/
 def arg? (args : List Argument) (key : Name) (index : Nat) : Option Value :=
   match args[index]? with
   | some (.pos v) => some v
   | _ => args.findSome? fun
     | .keyword k v => if k == key then some v else none
     | _ => none
-
-/-- Parse the `reduce_op` argument of `T.multimem_ld_reduce`, accepting either the enum spelling
-`T.MultimemReduceOp.<OP>` (verbatim `oneShotProgram` / `twoShotProgram`) or the string literal
-`"<OP>"`. Unknown spellings or non-literal expressions are refused fail-closed. -/
-def parseReduceOp : Option Value → Except String Mem.MultimemReduceOp
-  | none => .ok .add
-  | some (.ident (.str (.str `T "MultimemReduceOp") s)) =>
-    match Mem.parseMultimemReduceOp s with
-    | some op => .ok op
-    | none => .error "invalid multimem_ld_reduce reduce_op"
-  | some (.string s) =>
-    match Mem.parseMultimemReduceOp s with
-    | some op => .ok op
-    | none => .error "invalid multimem_ld_reduce reduce_op"
-  | some _ => .error "expected a literal multimem_ld_reduce reduce_op"
 
 /-- Check whether `sp` is local to and accessible by agent `a` without peer remapping. -/
 def isLocalSpace (a : Agent) : Space → Bool
@@ -129,130 +122,100 @@ def extractLaneEvent : List Event → Except String Event
   | [e] => .ok e
   | _ => .error "unexpected multimem lane shape"
 
-/-- Lower one multimem cell operation through `Scale.Mem.lowerMultimem` and extract its ordered
-per-replica W1 plain events across `0 .. numRanks - 1`. Refuses non-`ADD` reduce ops fail-closed
-whenever `Scale.Mem.lowerMultimem` returns `none`. -/
-def lowerReplicaEvents (op : Mem.MultimemOp) (a : Agent) (p : Addr) (numRanks : Nat) :
+/-- Lower one `T.multimem_st` cell operation through `Scale.Mem.lowerMultimem .st` and extract its
+ordered per-replica W1 plain store events across `0 .. numRanks - 1`. -/
+def lowerReplicaEvents (a : Agent) (p : Addr) (numRanks : Nat) :
     Except String (List Event) := do
   unless 0 < numRanks do throw "multimem needs a positive world size"
-  match Mem.lowerMultimem op (primArgs a p numRanks) with
+  match Mem.lowerMultimem .st (primArgs a p numRanks) with
   | some (.lanes lanes) => lanes.mapM extractLaneEvent
-  | some _ => throw "unexpected multimem row instance"
-  | none => throw "unsupported multimem_ld_reduce reduce_op"
+  | _ => throw "unexpected multimem row instance"
 
-/-! ## Cell value reduction and typed storage -/
-
-/-- Floating dtypes supported by `T.multimem_ld_reduce` exact-`WithBot ℝ` sum accumulation. -/
-def floatOfTile : TileDType → Option FloatDType
-  | .real => some .real
-  | .fp32 => some .fp32
-  | .fp16 => some .fp16
-  | .bf16 => some .bf16
-  | _ => none
-
-/-- Dtypes admitted by `T.multimem_ld_reduce`: floating channels (`.real`, `.fp32`, `.fp16`, `.bf16`)
-and signed `int32` (`.int` with `int64 = false`). -/
-def reduceSupported (dtype : TileDType) (int64 : Bool) : Bool :=
-  match dtype with
-  | .real | .fp32 | .fp16 | .bf16 => Bool.true
-  | .int => !int64
+/-- Pin-admissible `T.multimem_st` dtypes (`src/op/multimem.cc:35-43`, `DTypeToTag`): strictly
+`.fp32`, `.fp16`, and `.bf16`. Pure typed bit-copy; zero arithmetic. -/
+def stSupported : TileDType → Bool
+  | .fp32 | .fp16 | .bf16 => Bool.true
   | _ => Bool.false
 
-/-- Read one loaded replica cell at expected dtype `dtype` for `T.multimem_ld_reduce`. -/
-def readReduceCell (dtype : TileDType) (cell : MemCell) : Except String Expr.Scalar :=
-  match dtype with
-  | .int =>
-    match cell.readAs .int with
-    | some i =>
-      if -2^31 ≤ i ∧ i < 2^31 then .ok (.integer i)
-      else .error "multimem_ld_reduce int32 value out of range"
-    | none => .error "multimem_ld_reduce loaded cell dtype mismatch"
-  | d =>
-    match floatOfTile d with
-    | some fd =>
-      match cell.readAs fd.toTileDType with
-      | some x => .ok (.float fd (fd.toWithBot x))
-      | none => .error "multimem_ld_reduce loaded cell dtype mismatch"
-    | none => .error "unsupported multimem_ld_reduce dtype"
+/-- Number of scalar elements packed into one 32-bit multimem vector unit at TileScale pin
+`71e71457` (`src/op/multimem.cc:311-341`): `1` for `.fp32`, `2` for `.fp16` / `.bf16`
+(`f16x2` / `bf16x2`). Returns `0` for unsupported dtypes. -/
+def vecElems : TileDType → Nat
+  | .fp32 => 1
+  | .fp16 | .bf16 => 2
+  | _ => 0
 
-/-- Accumulate a newly loaded replica cell into the running sum (`acc = none` on replica 0).
-Floating dtypes accumulate via exact `WithBot.realAdd`; signed `int32` accumulates with
-overflow checking at `[-2^31, 2^31)`. -/
-def accumulateCell (dtype : TileDType) (acc : Option Expr.Scalar) (cell : MemCell) :
-    Except String Expr.Scalar := do
-  let cur ← readReduceCell dtype cell
-  match acc with
-  | none => return cur
-  | some prev =>
-    match prev, cur with
-    | .integer a, .integer b =>
-      let s := a + b
-      if -2^31 ≤ s ∧ s < 2^31 then .ok (.integer s)
-      else .error "multimem_ld_reduce signed int32 overflow"
-    | .float fd a, .float fd' b =>
-      if fd == fd' then .ok (.float fd (WithBot.realAdd a b))
-      else .error "multimem_ld_reduce accumulator dtype mismatch"
-    | _, _ => .error "multimem_ld_reduce accumulator dtype mismatch"
-
-/-- Convert a scalar binding to a `MemCell` of expected dtype `dtype`. -/
+/-- Convert a scalar binding to a `MemCell` of pin-admissible dtype `dtype` (pure typed copy). -/
 def storeCellOf (dtype : TileDType) (v : Expr.Scalar) : Except String MemCell :=
-  match PutCut.ofScalar v with
-  | some c =>
-    if c.1 == dtype then .ok c else .error "multimem stored value dtype mismatch"
-  | none => .error "unsupported multimem stored value"
+  if stSupported dtype then
+    match PutCut.ofScalar v with
+    | some c =>
+      if c.1 == dtype then .ok c else .error "multimem_st stored value dtype mismatch"
+    | none => .error "unsupported multimem_st stored value"
+  else .error "unsupported multimem_st dtype (expected fp32, fp16, or bf16)"
 
-/-- Convert a loaded cell for `T.multimem_st` to a scalar binding, checking its dtype. -/
+/-- Convert a loaded cell for `T.multimem_st` to a scalar binding, checking its pin-admissible
+dtype (pure typed copy). -/
 def loadStoreCell (dtype : TileDType) (cell : MemCell) : Except String Expr.Scalar :=
-  if cell.1 == dtype then
-    match PutCut.toScalar cell with
-    | some v => .ok v
-    | none => .error "unsupported multimem_st cell"
-  else .error "multimem_st loaded cell dtype mismatch"
+  if stSupported dtype then
+    if cell.1 == dtype then
+      match PutCut.toScalar cell with
+      | some v => .ok v
+      | none => .error "unsupported multimem_st cell"
+    else .error "multimem_st loaded cell dtype mismatch"
+  else .error "unsupported multimem_st dtype (expected fp32, fp16, or bf16)"
 
-/-! ## Lowered call plans and single-event steppers -/
+/-! ## Thread ownership (`src/op/multimem.cc:311-341`) -/
 
-/-- Validated per-call plan for `T.multimem_ld_reduce(src, dst, reduce_op=...)`. -/
-structure LdReducePlan where
-  srcAddrs : List Addr
-  dstAddrs : List Addr
-  dtype : TileDType
-  numRanks : Nat
-  reduceOp : Mem.MultimemReduceOp
+/-- Unique owner thread id within a `B`-thread CTA for element `i` under 32-bit vector width `vec`:
+vector unit `i / vec` belongs to thread `(i / vec) % B`. -/
+def ownerThread (B vec i : Nat) : Nat :=
+  (i / vec) % B
 
-/-- Validated per-call plan for `T.multimem_st(src, dst)`. -/
+/-- Ordered list of element indices in `0 .. n - 1` owned by thread `t` in a `B`-thread CTA under
+32-bit vector width `vec`. -/
+def threadElems (B vec n t : Nat) : List Nat :=
+  (List.range n).filter fun i => ownerThread B vec i == t
+
+/-- Project an address list onto the ordered element indices in `idxs`. -/
+def selectAddrs (addrs : List Addr) (idxs : List Nat) : List Addr :=
+  idxs.filterMap fun i => addrs[i]?
+
+/-- Select the element indices in `0 .. n - 1` owned by agent `a` for a `T.multimem_st` of `n`
+elements with 32-bit vector width `vec`:
+- `.cta _`: owns every element `0 .. n - 1` (whole-CTA model);
+- `.thread _ _ t`: requires `SyncCut.threadsOf names = .ok B` and `t < B`, and owns only
+  `threadElems B vec n t` (each 32-bit vector unit has one owner `(i / vec) % B`; threads with no
+  owned element are refused fail-closed);
+- `.group _ _` / `.rank _`: refused fail-closed. -/
+def ownedElems (names : List (Name × Expr.Scalar)) (a : Agent) (vec n : Nat) :
+    Except String (List Nat) := do
+  unless 0 < vec && n % vec = 0 do
+    throw "multimem_st element count must be a multiple of the 32-bit vector width"
+  match a with
+  | .cta _ =>
+    if 0 < n then .ok (List.range n)
+    else throw "multimem operand is empty"
+  | .thread _ _ t =>
+    let B ← SyncCut.threadsOf names
+    unless t < B do throw "multimem_st thread index out of block bounds"
+    let idxs := threadElems B vec n t
+    if idxs.isEmpty then throw "multimem_st thread has no owned element"
+    else .ok idxs
+  | .group _ _ | .rank _ =>
+    throw "multimem_st needs a CTA or thread agent"
+
+/-! ## Lowered call plan and single-event stepper for `T.multimem_st` -/
+
+/-- Validated per-call plan for `T.multimem_st(src, dst)`, restricted to the elements owned by the
+issuing agent. -/
 structure StPlan where
   srcAddrs : List Addr
   dstAddrs : List Addr
   dtype : TileDType
   numRanks : Nat
 
-/-- One singleton event of `T.multimem_ld_reduce` at element `j`, phase `q`:
-- `q < P.numRanks`: W1 plain load of replica `q` of `P.srcAddrs[j]`, read directly off
-  `Scale.Mem.lowerMultimem (.ldReduce P.reduceOp)`, accumulating the returned cell;
-- `q = P.numRanks`: plain store of the reduced sum into local `P.dstAddrs[j]`, advancing to
-  element `j + 1` or resuming `done`. -/
-def stepLdReduce {α : Type} (a : Agent) (P : LdReducePlan) (j q : Nat)
-    (acc : Option Expr.Scalar) (again : Nat → Nat → Option Expr.Scalar → α) (done : α) :
-    Except String (Next (Except String α)) := do
-  let some srcAddr := P.srcAddrs[j]? | throw "multimem_ld_reduce element index out of bounds"
-  let some dstAddr := P.dstAddrs[j]? | throw "multimem_ld_reduce destination index out of bounds"
-  let events ← lowerReplicaEvents (.ldReduce P.reduceOp) a srcAddr P.numRanks
-  if q < P.numRanks then
-    let some ev := events[q]? | throw "multimem_ld_reduce replica index out of bounds"
-    return .emitGroup ⟨a, ev, .noValue⟩ [] fun
-      | [some cell] => do
-        let acc' ← accumulateCell P.dtype acc cell
-        return again j (q + 1) (some acc')
-      | _ => .error "expected a single multimem_ld_reduce load result"
-  else if q = P.numRanks then
-    let some v := acc | throw "missing multimem_ld_reduce accumulated value"
-    let c ← storeCellOf P.dtype v
-    return .emitGroup ⟨a, .access .store dstAddr .plain, .store c⟩ [] fun _ =>
-      .ok (if j + 1 < P.srcAddrs.length then again (j + 1) 0 none else done)
-  else
-    throw "multimem_ld_reduce rank phase out of bounds"
-
-/-- One singleton event of `T.multimem_st` at element `j`, phase `q`:
+/-- One singleton event of `T.multimem_st` at owned-element index `j`, phase `q`:
 - `q = 0`: plain load of local `P.srcAddrs[j]`;
 - `1 ≤ q ≤ P.numRanks`: W1 plain store of the loaded value to replica `q - 1` of `P.dstAddrs[j]`,
   read directly off `Scale.Mem.lowerMultimem .st`. -/
@@ -261,7 +224,7 @@ def stepSt {α : Type} (a : Agent) (P : StPlan) (j q : Nat)
     Except String (Next (Except String α)) := do
   let some srcAddr := P.srcAddrs[j]? | throw "multimem_st element index out of bounds"
   let some dstAddr := P.dstAddrs[j]? | throw "multimem_st destination index out of bounds"
-  let events ← lowerReplicaEvents .st a dstAddr P.numRanks
+  let events ← lowerReplicaEvents a dstAddr P.numRanks
   if q = 0 then
     return .emitGroup ⟨a, .access .load srcAddr .plain, .noValue⟩ [] fun
       | [some cell] => do
@@ -312,6 +275,88 @@ theorem lookup_acc_bindState (j q : Nat) (v : Expr.Scalar)
   have h2 : (accName == rankName) = Bool.false := by decide
   simp [bindState, List.lookup, h1, h2]
 
+theorem vecElems_pos_of_stSupported {d : TileDType} (h : stSupported d = Bool.true) :
+    0 < vecElems d := by
+  cases d <;> simp [stSupported] at h <;> simp [vecElems]
+
+/-- **Pure typed bit-copy round-trip.** Loading any pin-admissible cell and converting back to a
+`MemCell` reproduces the exact cell unchanged, with zero arithmetic. -/
+theorem loadStoreCell_roundtrip {cell : MemCell} (h : stSupported cell.1 = Bool.true) :
+    ∃ v, loadStoreCell cell.1 cell = .ok v ∧ storeCellOf cell.1 v = .ok cell := by
+  obtain ⟨d, x⟩ := cell
+  cases d <;> simp [stSupported] at h
+  · exact ⟨.float .fp32 x, by simp [loadStoreCell, stSupported, PutCut.toScalar],
+      by simp [storeCellOf, stSupported, PutCut.ofScalar]⟩
+  · exact ⟨.float .fp16 x, by simp [loadStoreCell, stSupported, PutCut.toScalar],
+      by simp [storeCellOf, stSupported, PutCut.ofScalar]⟩
+  · exact ⟨.float .bf16 x, by simp [loadStoreCell, stSupported, PutCut.toScalar],
+      by simp [storeCellOf, stSupported, PutCut.ofScalar]⟩
+
+/-- Membership characterization for `threadElems`. -/
+theorem threadElems_mem {B vec n t i : Nat} :
+    i ∈ threadElems B vec n t ↔ i < n ∧ ownerThread B vec i = t := by
+  simp [threadElems, List.mem_filter, List.mem_range]
+
+/-- Every index returned by `threadElems` lies strictly below `n`. -/
+theorem threadElems_lt {B vec n t i : Nat} (h : i ∈ threadElems B vec n t) : i < n :=
+  (threadElems_mem.mp h).1
+
+/-- **Disjoint thread ownership.** Distinct threads in a CTA never own the same element. -/
+theorem threadElems_disjoint {B vec n t₁ t₂ i : Nat} (hne : t₁ ≠ t₂)
+    (h₁ : i ∈ threadElems B vec n t₁) : i ∉ threadElems B vec n t₂ := by
+  intro h₂
+  rw [threadElems_mem] at h₁ h₂
+  exact hne (h₁.2.symm.trans h₂.2)
+
+/-- **Complete unique thread ownership.** For positive block size `B`, every element `i < n` has
+exactly one owner thread `t < B`. -/
+theorem threadElems_complete {B vec n i : Nat} (hB : 0 < B) (hi : i < n) :
+    ∃! t, t < B ∧ i ∈ threadElems B vec n t := by
+  refine ⟨ownerThread B vec i, ⟨Nat.mod_lt _ hB, threadElems_mem.mpr ⟨hi, rfl⟩⟩, ?_⟩
+  rintro t ⟨_, ht⟩
+  exact (threadElems_mem.mp ht).2.symm
+
+/-- Length preservation for `selectAddrs` when every index is in bounds. -/
+theorem selectAddrs_length {addrs : List Addr} {idxs : List Nat}
+    (h : ∀ i ∈ idxs, i < addrs.length) :
+    (selectAddrs addrs idxs).length = idxs.length := by
+  induction idxs with
+  | nil => rfl
+  | cons i is ih =>
+    have hi : i < addrs.length := h i (by simp)
+    have his : ∀ k ∈ is, k < addrs.length := fun k hk => h k (by simp [hk])
+    simp only [selectAddrs, List.filterMap_cons, List.getElem?_eq_getElem hi, List.length_cons]
+    exact congrArg Nat.succ (ih his)
+
+/-- Element-wise lookup for `selectAddrs` when every index is in bounds. -/
+theorem selectAddrs_getElem? {addrs : List Addr} {idxs : List Nat}
+    (h : ∀ i ∈ idxs, i < addrs.length) :
+    ∀ j : Nat, (selectAddrs addrs idxs)[j]? = (idxs[j]?).bind fun i => addrs[i]? := by
+  induction idxs with
+  | nil => intro j; simp [selectAddrs]
+  | cons i is ih =>
+    have hi : i < addrs.length := h i (by simp)
+    have his : ∀ k ∈ is, k < addrs.length := fun k hk => h k (by simp [hk])
+    intro j
+    cases j with
+    | zero => simp [selectAddrs, List.getElem?_eq_getElem hi]
+    | succ j =>
+      simp only [selectAddrs, List.filterMap_cons, List.getElem?_eq_getElem hi,
+        List.getElem?_cons_succ]
+      exact ih his j
+
+/-- Selecting `List.range addrs.length` returns `addrs` unchanged (whole-CTA case). -/
+theorem selectAddrs_range (addrs : List Addr) :
+    selectAddrs addrs (List.range addrs.length) = addrs := by
+  apply List.ext_getElem?
+  intro j
+  rw [selectAddrs_getElem? (fun i hi => List.mem_range.mp hi)]
+  by_cases hj : j < addrs.length
+  · simp [List.getElem?_range hj]
+  · have h1 : (List.range addrs.length)[j]? = none := List.getElem?_eq_none (by simp; omega)
+    have h2 : addrs[j]? = none := List.getElem?_eq_none (by omega)
+    simp [h1, h2]
+
 private theorem mapM_extractLaneEvent_map {α : Type} (f : α → Event) (xs : List α) :
     (xs.map fun x => [f x]).mapM extractLaneEvent = .ok (xs.map f) := by
   induction xs with
@@ -321,71 +366,17 @@ private theorem mapM_extractLaneEvent_map {α : Type} (f : α → Event) (xs : L
       Except.pure]
     rw [ih]
 
-/-- For `ADD` and `0 < numRanks`, `lowerReplicaEvents` produces the exact W1 plain loads for
-every rank `0 .. numRanks - 1`. -/
-theorem lowerReplicaEvents_ldReduce_add (a : Agent) (p : Addr) {numRanks : Nat}
-    (hpos : 0 < numRanks) :
-    lowerReplicaEvents (.ldReduce .add) a p numRanks =
-      .ok ((List.range numRanks).map fun r => .access .load { p with space := .global r } .plain) := by
-  unfold lowerReplicaEvents
-  simp only [hpos, ↓reduceIte, Mem.lowerMultimem_ldReduce_add_eq, primArgs, replicaAddrs,
-    List.map_map, Function.comp_def]
-  exact mapM_extractLaneEvent_map (fun r => Event.access .load { p with space := .global r } .plain)
-    (List.range numRanks)
-
-/-- Every non-`ADD` reduce op is refused fail-closed by `lowerReplicaEvents`. -/
-theorem lowerReplicaEvents_ldReduce_nonAdd {op : Mem.MultimemReduceOp} (hop : op ≠ .add)
-    (a : Agent) (p : Addr) {numRanks : Nat} (hpos : 0 < numRanks) :
-    lowerReplicaEvents (.ldReduce op) a p numRanks =
-      .error "unsupported multimem_ld_reduce reduce_op" := by
-  unfold lowerReplicaEvents
-  simp [hpos, Mem.lowerMultimem_ldReduce_nonAdd_none hop, throw, throwThe, MonadExceptOf.throw]
-
-/-- For `0 < numRanks`, `lowerReplicaEvents .st` produces the exact W1 plain stores for every
-rank `0 .. numRanks - 1`. -/
+/-- For `0 < numRanks`, `lowerReplicaEvents` produces the exact W1 plain stores for every rank
+`0 .. numRanks - 1`. -/
 theorem lowerReplicaEvents_st (a : Agent) (p : Addr) {numRanks : Nat}
     (hpos : 0 < numRanks) :
-    lowerReplicaEvents .st a p numRanks =
+    lowerReplicaEvents a p numRanks =
       .ok ((List.range numRanks).map fun r => .access .store { p with space := .global r } .plain) := by
   unfold lowerReplicaEvents
   simp only [hpos, ↓reduceIte, Mem.lowerMultimem_st_eq, primArgs, replicaAddrs,
     List.map_map, Function.comp_def]
   exact mapM_extractLaneEvent_map (fun r => Event.access .store { p with space := .global r } .plain)
     (List.range numRanks)
-
-/-- `stepLdReduce` at replica `q < P.numRanks` emits the W1 plain load of replica `q`. -/
-theorem stepLdReduce_load {α : Type} {a : Agent} {P : LdReducePlan} {j q : Nat}
-    {srcAddr dstAddr : Addr} {acc : Option Expr.Scalar}
-    {again : Nat → Nat → Option Expr.Scalar → α} {done : α}
-    (hsrc : P.srcAddrs[j]? = some srcAddr) (hdst : P.dstAddrs[j]? = some dstAddr)
-    (hop : P.reduceOp = .add) (hq : q < P.numRanks) :
-    stepLdReduce a P j q acc again done =
-      .ok (.emitGroup ⟨a, .access .load { srcAddr with space := .global q } .plain, .noValue⟩ []
-        fun
-          | [some cell] => do
-            let acc' ← accumulateCell P.dtype acc cell
-            return again j (q + 1) (some acc')
-          | _ => .error "expected a single multimem_ld_reduce load result") := by
-  have hpos : 0 < P.numRanks := Nat.lt_of_le_of_lt (Nat.zero_le q) hq
-  have hget : ((List.range P.numRanks).map fun r =>
-      Event.access .load { srcAddr with space := .global r } .plain)[q]? =
-      some (.access .load { srcAddr with space := .global q } .plain) := by
-    simp [List.getElem?_range hq]
-  simp only [stepLdReduce, hsrc, hdst, hop, lowerReplicaEvents_ldReduce_add a srcAddr hpos,
-    bind, Except.bind, pure, Except.pure, hq, ↓reduceIte, hget]
-
-/-- `stepLdReduce` at phase `q = P.numRanks` emits the plain store of the accumulated value to
-`dstAddr`. -/
-theorem stepLdReduce_store {α : Type} {a : Agent} {P : LdReducePlan} {j : Nat}
-    {srcAddr dstAddr : Addr} {v : Expr.Scalar} {c : MemCell}
-    {again : Nat → Nat → Option Expr.Scalar → α} {done : α}
-    (hsrc : P.srcAddrs[j]? = some srcAddr) (hdst : P.dstAddrs[j]? = some dstAddr)
-    (hop : P.reduceOp = .add) (hpos : 0 < P.numRanks) (hc : storeCellOf P.dtype v = .ok c) :
-    stepLdReduce a P j P.numRanks (some v) again done =
-      .ok (.emitGroup ⟨a, .access .store dstAddr .plain, .store c⟩ [] fun _ =>
-        .ok (if j + 1 < P.srcAddrs.length then again (j + 1) 0 none else done)) := by
-  simp only [stepLdReduce, hsrc, hdst, hop, lowerReplicaEvents_ldReduce_add a srcAddr hpos,
-    bind, Except.bind, pure, Except.pure, Nat.lt_irrefl, ↓reduceIte, hc]
 
 /-- `stepSt` at phase `0` emits the plain load of local `srcAddr`. -/
 theorem stepSt_load {α : Type} {a : Agent} {P : StPlan} {j : Nat}
@@ -445,37 +436,13 @@ noncomputable def evalMultimemRegion (q : Cursor) : Value → Except String Expr
     view.select (← Expr.subscripts (q.frame (.single default)) cs)
   | _ => .error "expected a buffer or slice multimem operand"
 
-/-- Validate and plan `T.multimem_ld_reduce(src, dst, reduce_op=T.MultimemReduceOp.ADD)` from
-lexical cursor bindings only. -/
-noncomputable def multimemLdReducePlan (q : Cursor) (a : Agent) (args : List Argument) :
-    Except String MultimemCut.LdReducePlan := do
-  unless TileSignature.binds ⟨[`src, `dst, `reduce_op], 2, 3⟩ args do
-    throw "invalid multimem_ld_reduce arguments"
-  let some srcExpr := MultimemCut.arg? args `src 0 | throw "missing multimem_ld_reduce source"
-  let some dstExpr := MultimemCut.arg? args `dst 1 | throw "missing multimem_ld_reduce destination"
-  let reduceOp ← MultimemCut.parseReduceOp (MultimemCut.arg? args `reduce_op 2)
-  let numRanks ← MemCut.ranksOf q.names
-  unless a.rankOf < numRanks do throw "multimem actor rank outside world size"
-  let src ← q.evalMultimemRegion srcExpr
-  let dst ← q.evalMultimemRegion dstExpr
-  unless src.base.space == .global a.rankOf do
-    throw "multimem_ld_reduce source must be a global buffer on the local rank"
-  unless MultimemCut.isLocalSpace a dst.base.space do
-    throw "multimem_ld_reduce destination is not accessible to this agent"
-  unless src.extents == dst.extents do
-    throw "multimem source and destination shapes differ"
-  unless decide (src.dtype = dst.dtype) && src.int64 == dst.int64 do
-    throw "multimem source and destination dtypes differ"
-  unless MultimemCut.reduceSupported src.dtype src.int64 do
-    throw "unsupported multimem_ld_reduce dtype"
-  let srcAddrs := src.addrs
-  let dstAddrs := dst.addrs
-  unless !srcAddrs.isEmpty do throw "multimem operand is empty"
-  return ⟨srcAddrs, dstAddrs, src.dtype, numRanks, reduceOp⟩
-
-/-- Validate and plan `T.multimem_st(src, dst)` from lexical cursor bindings only. -/
+/-- Validate and plan `T.multimem_st(src, dst)` from lexical cursor bindings only, enforcing
+pin-admissible dtypes (`.fp32`, `.fp16`, `.bf16`) and single-owner element assignment. -/
 noncomputable def multimemStPlan (q : Cursor) (a : Agent) (args : List Argument) :
     Except String MultimemCut.StPlan := do
+  match a with
+  | .cta _ | .thread _ _ _ => pure ()
+  | .group _ _ | .rank _ => throw "multimem_st needs a CTA or thread agent"
   unless TileSignature.binds ⟨[`src, `dst], 2, 2⟩ args do
     throw "invalid multimem_st arguments"
   let some srcExpr := MultimemCut.arg? args `src 0 | throw "missing multimem_st source"
@@ -492,12 +459,14 @@ noncomputable def multimemStPlan (q : Cursor) (a : Agent) (args : List Argument)
     throw "multimem source and destination shapes differ"
   unless decide (src.dtype = dst.dtype) && src.int64 == dst.int64 do
     throw "multimem source and destination dtypes differ"
-  unless PutCut.supported src.dtype do
-    throw "unsupported multimem_st dtype"
-  let srcAddrs := src.addrs
-  let dstAddrs := dst.addrs
-  unless !srcAddrs.isEmpty do throw "multimem operand is empty"
-  return ⟨srcAddrs, dstAddrs, src.dtype, numRanks⟩
+  unless MultimemCut.stSupported src.dtype do
+    throw "unsupported multimem_st dtype (expected fp32, fp16, or bf16)"
+  let allSrc := src.addrs
+  let allDst := dst.addrs
+  unless !allSrc.isEmpty do throw "multimem operand is empty"
+  let idxs ← MultimemCut.ownedElems q.names a (MultimemCut.vecElems src.dtype) allSrc.length
+  return ⟨MultimemCut.selectAddrs allSrc idxs, MultimemCut.selectAddrs allDst idxs,
+    src.dtype, numRanks⟩
 
 /-- Keep `s` at the head of `todo` with updated multimem progress bindings `(j, qRank, v)`. -/
 def multimemNext (q : Cursor) (s : Statement) (j qRank : Nat) (v : Option Expr.Scalar) : Cursor :=
@@ -509,14 +478,11 @@ def multimemNext (q : Cursor) (s : Statement) (j qRank : Nat) (v : Option Expr.S
 def multimemDone (q : Cursor) : Cursor :=
   { q with names := MultimemCut.clear q.names }
 
-/-- UNSIGNED (#2596). Resolve one singleton event of `T.multimem_ld_reduce` from cursor `q`. -/
-noncomputable def resolveMultimemLdReduce (q : Cursor) (s : Statement) (a : Agent)
-    (args : List Argument) : Except String (Next (Except String Cursor)) := do
-  let P ← q.multimemDone.multimemLdReducePlan a args
-  let j ← MultimemCut.elemOf q.names
-  let qRank ← MultimemCut.rankOf q.names
-  MultimemCut.stepLdReduce a P j qRank (q.names.lookup MultimemCut.accName)
-    (q.multimemNext s) q.multimemDone
+/-- UNSIGNED (#2596). `T.multimem_ld_reduce` is refused fail-closed for every call until
+floating-point reduction semantics land (owner lists 71/72). -/
+def resolveMultimemLdReduce (_q : Cursor) (_s : Statement) (_a : Agent)
+    (_args : List Argument) : Except String (Next (Except String Cursor)) :=
+  .error MultimemCut.ldReduceRefusal
 
 /-- UNSIGNED (#2596). Resolve one singleton event of `T.multimem_st` from cursor `q`. -/
 noncomputable def resolveMultimemSt (q : Cursor) (s : Statement) (a : Agent)
@@ -528,8 +494,8 @@ noncomputable def resolveMultimemSt (q : Cursor) (s : Statement) (a : Agent)
     (q.multimemNext s) q.multimemDone
 
 /-- UNSIGNED (#2596). Additive cut resolver extending untouched `Cursor.resolveCut` with
-`T.multimem_ld_reduce` and `T.multimem_st`. Every other site delegates identically to
-`Cursor.resolveCut`. -/
+`T.multimem_st` and fail-closed refusal of `T.multimem_ld_reduce`. Every other site delegates
+identically to `Cursor.resolveCut`. -/
 noncomputable def resolveCutWithMultimem (q : Cursor) (s : Statement) (a : Agent)
     (layout : Addr → Option Frontend.SignalRegion.Reading) :
     Except String (Next (Except String Cursor)) :=
