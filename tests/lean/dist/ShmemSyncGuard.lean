@@ -88,6 +88,7 @@ import VeriTile.TileLang.Scale.BoundDynamic
 import VeriTile.TileLang.Scale.ThreadReturn
 import VeriTile.TileLang.Scale.ThreadReturnLaunch
 import VeriTile.TileLang.Scale.ScalarRewrite
+import VeriTile.TileLang.Scale.CastRewrite
 import VeriTile.TileLang.Scale.VectorizedDesugar
 import VeriTile.TileLang.Scale.LoopControl
 import VeriTile.TileLang.Scale.CursorNested
@@ -105,8 +106,10 @@ import VeriTile.TileLang.Scale.GetBlockCut
 import VeriTile.TileLang.Scale.GetBlockCutMeta
 import VeriTile.TileLang.Scale.BlockTransferProgram
 import VeriTile.TileLang.Scale.BlockTransferProgramMeta
+import VeriTile.TileLang.Scale.FenceSysCut
 import VeriTile.TileLang.Scale.ResolverProgram
 import VeriTile.TileLang.Scale.BoundRanks
+import VeriTile.TileLang.Scale.Uint32GuardCut
 import VeriTile.TileLang.Scale.PeerCopyCut
 
 /-! M6 (#1091), owner's decision of 2026-12-06, item (c): the NVSHMEM `sync` family is not
