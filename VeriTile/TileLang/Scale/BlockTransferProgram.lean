@@ -356,9 +356,11 @@ def hasLoopBlockTransfer : Statement → Bool
   | _ => Bool.false
 
 /-- Leave the scope of iteration `v` after a cut resolved in `g` (`Rb` rebuilds `g` from
-`enter f i v`). Agrees with `exitAt` whenever `c.names = g.names`; additionally allows
-`T.put_block` / `T.get_block` multi-step cuts to carry their `PutCut.reserved` progress bindings
-across the unit-iteration boundary without losing them or altering any non-reserved binding. -/
+`enter f i v`). Agrees with `exitAt` whenever `c.names = g.names`. Deliberately widens DL-123
+(`exitAt`) for `PutCut.reserved` progress names only (preserving all non-reserved bindings
+unchanged) so multi-step `T.put_block` / `T.get_block` cuts can carry their progress bindings
+across a unit-iteration boundary. Note: there is no `exit_run` counterpart for the widened
+`PutCut.reserved` branch. -/
 noncomputable def exitAtWithBlockTransfer (f g : Expr.Frame) (i : Name) (v : Nat)
     (Rb ss : List Statement) (c : Cursor) : Except String Cursor :=
   if c.names = g.names ∧ c.fixed = g.fixed ∧ c.floats = g.floats then

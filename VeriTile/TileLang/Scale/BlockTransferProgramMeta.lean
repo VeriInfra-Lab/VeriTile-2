@@ -29,10 +29,15 @@ import VeriTile.Meta.StatementAudit
   `Unroll.threadLaunchLibWithBlockTransfer_footprints`,
   `Nested.threadLaunchAtWithBlockTransfer_footprints`).
 - **Agreement theorems**:
-  1. Agreement with `GetBlockCut` (`Cursor` / `Nested` / `Unroll`) when the program contains no
-     `T.put_block`.
-  2. Agreement with `PutBlockCut` (`Cursor` / `Nested` / `Unroll`) when the program contains no
-     `T.get_block`.
+  1. Agreement with `GetBlockCut` at `Cursor` and `Nested` when the program contains no
+     `T.put_block`, and at `Unroll` (`Unroll.cutInWithBlockTransfer_eq_getBlock`,
+     `Unroll.programWithBlockTransfer_eq_getBlock`) when additionally no loop encloses a block
+     transfer (`hnoLoop`; with a multi-step `T.get_block` inside a `T.serial` loop, the layers can
+     differ because `exitAtWithBlockTransfer` widens DL-123 for `PutCut.reserved` progress names).
+  2. Agreement with `PutBlockCut` at `Cursor` and `Nested` when the program contains no
+     `T.get_block`, and at `Unroll` (`Unroll.cutInWithBlockTransfer_eq_putBlock`,
+     `Unroll.programWithBlockTransfer_eq_putBlock`) when additionally no loop encloses a block
+     transfer (`hnoLoop`).
   3. Agreement with frozen `Cursor.program`, `Nested.program`, and `Unroll.program` when the
      program contains neither `T.put_block` nor `T.get_block`. -/
 

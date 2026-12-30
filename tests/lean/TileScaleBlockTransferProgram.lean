@@ -331,8 +331,8 @@ theorem symbolic_put_then_get_fp32 (v1 v2 : WithBot ℝ) :
 
 /-- Agreement witness: on a plain sync body containing neither `T.put_block` nor `T.get_block`,
 all three combined programs agree with frozen `Cursor.program`, `Nested.program`, and
-`Unroll.program`; on a get-only body they agree with `GetBlockCut`; on a put-only body they
-agree with `PutBlockCut`. -/
+`Unroll.program`; on a get-only body the `Cursor` and `Nested` programs agree with `GetBlockCut`;
+on a put-only body the `Cursor` and `Nested` programs agree with `PutBlockCut`. -/
 theorem agreement_witness (σ : DistState) :
     let pPlain := Cursor.start (frame .int) [z1, syncStmt]
     let pGet := Cursor.start (frame .int) [getStmt `c `d 0 0 2 (.ident `other_peer), syncStmt]
