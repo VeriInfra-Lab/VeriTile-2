@@ -34,7 +34,8 @@ untouched).
      every `.loop` and `.whileLoop` body for a divergent `break` (`FlowOut.divBreak`, R1a) so a
      thread-dependent `break` even AFTER a barrier forces the whole loop body to be checked at
      `uni = false` and refuses any barrier inside it with `divergentBarrierRefusal`, refuse `.ret`
-     in a checked body with `returnInCheckedBodyRefusal` (R1d), and propagate any exit inside a
+     in a checked body with `returnInCheckedBodyRefusal` (R1d), refuse nested `.kernel` statements
+     with `nestedKernelInCheckedBodyRefusal` (#3098), and propagate any exit inside a
      `.role` body (checked at `uni = false`) to the enclosing block and loop divergence check
      (R1e).
    - **Named-barrier operand check (F1-b, R6b):** `T.sync_threads(id, count)` requires both
