@@ -1020,6 +1020,8 @@ globs = [
   "tests.lean.TileScaleUint32StoreCut",
   "tests.lean.TileScaleCursorFenceSys",
   "tests.lean.TileScaleCursorGetWarp",
+  "tests.lean.TileScaleCursorPeerCopy",
+  "tests.lean.TileScaleGetBlockRaceAndLoop",
   "tests.lean.TileScaleThreadReturn",
   "tests.lean.TileScaleThreadReturnLaunch",
   "tests.lean.TileScaleScalarRewrite",
